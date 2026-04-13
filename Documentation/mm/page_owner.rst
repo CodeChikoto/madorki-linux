@@ -19,10 +19,8 @@ program launched. And, launched program continually dump out the trace
 buffer for later analysis and it would change system behaviour with more
 possibility rather than just keeping it in memory, so bad for debugging.
 
-page owner can also be used for various purposes. For example, accurate
-fragmentation statistics can be obtained through gfp flag information of
-each page. It is already implemented and activated if page owner is
-enabled. Other usages are more than welcome.
+page owner can also be used for various purposes beyond leak debugging.
+Other usages are more than welcome.
 
 It can also be used to show all the stacks and their current number of
 allocated base pages, which gives us a quick overview of where the memory

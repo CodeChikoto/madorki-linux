@@ -21,7 +21,6 @@
 #include <linux/kasan.h>
 #include <linux/kthread.h>
 #include <linux/freezer.h>
-#include <linux/page_owner.h>
 #include <linux/psi.h>
 #include <linux/cpuset.h>
 #include "internal.h"
@@ -300,6 +299,84 @@ static bool pageblock_skip_persistent(struct page *page)
 
 	if (compound_order(page) >= pageblock_order)
 		return true;
+
+	return false;
+}
+
+/*
+ * A hybrid pageblock contains both movable and unmovable allocated pages.
+ * Free pages do not contribute to the classification.
+ */
+static bool pageblock_is_hybrid(struct page *page)
+{
+	struct zone *zone;
+	unsigned long start_pfn, end_pfn, pfn;
+	unsigned long last_external_head = ULONG_MAX;
+	bool saw_movable = false;
+	bool saw_unmovable = false;
+
+	if (unlikely(!page))
+		return false;
+
+	zone = page_zone(page);
+	start_pfn = max(pageblock_start_pfn(page_to_pfn(page)),
+			zone->zone_start_pfn);
+	end_pfn = min(pageblock_end_pfn(page_to_pfn(page)), zone_end_pfn(zone));
+
+	for (pfn = start_pfn; pfn < end_pfn;) {
+		struct page *iter = pfn_to_online_page(pfn);
+
+		if (!iter || page_zone(iter) != zone) {
+			pfn++;
+			continue;
+		}
+
+		if (PageBuddy(iter)) {
+			unsigned int order = buddy_order_unsafe(iter);
+			unsigned long nr = 1;
+
+			if (order <= MAX_PAGE_ORDER)
+				nr = 1UL << order;
+
+			pfn += min_t(unsigned long, nr, end_pfn - pfn);
+			continue;
+		}
+
+		if (PageTail(iter)) {
+			struct page *head = compound_head(iter);
+			unsigned long head_pfn = page_to_pfn(head);
+
+			if (head_pfn < start_pfn && head_pfn != last_external_head) {
+				if (PageLRU(head) || __PageMovable(head))
+					saw_movable = true;
+				else
+					saw_unmovable = true;
+
+				if (saw_movable && saw_unmovable)
+					return true;
+
+				last_external_head = head_pfn;
+			}
+
+			pfn++;
+			continue;
+		}
+
+		if (!page_ref_count(iter)) {
+			pfn++;
+			continue;
+		}
+
+		if (PageLRU(iter) || __PageMovable(iter))
+			saw_movable = true;
+		else
+			saw_unmovable = true;
+
+		if (saw_movable && saw_unmovable)
+			return true;
+
+		pfn++;
+	}
 
 	return false;
 }
@@ -869,6 +946,12 @@ static int
 isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 			unsigned long end_pfn, isolate_mode_t mode)
 {
+	struct page *pb_page = pfn_to_online_page(low_pfn);
+
+	if (pb_page && pageblock_is_hybrid(pb_page)) {
+		cc->migrate_pfn = end_pfn;
+		return 0;
+	}
 	pg_data_t *pgdat = cc->zone->zone_pgdat;
 	unsigned long nr_scanned = 0, nr_isolated = 0;
 	struct lruvec *lruvec;
@@ -1394,6 +1477,8 @@ isolate_migratepages_range(struct compact_control *cc, unsigned long start_pfn,
 static bool suitable_migration_source(struct compact_control *cc,
 							struct page *page)
 {
+	if (cc->order >= pageblock_order && pageblock_is_hybrid(page))
+		return false;
 	int block_mt;
 
 	if (pageblock_skip_persistent(page))

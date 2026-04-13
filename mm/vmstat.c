@@ -26,7 +26,6 @@
 #include <linux/writeback.h>
 #include <linux/compaction.h>
 #include <linux/mm_inline.h>
-#include <linux/page_owner.h>
 #include <linux/sched/isolation.h>
 
 #include "internal.h"
@@ -1649,32 +1648,6 @@ static void pagetypeinfo_showblockcount(struct seq_file *m, void *arg)
 }
 
 /*
- * Print out the number of pageblocks for each migratetype that contain pages
- * of other types. This gives an indication of how well fallbacks are being
- * contained by rmqueue_fallback(). It requires information from PAGE_OWNER
- * to determine what is going on
- */
-static void pagetypeinfo_showmixedcount(struct seq_file *m, pg_data_t *pgdat)
-{
-#ifdef CONFIG_PAGE_OWNER
-	int mtype;
-
-	if (!static_branch_unlikely(&page_owner_inited))
-		return;
-
-	drain_all_pages(NULL);
-
-	seq_printf(m, "\n%-23s", "Number of mixed blocks ");
-	for (mtype = 0; mtype < MIGRATE_TYPES; mtype++)
-		seq_printf(m, "%12s ", migratetype_names[mtype]);
-	seq_putc(m, '\n');
-
-	walk_zones_in_node(m, pgdat, true, true,
-		pagetypeinfo_showmixedcount_print);
-#endif /* CONFIG_PAGE_OWNER */
-}
-
-/*
  * This prints out statistics in relation to grouping pages by mobility.
  * It is expensive to collect so do not constantly read the file.
  */
@@ -1691,7 +1664,6 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 	seq_putc(m, '\n');
 	pagetypeinfo_showfree(m, pgdat);
 	pagetypeinfo_showblockcount(m, pgdat);
-	pagetypeinfo_showmixedcount(m, pgdat);
 
 	return 0;
 }
