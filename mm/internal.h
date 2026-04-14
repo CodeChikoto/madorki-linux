@@ -640,6 +640,15 @@ static inline struct page *find_buddy_page_pfn(struct page *page,
 extern struct page *__pageblock_pfn_to_page(unsigned long start_pfn,
 				unsigned long end_pfn, struct zone *zone);
 
+#ifdef CONFIG_COMPACTION
+bool pageblock_is_hybrid(struct page *page);
+#else
+static inline bool pageblock_is_hybrid(struct page *page)
+{
+	return false;
+}
+#endif
+
 static inline struct page *pageblock_pfn_to_page(unsigned long start_pfn,
 				unsigned long end_pfn, struct zone *zone)
 {

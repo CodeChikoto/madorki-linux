@@ -713,10 +713,44 @@ static inline void del_page_from_free_list(struct page *page, struct zone *zone,
 }
 
 static inline struct page *get_page_from_free_area(struct free_area *area,
-					    int migratetype)
+						    int migratetype)
 {
 	return list_first_entry_or_null(&area->free_list[migratetype],
 					struct page, buddy_list);
+}
+
+#define HYBRID_FALLBACK_SCAN_LIMIT 4
+
+/*
+ * Callers hold zone->lock.
+ *
+ * Prefer consuming a free buddy from an already-hybrid pageblock so fallback
+ * allocations are biased toward blocks that are already polluted.
+ *
+ * Limit this bias to free buddies no larger than a pageblock. Higher-order
+ * buddies may span multiple pageblocks, so a pageblock-local hybrid
+ * classification is not well defined there. Keep the scan bounded to preserve
+ * existing lock hold expectations in the fallback slowpath.
+ */
+static struct page *get_page_from_free_area_prefer_hybrid(struct free_area *area,
+							  int migratetype,
+							  unsigned int order)
+{
+	struct page *page;
+	unsigned int scanned = 0;
+
+	if (order > pageblock_order)
+		return get_page_from_free_area(area, migratetype);
+
+	list_for_each_entry(page, &area->free_list[migratetype], buddy_list) {
+		if (pageblock_is_hybrid(page))
+			return page;
+
+		if (++scanned >= HYBRID_FALLBACK_SCAN_LIMIT)
+			break;
+	}
+
+	return get_page_from_free_area(area, migratetype);
 }
 
 /*
@@ -2174,7 +2208,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 	struct free_area *area;
 	int current_order;
 	int min_order = order;
-	struct page *page;
+	struct page *page, *preferred_page, *fallback_page;
 	int fallback_mt;
 	bool can_steal;
 
@@ -2194,6 +2228,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 	for (current_order = MAX_PAGE_ORDER; current_order >= min_order;
 				--current_order) {
 		area = &(zone->free_area[current_order]);
+
 		fallback_mt = find_suitable_fallback(area, current_order,
 				start_migratetype, false, &can_steal);
 		if (fallback_mt == -1)
@@ -2202,9 +2237,17 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 		if (!can_steal)
 			break;
 
-		page = get_page_from_free_area(area, fallback_mt);
-		page = try_to_steal_block(zone, page, current_order, order,
+		fallback_page = get_page_from_free_area(area, fallback_mt);
+		preferred_page = get_page_from_free_area_prefer_hybrid(area,
+						fallback_mt, current_order);
+		page = try_to_steal_block(zone, preferred_page,
+					  current_order, order,
 					  start_migratetype, alloc_flags);
+		if (!page && fallback_page && fallback_page != preferred_page)
+			page = try_to_steal_block(zone, fallback_page,
+						  current_order, order,
+						  start_migratetype,
+						  alloc_flags);
 		if (page) {
 			trace_mm_page_alloc_extfrag(page, order, current_order,
 						    start_migratetype, fallback_mt);
@@ -2235,7 +2278,8 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype)
 		if (fallback_mt == -1)
 			continue;
 
-		page = get_page_from_free_area(area, fallback_mt);
+		page = get_page_from_free_area_prefer_hybrid(area, fallback_mt,
+							     current_order);
 		page_del_and_expand(zone, page, order, current_order, fallback_mt);
 		trace_mm_page_alloc_extfrag(page, order, current_order,
 					    start_migratetype, fallback_mt);

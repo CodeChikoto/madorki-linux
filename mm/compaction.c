@@ -305,9 +305,11 @@ static bool pageblock_skip_persistent(struct page *page)
 
 /*
  * A hybrid pageblock contains both movable and unmovable allocated pages.
- * Free pages do not contribute to the classification.
+ * Free pages do not contribute to the classification. Keep this as a derived
+ * query so compaction and allocator slowpaths share the same classification
+ * without adding new pageblock state.
  */
-static bool pageblock_is_hybrid(struct page *page)
+bool pageblock_is_hybrid(struct page *page)
 {
 	struct zone *zone;
 	unsigned long start_pfn, end_pfn, pfn;
