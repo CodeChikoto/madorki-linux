@@ -34,6 +34,7 @@
 #include <linux/cpuset.h>
 #include <linux/pagevec.h>
 #include <linux/memory_hotplug.h>
+#include <linux/memblock.h>
 #include <linux/nodemask.h>
 #include <linux/vmstat.h>
 #include <linux/fault-inject.h>
@@ -59,6 +60,7 @@
 #include "internal.h"
 #include "shuffle.h"
 #include "page_reporting.h"
+#include <linux/immovable_window.h>
 
 /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
 typedef int __bitwise fpi_t;
@@ -415,14 +417,199 @@ void set_pfnblock_flags_mask(struct page *page, unsigned long flags,
 	} while (!try_cmpxchg(&bitmap[word_bitidx], &word, (word & ~mask) | flags));
 }
 
+static inline bool immobile_window_tracks_migratetype(int migratetype)
+{
+	return migratetype == MIGRATE_UNMOVABLE;
+}
+
+static inline bool immobile_window_is_empty(const struct immobile_window *w)
+{
+	return !w->nr_pageblocks || w->left_boundary > w->right_boundary;
+}
+
+static inline void immobile_window_reset_locked(struct immobile_window *w)
+{
+	w->left_boundary = w->nr_pageblocks;
+	w->right_boundary = 0;
+}
+
+static inline unsigned long immobile_window_start_pfn(struct zone *zone)
+{
+	return pageblock_start_pfn(zone->zone_start_pfn);
+}
+
+static inline unsigned long immobile_window_nr_pageblocks(struct zone *zone)
+{
+	unsigned long end_pfn;
+
+	if (!zone->spanned_pages)
+		return 0;
+
+	end_pfn = pageblock_align(zone_end_pfn(zone));
+	return (end_pfn - immobile_window_start_pfn(zone)) >> pageblock_order;
+}
+
+static long pfn_to_pbindex(struct zone *zone, unsigned long pfn)
+{
+	if (!zone_spans_pfn(zone, pfn))
+		return -1;
+
+	return (long)((pageblock_start_pfn(pfn) -
+		       immobile_window_start_pfn(zone)) >> pageblock_order);
+}
+
+static void immobile_window_recalc_locked(struct zone *zone)
+{
+	struct immobile_window *w = &zone->immobile;
+	unsigned long i, nr = w->nr_pageblocks;
+	unsigned long first = nr, last = 0;
+	u32 run;
+
+	if (!nr || !w->spans || !w->unmovable_bitmap)
+		return;
+
+	run = 0;
+	for (i = 0; i < nr; i++) {
+		if (test_bit(i, w->unmovable_bitmap)) {
+			if (first == nr)
+				first = i;
+			last = i;
+			run = 0;
+			w->spans[i].left = 0;
+			continue;
+		}
+		w->spans[i].left = run;
+		if (run < U32_MAX)
+			run++;
+	}
+
+	run = 0;
+	for (i = nr; i-- > 0; ) {
+		if (test_bit(i, w->unmovable_bitmap)) {
+			run = 0;
+			w->spans[i].right = 0;
+			continue;
+		}
+		w->spans[i].right = run;
+		if (run < U32_MAX)
+			run++;
+	}
+
+	if (first == nr)
+		immobile_window_reset_locked(w);
+	else {
+		w->left_boundary = first;
+		w->right_boundary = last;
+	}
+}
+
+void immobile_window_recalc(struct zone *zone)
+{
+	struct immobile_window *w = &zone->immobile;
+	unsigned long flags;
+
+	if (!w->nr_pageblocks || !w->spans)
+		return;
+
+	spin_lock_irqsave(&w->lock, flags);
+	immobile_window_recalc_locked(zone);
+	spin_unlock_irqrestore(&w->lock, flags);
+}
+
+static void immobile_window_set_pageblock_locked(struct zone *zone,
+						 unsigned long pbindex,
+						 int migratetype)
+{
+	struct immobile_window *w = &zone->immobile;
+	bool tracked = immobile_window_tracks_migratetype(migratetype);
+	bool was_tracked = test_bit(pbindex, w->unmovable_bitmap);
+	unsigned long i, run_start, run_end;
+	unsigned long left_len = 0, right_len = 0;
+
+	if (tracked == was_tracked)
+		return;
+
+	if (tracked) {
+		run_start = pbindex - w->spans[pbindex].left;
+		run_end = pbindex + w->spans[pbindex].right;
+
+		__set_bit(pbindex, w->unmovable_bitmap);
+		w->spans[pbindex].left = 0;
+		w->spans[pbindex].right = 0;
+
+		for (i = run_start; i < pbindex; i++)
+			w->spans[i].right = (u32)(pbindex - i - 1);
+		for (i = pbindex + 1; i <= run_end; i++)
+			w->spans[i].left = (u32)(i - pbindex - 1);
+
+		if (immobile_window_is_empty(w)) {
+			w->left_boundary = pbindex;
+			w->right_boundary = pbindex;
+		} else {
+			if (pbindex < w->left_boundary)
+				w->left_boundary = pbindex;
+			if (pbindex > w->right_boundary)
+				w->right_boundary = pbindex;
+		}
+		return;
+	}
+
+	__clear_bit(pbindex, w->unmovable_bitmap);
+
+	if (pbindex > 0 && !test_bit(pbindex - 1, w->unmovable_bitmap))
+		left_len = (unsigned long)w->spans[pbindex - 1].left + 1;
+	if (pbindex + 1 < w->nr_pageblocks &&
+	    !test_bit(pbindex + 1, w->unmovable_bitmap))
+		right_len = (unsigned long)w->spans[pbindex + 1].right + 1;
+
+	run_start = pbindex - left_len;
+	run_end = pbindex + right_len;
+	for (i = run_start; i <= run_end; i++) {
+		w->spans[i].left = (u32)(i - run_start);
+		w->spans[i].right = (u32)(run_end - i);
+	}
+
+	if (w->left_boundary == pbindex && w->right_boundary == pbindex) {
+		immobile_window_reset_locked(w);
+		return;
+	}
+
+	if (w->left_boundary == pbindex)
+		w->left_boundary = pbindex + w->spans[pbindex].right + 1;
+	if (w->right_boundary == pbindex)
+		w->right_boundary = pbindex - w->spans[pbindex].left - 1;
+}
+
+static void immobile_window_set_pageblock(struct page *page, int migratetype)
+{
+	struct zone *zone = page_zone(page);
+	struct immobile_window *w = &zone->immobile;
+	unsigned long flags;
+	long pbindex;
+
+	if (!w->nr_pageblocks || !w->spans || !w->unmovable_bitmap)
+		return;
+
+	pbindex = pfn_to_pbindex(zone, page_to_pfn(page));
+	if (pbindex < 0 || pbindex >= (long)w->nr_pageblocks)
+		return;
+
+	spin_lock_irqsave(&w->lock, flags);
+	immobile_window_set_pageblock_locked(zone, pbindex, migratetype);
+	spin_unlock_irqrestore(&w->lock, flags);
+}
+
 void set_pageblock_migratetype(struct page *page, int migratetype)
 {
+	unsigned long pfn = page_to_pfn(page);
+
 	if (unlikely(page_group_by_mobility_disabled &&
 		     migratetype < MIGRATE_PCPTYPES))
 		migratetype = MIGRATE_UNMOVABLE;
 
 	set_pfnblock_flags_mask(page, (unsigned long)migratetype,
-				page_to_pfn(page), MIGRATETYPE_MASK);
+				pfn, MIGRATETYPE_MASK);
+	immobile_window_set_pageblock(page, migratetype);
 }
 
 #ifdef CONFIG_DEBUG_VM
@@ -2095,6 +2282,45 @@ static void reserve_highatomic_pageblock(struct page *page, int order,
 
 out_unlock:
 	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+void __init zone_immobile_window_init(struct zone *zone)
+{
+	struct immobile_window *win = &zone->immobile;
+	unsigned long nr_pageblocks;
+	size_t spans_sz, bitmap_sz, bitmap_off, alloc_sz;
+	void *storage;
+	int nid = zone_to_nid(zone);
+
+	spin_lock_init(&win->lock);
+	win->nr_pageblocks = 0;
+	win->left_boundary = 1;
+	win->right_boundary = 0;
+	win->spans = NULL;
+	win->unmovable_bitmap = NULL;
+
+	nr_pageblocks = immobile_window_nr_pageblocks(zone);
+	if (!nr_pageblocks)
+		return;
+
+	spans_sz = array_size(nr_pageblocks, sizeof(*win->spans));
+	bitmap_sz = BITS_TO_LONGS(nr_pageblocks) * sizeof(unsigned long);
+	bitmap_off = ALIGN(spans_sz, sizeof(unsigned long));
+	alloc_sz = bitmap_off + bitmap_sz;
+
+	storage = memblock_alloc_node(alloc_sz, SMP_CACHE_BYTES, nid);
+	if (!storage) {
+		pr_warn("zone %s: failed to allocate immobile window\n",
+			zone->name);
+		return;
+	}
+
+	win->spans = storage;
+	win->unmovable_bitmap = (unsigned long *)((char *)storage + bitmap_off);
+	win->nr_pageblocks = nr_pageblocks;
+	immobile_window_reset_locked(win);
+	bitmap_zero(win->unmovable_bitmap, nr_pageblocks);
+	immobile_window_recalc_locked(zone);
 }
 
 /*

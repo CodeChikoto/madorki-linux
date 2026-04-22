@@ -59,6 +59,7 @@ struct folio_batch;
 })
 
 void page_writeback_init(void);
+void __init zone_immobile_window_init(struct zone *zone);
 
 /*
  * If a 16GB hugetlb folio were mapped by PTEs of all of its 4kB pages,

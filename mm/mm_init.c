@@ -1569,6 +1569,7 @@ static void __init free_area_init_core(struct pglist_data *pgdat)
 		 * when memblock allocator frees pages into buddy system.
 		 */
 		zone_init_internals(zone, j, nid, zone->present_pages);
+		zone_immobile_window_init(zone);
 
 		if (!size)
 			continue;

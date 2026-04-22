@@ -1119,6 +1119,12 @@ config VM_EVENT_COUNTERS
 	  on EXPERT systems.  /proc/vmstat will only show page counts
 	  if VM event counters are disabled.
 
+config MADOKI_DEBUG
+	bool "Madoki debug validation"
+	help
+	  Enable temporary debug-only validation for Madoki sliding-window
+	  correctness in pagetypeinfo/vmstat reporting.
+
 config PERCPU_STATS
 	bool "Collect percpu memory statistics"
 	help

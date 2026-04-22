@@ -1633,6 +1633,134 @@ static void pagetypeinfo_showblockcount_print(struct seq_file *m,
 	seq_putc(m, '\n');
 }
 
+#ifdef CONFIG_MADOKI_DEBUG
+struct madoki_debug_snapshot {
+	unsigned long real_left;
+	unsigned long real_right;
+	unsigned long left_boundary;
+	unsigned long right_boundary;
+	bool real_empty;
+	bool window_empty;
+	bool left_has_unmovable;
+	bool right_has_unmovable;
+};
+
+static void madoki_debug_collect_locked(struct immobile_window *w,
+					struct madoki_debug_snapshot *dbg)
+{
+	unsigned long i;
+
+	dbg->real_left = 0;
+	dbg->real_right = 0;
+	dbg->left_boundary = w->left_boundary;
+	dbg->right_boundary = w->right_boundary;
+	dbg->real_empty = true;
+	dbg->window_empty = w->left_boundary > w->right_boundary;
+	dbg->left_has_unmovable = false;
+	dbg->right_has_unmovable = false;
+
+	if (!dbg->window_empty) {
+		dbg->left_has_unmovable = test_bit(dbg->left_boundary,
+						   w->unmovable_bitmap);
+		dbg->right_has_unmovable = test_bit(dbg->right_boundary,
+						    w->unmovable_bitmap);
+	}
+
+	for (i = 0; i < w->nr_pageblocks; i++) {
+		if (!test_bit(i, w->unmovable_bitmap))
+			continue;
+		if (dbg->real_empty) {
+			dbg->real_left = i;
+			dbg->real_empty = false;
+		}
+		dbg->real_right = i;
+	}
+}
+
+/*
+ * Debug-only validation for window correctness: compare the real range
+ * derived from maintained pageblock-level Madoki metadata against the
+ * current sliding window, without scanning pages inside a pageblock.
+ */
+static void madoki_debug_print(pg_data_t *pgdat, struct zone *zone,
+			       const struct madoki_debug_snapshot *dbg)
+{
+	char real_buf[32];
+	char window_buf[32];
+
+	if (dbg->real_empty)
+		scnprintf(real_buf, sizeof(real_buf), "empty");
+	else
+		scnprintf(real_buf, sizeof(real_buf), "[%lu, %lu]",
+			  dbg->real_left, dbg->real_right);
+
+	if (dbg->window_empty)
+		scnprintf(window_buf, sizeof(window_buf), "empty");
+	else
+		scnprintf(window_buf, sizeof(window_buf), "[%lu, %lu]",
+			  dbg->left_boundary, dbg->right_boundary);
+
+	pr_info_ratelimited("Madoki debug: Node %d zone %s\n"
+			    "  REAL   %s\n"
+			    "  WINDOW %s\n"
+			    "  LEFT  pb=%lu has_unmovable=%d\n"
+			    "  RIGHT pb=%lu has_unmovable=%d\n",
+			    pgdat->node_id, zone->name,
+			    real_buf, window_buf,
+			    dbg->left_boundary, dbg->left_has_unmovable,
+			    dbg->right_boundary, dbg->right_has_unmovable);
+}
+#endif
+
+static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
+				 struct zone *zone)
+{
+	struct immobile_window *w = &zone->immobile;
+	unsigned long flags;
+	unsigned long i, total = 0, unmovable = 0;
+	bool window_empty;
+#ifdef CONFIG_MADOKI_DEBUG
+	struct madoki_debug_snapshot dbg;
+#endif
+
+	if (!w->nr_pageblocks || !w->spans || !w->unmovable_bitmap)
+		return;
+
+	spin_lock_irqsave(&w->lock, flags);
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	window_empty = w->left_boundary > w->right_boundary;
+	if (window_empty) {
+		seq_puts(m, "  window empty\n");
+		seq_printf(m,
+			   "  blocks: total=0, unmovable=0, hybrid=unavailable\n");
+	} else {
+		seq_printf(m, "  window [%lu, %lu]\n",
+			   w->left_boundary, w->right_boundary);
+
+		total = w->right_boundary - w->left_boundary + 1;
+		for (i = w->left_boundary; i <= w->right_boundary; i++) {
+			if (test_bit(i, w->unmovable_bitmap))
+				unmovable++;
+		}
+	}
+
+	/*
+	 * Hybrid stats intentionally are not derived by scanning pages here;
+	 * they require dedicated maintained pageblock metadata.
+	 */
+	if (!window_empty)
+		seq_printf(m,
+			   "  blocks: total=%lu, unmovable=%lu, hybrid=unavailable\n",
+			   total, unmovable);
+#ifdef CONFIG_MADOKI_DEBUG
+	madoki_debug_collect_locked(w, &dbg);
+#endif
+	spin_unlock_irqrestore(&w->lock, flags);
+#ifdef CONFIG_MADOKI_DEBUG
+	madoki_debug_print(pgdat, zone, &dbg);
+#endif
+}
+
 /* Print out the number of pageblocks for each migratetype */
 static void pagetypeinfo_showblockcount(struct seq_file *m, void *arg)
 {
@@ -1664,7 +1792,7 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 	seq_putc(m, '\n');
 	pagetypeinfo_showfree(m, pgdat);
 	pagetypeinfo_showblockcount(m, pgdat);
-
+	walk_zones_in_node(m, pgdat, true, false, show_immobile_window);
 	return 0;
 }
 
