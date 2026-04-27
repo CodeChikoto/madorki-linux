@@ -126,7 +126,7 @@ struct pageblock_hybrid_tracking {
 	unsigned long		start_pfn;
 	unsigned long		nr_pageblocks;
 	unsigned long		*bitmap;
-	u16			*nr_unmovable;
+	atomic_t		*nr_unmovable;
 	bool			dynamic;
 };
 #endif

@@ -645,7 +645,6 @@ void init_pageblock_hybrid_tracking(struct zone *zone);
 void pageblock_mark_unmovable_alloc(struct page *page, unsigned int order);
 void pageblock_mark_unmovable_free(struct page *page, unsigned int order);
 bool pageblock_is_hybrid_tracked(struct page *page);
-bool pageblock_is_hybrid(struct page *page);
 #else
 static inline void init_pageblock_hybrid_tracking(struct zone *zone)
 {
@@ -662,11 +661,6 @@ static inline void pageblock_mark_unmovable_free(struct page *page,
 }
 
 static inline bool pageblock_is_hybrid_tracked(struct page *page)
-{
-	return false;
-}
-
-static inline bool pageblock_is_hybrid(struct page *page)
 {
 	return false;
 }

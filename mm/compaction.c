@@ -303,86 +303,6 @@ static bool pageblock_skip_persistent(struct page *page)
 	return false;
 }
 
-/*
- * A hybrid pageblock contains both movable and unmovable allocated pages.
- * Free pages do not contribute to the classification. Keep this as a derived
- * query so compaction and allocator slowpaths share the same classification
- * without adding new pageblock state.
- */
-bool pageblock_is_hybrid(struct page *page)
-{
-	struct zone *zone;
-	unsigned long start_pfn, end_pfn, pfn;
-	unsigned long last_external_head = ULONG_MAX;
-	bool saw_movable = false;
-	bool saw_unmovable = false;
-
-	if (unlikely(!page))
-		return false;
-
-	zone = page_zone(page);
-	start_pfn = max(pageblock_start_pfn(page_to_pfn(page)),
-			zone->zone_start_pfn);
-	end_pfn = min(pageblock_end_pfn(page_to_pfn(page)), zone_end_pfn(zone));
-
-	for (pfn = start_pfn; pfn < end_pfn;) {
-		struct page *iter = pfn_to_online_page(pfn);
-
-		if (!iter || page_zone(iter) != zone) {
-			pfn++;
-			continue;
-		}
-
-		if (PageBuddy(iter)) {
-			unsigned int order = buddy_order_unsafe(iter);
-			unsigned long nr = 1;
-
-			if (order <= MAX_PAGE_ORDER)
-				nr = 1UL << order;
-
-			pfn += min_t(unsigned long, nr, end_pfn - pfn);
-			continue;
-		}
-
-		if (PageTail(iter)) {
-			struct page *head = compound_head(iter);
-			unsigned long head_pfn = page_to_pfn(head);
-
-			if (head_pfn < start_pfn && head_pfn != last_external_head) {
-				if (PageLRU(head) || __PageMovable(head))
-					saw_movable = true;
-				else
-					saw_unmovable = true;
-
-				if (saw_movable && saw_unmovable)
-					return true;
-
-				last_external_head = head_pfn;
-			}
-
-			pfn++;
-			continue;
-		}
-
-		if (!page_ref_count(iter)) {
-			pfn++;
-			continue;
-		}
-
-		if (PageLRU(iter) || __PageMovable(iter))
-			saw_movable = true;
-		else
-			saw_unmovable = true;
-
-		if (saw_movable && saw_unmovable)
-			return true;
-
-		pfn++;
-	}
-
-	return false;
-}
-
 static bool
 __reset_isolation_pfn(struct zone *zone, unsigned long pfn, bool check_source,
 							bool check_target)
@@ -950,7 +870,7 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 {
 	struct page *pb_page = pfn_to_online_page(low_pfn);
 
-	if (pb_page && pageblock_is_hybrid(pb_page)) {
+	if (pb_page && pageblock_is_hybrid_tracked(pb_page)) {
 		cc->migrate_pfn = end_pfn;
 		return 0;
 	}
@@ -1479,7 +1399,7 @@ isolate_migratepages_range(struct compact_control *cc, unsigned long start_pfn,
 static bool suitable_migration_source(struct compact_control *cc,
 							struct page *page)
 {
-	if (cc->order >= pageblock_order && pageblock_is_hybrid(page))
+	if (cc->order >= pageblock_order && pageblock_is_hybrid_tracked(page))
 		return false;
 	int block_mt;
 
