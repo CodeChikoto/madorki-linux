@@ -618,11 +618,11 @@ static void copy_pageblock_hybrid_tracking(
 }
 
 /*
- * Track pageblocks with known non-movable allocations so hybrid queries can
- * cheaply reject unaffected blocks and only fall back to an exact page walk
- * when unmovable pollution was observed.
+ * Rebuild the per-zone side table for the current span. Hybrid queries use
+ * tracked unmovable pollution as a fast gate and retain the exact pageblock
+ * walk as the classification backend.
  */
-void init_pageblock_hybrid_tracking(struct zone *zone)
+void setup_pageblock_hybrid_tracking(struct zone *zone)
 {
 	struct pageblock_hybrid_tracking tracking = {};
 	struct pageblock_hybrid_tracking old = zone->pageblock_hybrid;

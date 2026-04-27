@@ -641,12 +641,12 @@ extern struct page *__pageblock_pfn_to_page(unsigned long start_pfn,
 				unsigned long end_pfn, struct zone *zone);
 
 #ifdef CONFIG_COMPACTION
-void init_pageblock_hybrid_tracking(struct zone *zone);
+void setup_pageblock_hybrid_tracking(struct zone *zone);
 void pageblock_mark_unmovable_alloc(struct page *page, unsigned int order);
 void pageblock_mark_unmovable_free(struct page *page, unsigned int order);
 bool pageblock_is_hybrid_tracked(struct page *page);
 #else
-static inline void init_pageblock_hybrid_tracking(struct zone *zone)
+static inline void setup_pageblock_hybrid_tracking(struct zone *zone)
 {
 }
 

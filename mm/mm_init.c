@@ -1575,7 +1575,7 @@ static void __init free_area_init_core(struct pglist_data *pgdat)
 
 		setup_usemap(zone);
 		init_currently_empty_zone(zone, zone->zone_start_pfn, size);
-		init_pageblock_hybrid_tracking(zone);
+		setup_pageblock_hybrid_tracking(zone);
 	}
 }
 
