@@ -121,6 +121,16 @@ struct free_area {
 
 struct pglist_data;
 
+#ifdef CONFIG_COMPACTION
+struct pageblock_hybrid_tracking {
+	unsigned long		start_pfn;
+	unsigned long		nr_pageblocks;
+	unsigned long		*bitmap;
+	u16			*nr_unmovable;
+	bool			dynamic;
+};
+#endif
+
 #ifdef CONFIG_NUMA
 enum numa_stat_item {
 	NUMA_HIT,		/* allocated in intended node */
@@ -857,6 +867,10 @@ struct zone {
 	 */
 	unsigned long		*pageblock_flags;
 #endif /* CONFIG_SPARSEMEM */
+
+#ifdef CONFIG_COMPACTION
+	struct pageblock_hybrid_tracking pageblock_hybrid;
+#endif
 
 	/* zone_start_pfn == zone_start_paddr >> PAGE_SHIFT */
 	unsigned long		zone_start_pfn;

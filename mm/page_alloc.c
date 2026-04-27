@@ -24,7 +24,9 @@
 #include <linux/kernel.h>
 #include <linux/kasan.h>
 #include <linux/kmsan.h>
+#include <linux/memblock.h>
 #include <linux/module.h>
+#include <linux/slab.h>
 #include <linux/suspend.h>
 #include <linux/ratelimit.h>
 #include <linux/oom.h>
@@ -424,6 +426,249 @@ void set_pageblock_migratetype(struct page *page, int migratetype)
 	set_pfnblock_flags_mask(page, (unsigned long)migratetype,
 				page_to_pfn(page), MIGRATETYPE_MASK);
 }
+
+#ifdef CONFIG_COMPACTION
+static bool pageblock_tracking_migratetype(int migratetype)
+{
+	return migratetype == MIGRATE_MOVABLE ||
+	       migratetype == MIGRATE_RECLAIMABLE ||
+	       is_migrate_cma(migratetype);
+}
+
+static void pageblock_hybrid_tracking_range(const struct zone *zone,
+					    unsigned long *start_pfn,
+					    unsigned long *nr_pageblocks)
+{
+	unsigned long end_pfn;
+
+	if (!zone->spanned_pages) {
+		*start_pfn = 0;
+		*nr_pageblocks = 0;
+		return;
+	}
+
+	*start_pfn = pageblock_start_pfn(zone->zone_start_pfn);
+	end_pfn = zone_end_pfn(zone);
+	*nr_pageblocks = DIV_ROUND_UP(end_pfn - *start_pfn,
+				      pageblock_nr_pages);
+}
+
+static bool pageblock_hybrid_tracking_index(
+		const struct pageblock_hybrid_tracking *tracking,
+		unsigned long pfn, unsigned long *idx)
+{
+	unsigned long block_pfn = pageblock_start_pfn(pfn);
+
+	if (!tracking->bitmap || !tracking->nr_unmovable ||
+	    !tracking->nr_pageblocks)
+		return false;
+
+	if (block_pfn < tracking->start_pfn)
+		return false;
+
+	*idx = (block_pfn - tracking->start_pfn) >> pageblock_order;
+	return *idx < tracking->nr_pageblocks;
+}
+
+static bool alloc_pageblock_hybrid_tracking(
+		unsigned long nr_pageblocks, int nid,
+		struct pageblock_hybrid_tracking *tracking)
+{
+	size_t bitmap_bytes = BITS_TO_LONGS(nr_pageblocks) *
+			      sizeof(*tracking->bitmap);
+	size_t counts_bytes = array_size(nr_pageblocks,
+					 sizeof(*tracking->nr_unmovable));
+	size_t total_bytes;
+	void *storage;
+
+	if (check_add_overflow(bitmap_bytes, counts_bytes, &total_bytes))
+		return false;
+
+	if (slab_is_available()) {
+		storage = kvzalloc_node(total_bytes, GFP_KERNEL, nid);
+		tracking->dynamic = true;
+	} else {
+		storage = memblock_alloc_node(total_bytes, SMP_CACHE_BYTES, nid);
+		if (storage)
+			memset(storage, 0, total_bytes);
+		tracking->dynamic = false;
+	}
+
+	if (!storage)
+		return false;
+
+	tracking->bitmap = storage;
+	tracking->nr_unmovable = (u16 *)((char *)storage + bitmap_bytes);
+	return true;
+}
+
+static void free_pageblock_hybrid_tracking(
+		const struct pageblock_hybrid_tracking *tracking)
+{
+	/* Boot-time memblock backing is permanent; only runtime growth is freed. */
+	if (tracking->dynamic)
+		kvfree(tracking->bitmap);
+}
+
+static void copy_pageblock_hybrid_tracking(
+		struct pageblock_hybrid_tracking *dst,
+		const struct pageblock_hybrid_tracking *src)
+{
+	unsigned long start_pfn, end_pfn, pfn;
+
+	if (!dst->bitmap || !dst->nr_unmovable ||
+	    !src->bitmap || !src->nr_unmovable)
+		return;
+
+	start_pfn = max(dst->start_pfn, src->start_pfn);
+	end_pfn = min(dst->start_pfn + dst->nr_pageblocks * pageblock_nr_pages,
+		      src->start_pfn + src->nr_pageblocks * pageblock_nr_pages);
+	if (start_pfn >= end_pfn)
+		return;
+
+	for (pfn = start_pfn; pfn < end_pfn; pfn += pageblock_nr_pages) {
+		unsigned long dst_idx = (pfn - dst->start_pfn) >> pageblock_order;
+		unsigned long src_idx = (pfn - src->start_pfn) >> pageblock_order;
+
+		dst->nr_unmovable[dst_idx] = src->nr_unmovable[src_idx];
+		if (test_bit(src_idx, src->bitmap))
+			__set_bit(dst_idx, dst->bitmap);
+	}
+}
+
+/*
+ * Keep this side table separate from the existing scan-based
+ * pageblock_is_hybrid() logic for now. The table is initialized and resized
+ * with the zone span, but call-site migration can happen independently.
+ */
+void init_pageblock_hybrid_tracking(struct zone *zone)
+{
+	struct pageblock_hybrid_tracking tracking = {};
+	struct pageblock_hybrid_tracking old = zone->pageblock_hybrid;
+	unsigned long start_pfn, nr_pageblocks;
+
+	pageblock_hybrid_tracking_range(zone, &start_pfn, &nr_pageblocks);
+	if (!nr_pageblocks) {
+		free_pageblock_hybrid_tracking(&old);
+		memset(&zone->pageblock_hybrid, 0, sizeof(zone->pageblock_hybrid));
+		return;
+	}
+
+	if (old.start_pfn == start_pfn &&
+	    old.nr_pageblocks == nr_pageblocks &&
+	    old.bitmap && old.nr_unmovable)
+		return;
+
+	if (!alloc_pageblock_hybrid_tracking(nr_pageblocks, zone_to_nid(zone),
+					     &tracking)) {
+		pr_warn("pageblock hybrid tracking unavailable for node %d zone %s\n",
+			zone_to_nid(zone), zone->name);
+		return;
+	}
+
+	tracking.start_pfn = start_pfn;
+	tracking.nr_pageblocks = nr_pageblocks;
+	copy_pageblock_hybrid_tracking(&tracking, &old);
+	zone->pageblock_hybrid = tracking;
+	free_pageblock_hybrid_tracking(&old);
+}
+
+static void update_pageblock_hybrid_tracking(struct page *page,
+					     unsigned int order, bool alloc)
+{
+	struct zone *zone;
+	struct pageblock_hybrid_tracking *tracking;
+	unsigned long start_pfn, end_pfn, pfn;
+
+	BUILD_BUG_ON(MAX_ORDER_NR_PAGES > U16_MAX);
+
+	if (unlikely(!page))
+		return;
+
+	zone = page_zone(page);
+	tracking = &zone->pageblock_hybrid;
+	if (!tracking->bitmap || !tracking->nr_unmovable)
+		return;
+
+	lockdep_assert_held(&zone->lock);
+
+	start_pfn = page_to_pfn(page);
+	end_pfn = start_pfn + (1UL << order);
+
+	for (pfn = start_pfn; pfn < end_pfn; ) {
+		unsigned long idx, next_pfn, type_pfn, nr_pages;
+		struct page *type_page;
+		u16 count;
+
+		next_pfn = min(pageblock_end_pfn(pfn), end_pfn);
+		nr_pages = next_pfn - pfn;
+
+		if (!pageblock_hybrid_tracking_index(tracking, pfn, &idx))
+			goto next;
+
+		count = tracking->nr_unmovable[idx];
+		if (!alloc && !count)
+			goto next;
+
+		type_pfn = max(pageblock_start_pfn(pfn), zone->zone_start_pfn);
+		type_page = pfn_to_page(type_pfn);
+
+		if (alloc) {
+			if (!pageblock_tracking_migratetype(
+					get_pageblock_migratetype(type_page)))
+				goto next;
+
+			if (WARN_ON_ONCE(count > U16_MAX - nr_pages))
+				count = U16_MAX;
+			else
+				count += nr_pages;
+
+			tracking->nr_unmovable[idx] = count;
+			__set_bit(idx, tracking->bitmap);
+		} else {
+			if (WARN_ON_ONCE(nr_pages > count))
+				count = 0;
+			else
+				count -= nr_pages;
+
+			tracking->nr_unmovable[idx] = count;
+			if (!count)
+				__clear_bit(idx, tracking->bitmap);
+		}
+next:
+		pfn = next_pfn;
+	}
+}
+
+void pageblock_mark_unmovable_alloc(struct page *page, unsigned int order)
+{
+	update_pageblock_hybrid_tracking(page, order, true);
+}
+
+void pageblock_mark_unmovable_free(struct page *page, unsigned int order)
+{
+	update_pageblock_hybrid_tracking(page, order, false);
+}
+
+bool pageblock_is_hybrid_tracked(struct page *page)
+{
+	struct zone *zone;
+	unsigned long idx;
+
+	if (unlikely(!page))
+		return false;
+
+	zone = page_zone(page);
+	if (!pageblock_hybrid_tracking_index(&zone->pageblock_hybrid,
+					     page_to_pfn(page), &idx))
+		return false;
+
+	if (!pageblock_tracking_migratetype(get_pageblock_migratetype(page)))
+		return false;
+
+	return test_bit(idx, zone->pageblock_hybrid.bitmap);
+}
+#endif
 
 #ifdef CONFIG_DEBUG_VM
 static int page_outside_zone_boundaries(struct zone *zone, struct page *page)
