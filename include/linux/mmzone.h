@@ -873,7 +873,7 @@ struct zone {
 	struct pageblock_hybrid_tracking pageblock_hybrid;
 #endif
 
-	/* Tracks movable/unmovable distribution across pageblocks */
+	/* Tracks sliding-window metadata derived from hybrid pageblocks */
 	struct immobile_window	immobile;
 
 	/* zone_start_pfn == zone_start_paddr >> PAGE_SHIFT */

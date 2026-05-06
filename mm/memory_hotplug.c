@@ -555,6 +555,7 @@ void remove_pfn_range_from_zone(struct zone *zone,
 
 	shrink_zone_span(zone, start_pfn, start_pfn + nr_pages);
 	setup_pageblock_hybrid_tracking(zone);
+	setup_immobile_window(zone);
 	update_pgdat_span(pgdat);
 
 	set_zone_contiguous(zone);
@@ -755,6 +756,7 @@ void move_pfn_range_to_zone(struct zone *zone, unsigned long start_pfn,
 		init_currently_empty_zone(zone, start_pfn, nr_pages);
 	resize_zone_range(zone, start_pfn, nr_pages);
 	setup_pageblock_hybrid_tracking(zone);
+	setup_immobile_window(zone);
 	resize_pgdat_range(pgdat, start_pfn, nr_pages);
 
 	/*

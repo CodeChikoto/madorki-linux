@@ -13,17 +13,17 @@ struct zone;
 struct page;
 
 /*
- * For each pageblock, track how far a movable-only range can extend
- * to the left/right before hitting a pageblock classified as
- * MIGRATE_UNMOVABLE.
+ * For each pageblock, track how far a non-hybrid range can extend
+ * to the left/right before hitting a pageblock currently tracked as
+ * hybrid by the per-zone side table.
  *
  * Semantics:
  *   - left:  number of consecutive pageblocks to the left of this
- *            pageblock that do NOT contain unmovable pages.
+ *            pageblock that are not currently tracked as hybrid.
  *   - right: number of consecutive pageblocks to the right of this
- *            pageblock that do NOT contain unmovable pages.
+ *            pageblock that are not currently tracked as hybrid.
  *
- * If the pageblock itself is MIGRATE_UNMOVABLE, both are typically 0.
+ * If the pageblock itself is tracked as hybrid, both are typically 0.
  */
 struct immobile_span {
 	u32 left;
@@ -31,8 +31,8 @@ struct immobile_span {
 };
 
 /*
- * Per-zone metadata for tracking distribution of pageblocks classified
- * as MIGRATE_UNMOVABLE.
+ * Per-zone metadata for tracking the distribution of pageblocks whose
+ * hybrid state is maintained by the generic side table.
  *
  * nr_pageblocks:
  *   Number of pageblocks spanned by this zone.
@@ -44,19 +44,19 @@ struct immobile_span {
  * spans:
  *   Per-pageblock left/right span information.
  *
- * unmovable_bitmap:
- *   One bit per pageblock. Bit == 1 means the pageblock migratetype is
- *   currently MIGRATE_UNMOVABLE.
+ * hybrid_bitmap:
+ *   One bit per pageblock mirroring the maintained hybrid side-table state.
  *
  * lock:
- *   Protects spans[] and unmovable_bitmap.
+ *   Protects spans[] and hybrid_bitmap.
  */
 struct immobile_window {
 	unsigned long nr_pageblocks;
 	unsigned long left_boundary;
 	unsigned long right_boundary;
 	struct immobile_span *spans;
-	unsigned long *unmovable_bitmap;
+	unsigned long *hybrid_bitmap;
+	bool dynamic;
 	spinlock_t lock;
 };
 

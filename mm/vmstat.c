@@ -1641,8 +1641,8 @@ struct madoki_debug_snapshot {
 	unsigned long right_boundary;
 	bool real_empty;
 	bool window_empty;
-	bool left_has_unmovable;
-	bool right_has_unmovable;
+	bool left_has_hybrid;
+	bool right_has_hybrid;
 };
 
 static void madoki_debug_collect_locked(struct immobile_window *w,
@@ -1656,18 +1656,18 @@ static void madoki_debug_collect_locked(struct immobile_window *w,
 	dbg->right_boundary = w->right_boundary;
 	dbg->real_empty = true;
 	dbg->window_empty = w->left_boundary > w->right_boundary;
-	dbg->left_has_unmovable = false;
-	dbg->right_has_unmovable = false;
+	dbg->left_has_hybrid = false;
+	dbg->right_has_hybrid = false;
 
 	if (!dbg->window_empty) {
-		dbg->left_has_unmovable = test_bit(dbg->left_boundary,
-						   w->unmovable_bitmap);
-		dbg->right_has_unmovable = test_bit(dbg->right_boundary,
-						    w->unmovable_bitmap);
+		dbg->left_has_hybrid = test_bit(dbg->left_boundary,
+						w->hybrid_bitmap);
+		dbg->right_has_hybrid = test_bit(dbg->right_boundary,
+						 w->hybrid_bitmap);
 	}
 
 	for (i = 0; i < w->nr_pageblocks; i++) {
-		if (!test_bit(i, w->unmovable_bitmap))
+		if (!test_bit(i, w->hybrid_bitmap))
 			continue;
 		if (dbg->real_empty) {
 			dbg->real_left = i;
@@ -1679,8 +1679,8 @@ static void madoki_debug_collect_locked(struct immobile_window *w,
 
 /*
  * Debug-only validation for window correctness: compare the real range
- * derived from maintained pageblock-level Madoki metadata against the
- * current sliding window, without scanning pages inside a pageblock.
+ * derived from the maintained hybrid window metadata against the current
+ * sliding window, without scanning pages inside a pageblock.
  */
 static void madoki_debug_print(pg_data_t *pgdat, struct zone *zone,
 			       const struct madoki_debug_snapshot *dbg)
@@ -1703,12 +1703,12 @@ static void madoki_debug_print(pg_data_t *pgdat, struct zone *zone,
 	pr_info_ratelimited("Madoki debug: Node %d zone %s\n"
 			    "  REAL   %s\n"
 			    "  WINDOW %s\n"
-			    "  LEFT  pb=%lu has_unmovable=%d\n"
-			    "  RIGHT pb=%lu has_unmovable=%d\n",
+			    "  LEFT  pb=%lu has_hybrid=%d\n"
+			    "  RIGHT pb=%lu has_hybrid=%d\n",
 			    pgdat->node_id, zone->name,
 			    real_buf, window_buf,
-			    dbg->left_boundary, dbg->left_has_unmovable,
-			    dbg->right_boundary, dbg->right_has_unmovable);
+			    dbg->left_boundary, dbg->left_has_hybrid,
+			    dbg->right_boundary, dbg->right_has_hybrid);
 }
 #endif
 
@@ -1717,13 +1717,18 @@ static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
 {
 	struct immobile_window *w = &zone->immobile;
 	unsigned long flags;
-	unsigned long i, total = 0, unmovable = 0;
+	unsigned long i;
+	unsigned long total_pageblocks = 0;
+	unsigned long hybrid_pageblocks = 0;
+	unsigned long movable_clean_pageblocks = 0;
+	unsigned long immovable_target_pageblocks = 0;
+	unsigned long unclassified_pageblocks = 0;
 	bool window_empty;
 #ifdef CONFIG_MADOKI_DEBUG
 	struct madoki_debug_snapshot dbg;
 #endif
 
-	if (!w->nr_pageblocks || !w->spans || !w->unmovable_bitmap)
+	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
 
 	spin_lock_irqsave(&w->lock, flags);
@@ -1731,27 +1736,57 @@ static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
 	window_empty = w->left_boundary > w->right_boundary;
 	if (window_empty) {
 		seq_puts(m, "  window empty\n");
-		seq_printf(m,
-			   "  blocks: total=0, unmovable=0, hybrid=unavailable\n");
+		seq_puts(m,
+			 "  pageblocks: total=0, movable_clean=0, hybrid=0, immovable_target=0\n");
 	} else {
+		unsigned long window_start_pfn = pageblock_start_pfn(zone->zone_start_pfn);
+
 		seq_printf(m, "  window [%lu, %lu]\n",
 			   w->left_boundary, w->right_boundary);
 
-		total = w->right_boundary - w->left_boundary + 1;
+		total_pageblocks = w->right_boundary - w->left_boundary + 1;
 		for (i = w->left_boundary; i <= w->right_boundary; i++) {
-			if (test_bit(i, w->unmovable_bitmap))
-				unmovable++;
+			unsigned long start_pfn = window_start_pfn +
+						  i * pageblock_nr_pages;
+			unsigned long end_pfn = min(start_pfn + pageblock_nr_pages,
+						    zone_end_pfn(zone));
+			struct page *page;
+
+			start_pfn = max(start_pfn, zone->zone_start_pfn);
+			page = pageblock_pfn_to_page(start_pfn, end_pfn, zone);
+
+			if (test_bit(i, w->hybrid_bitmap)) {
+				hybrid_pageblocks++;
+				continue;
+			}
+
+			/* Only derive the clean/target split from block-local metadata. */
+			if (!page) {
+				unclassified_pageblocks++;
+				continue;
+			}
+
+			if (get_pageblock_migratetype(page) == MIGRATE_UNMOVABLE)
+				immovable_target_pageblocks++;
+			else
+				movable_clean_pageblocks++;
 		}
 	}
 
-	/*
-	 * Hybrid stats intentionally are not derived by scanning pages here;
-	 * they require dedicated maintained pageblock metadata.
-	 */
-	if (!window_empty)
-		seq_printf(m,
-			   "  blocks: total=%lu, unmovable=%lu, hybrid=unavailable\n",
-			   total, unmovable);
+	if (!window_empty) {
+		/*
+		 * If a window pageblock cannot be mapped back to a zone-local block
+		 * page, keep the output to the reliable fields only.
+		 */
+		if (unclassified_pageblocks)
+			seq_printf(m, "  pageblocks: total=%lu, hybrid=%lu\n",
+				   total_pageblocks, hybrid_pageblocks);
+		else
+			seq_printf(m,
+				   "  pageblocks: total=%lu, movable_clean=%lu, hybrid=%lu, immovable_target=%lu\n",
+				   total_pageblocks, movable_clean_pageblocks,
+				   hybrid_pageblocks, immovable_target_pageblocks);
+	}
 #ifdef CONFIG_MADOKI_DEBUG
 	madoki_debug_collect_locked(w, &dbg);
 #endif

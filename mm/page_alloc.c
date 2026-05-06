@@ -419,11 +419,6 @@ void set_pfnblock_flags_mask(struct page *page, unsigned long flags,
 	} while (!try_cmpxchg(&bitmap[word_bitidx], &word, (word & ~mask) | flags));
 }
 
-static inline bool immobile_window_tracks_migratetype(int migratetype)
-{
-	return migratetype == MIGRATE_UNMOVABLE;
-}
-
 static inline bool immobile_window_is_empty(const struct immobile_window *w)
 {
 	return !w->nr_pageblocks || w->left_boundary > w->right_boundary;
@@ -451,28 +446,18 @@ static inline unsigned long immobile_window_nr_pageblocks(struct zone *zone)
 	return (end_pfn - immobile_window_start_pfn(zone)) >> pageblock_order;
 }
 
-static long pfn_to_pbindex(struct zone *zone, unsigned long pfn)
+static void immobile_window_recalc_locked(struct immobile_window *w)
 {
-	if (!zone_spans_pfn(zone, pfn))
-		return -1;
-
-	return (long)((pageblock_start_pfn(pfn) -
-		       immobile_window_start_pfn(zone)) >> pageblock_order);
-}
-
-static void immobile_window_recalc_locked(struct zone *zone)
-{
-	struct immobile_window *w = &zone->immobile;
 	unsigned long i, nr = w->nr_pageblocks;
 	unsigned long first = nr, last = 0;
 	u32 run;
 
-	if (!nr || !w->spans || !w->unmovable_bitmap)
+	if (!nr || !w->spans || !w->hybrid_bitmap)
 		return;
 
 	run = 0;
 	for (i = 0; i < nr; i++) {
-		if (test_bit(i, w->unmovable_bitmap)) {
+		if (test_bit(i, w->hybrid_bitmap)) {
 			if (first == nr)
 				first = i;
 			last = i;
@@ -487,7 +472,7 @@ static void immobile_window_recalc_locked(struct zone *zone)
 
 	run = 0;
 	for (i = nr; i-- > 0; ) {
-		if (test_bit(i, w->unmovable_bitmap)) {
+		if (test_bit(i, w->hybrid_bitmap)) {
 			run = 0;
 			w->spans[i].right = 0;
 			continue;
@@ -514,28 +499,165 @@ void immobile_window_recalc(struct zone *zone)
 		return;
 
 	spin_lock_irqsave(&w->lock, flags);
-	immobile_window_recalc_locked(zone);
+	immobile_window_recalc_locked(w);
 	spin_unlock_irqrestore(&w->lock, flags);
 }
 
-static void immobile_window_set_pageblock_locked(struct zone *zone,
-						 unsigned long pbindex,
-						 int migratetype)
+static bool alloc_immobile_window_storage_runtime(
+		unsigned long nr_pageblocks, int nid,
+		struct immobile_span **spans,
+		unsigned long **hybrid_bitmap, bool *dynamic)
+{
+	size_t spans_sz = array_size(nr_pageblocks, sizeof(**spans));
+	size_t bitmap_sz = BITS_TO_LONGS(nr_pageblocks) *
+			   sizeof(**hybrid_bitmap);
+	size_t bitmap_off = ALIGN(spans_sz, sizeof(unsigned long));
+	size_t alloc_sz;
+	void *storage;
+
+	if (check_add_overflow(bitmap_off, bitmap_sz, &alloc_sz))
+		return false;
+
+	storage = kvzalloc_node(alloc_sz, GFP_KERNEL, nid);
+	*dynamic = true;
+
+	if (!storage)
+		return false;
+
+	*spans = storage;
+	*hybrid_bitmap = (unsigned long *)((char *)storage + bitmap_off);
+	return true;
+}
+
+static bool __init alloc_immobile_window_storage_boot(
+		unsigned long nr_pageblocks, int nid,
+		struct immobile_span **spans,
+		unsigned long **hybrid_bitmap, bool *dynamic)
+{
+	size_t spans_sz = array_size(nr_pageblocks, sizeof(**spans));
+	size_t bitmap_sz = BITS_TO_LONGS(nr_pageblocks) *
+			   sizeof(**hybrid_bitmap);
+	size_t bitmap_off = ALIGN(spans_sz, sizeof(unsigned long));
+	size_t alloc_sz;
+	void *storage;
+
+	if (check_add_overflow(bitmap_off, bitmap_sz, &alloc_sz))
+		return false;
+
+	storage = memblock_alloc_node(alloc_sz, SMP_CACHE_BYTES, nid);
+	if (!storage)
+		return false;
+
+	memset(storage, 0, alloc_sz);
+	*dynamic = false;
+	*spans = storage;
+	*hybrid_bitmap = (unsigned long *)((char *)storage + bitmap_off);
+	return true;
+}
+
+static void free_immobile_window_storage(struct immobile_window *w)
+{
+	/* Boot-time memblock backing is permanent; only runtime growth is freed. */
+	if (w->dynamic)
+		kvfree(w->spans);
+}
+
+static void immobile_window_sync_hybrid_bitmap(struct zone *zone,
+					       struct immobile_window *w)
+{
+	if (!w->hybrid_bitmap)
+		return;
+
+	bitmap_zero(w->hybrid_bitmap, w->nr_pageblocks);
+
+#ifdef CONFIG_COMPACTION
+	if (zone->pageblock_hybrid.bitmap &&
+	    zone->pageblock_hybrid.nr_pageblocks) {
+		unsigned long nr = min(w->nr_pageblocks,
+				       zone->pageblock_hybrid.nr_pageblocks);
+
+		bitmap_copy(w->hybrid_bitmap, zone->pageblock_hybrid.bitmap, nr);
+	}
+#endif
+}
+
+/*
+ * Keep the sliding-window metadata sized to the current zone span and mirror
+ * the maintained hybrid side-table state into the lock-protected window view.
+ */
+void setup_immobile_window(struct zone *zone)
 {
 	struct immobile_window *w = &zone->immobile;
-	bool tracked = immobile_window_tracks_migratetype(migratetype);
-	bool was_tracked = test_bit(pbindex, w->unmovable_bitmap);
+	struct immobile_window old = {
+		.nr_pageblocks = w->nr_pageblocks,
+		.spans = w->spans,
+		.hybrid_bitmap = w->hybrid_bitmap,
+		.dynamic = w->dynamic,
+	};
+	struct immobile_span *spans = NULL;
+	unsigned long *hybrid_bitmap = NULL;
+	unsigned long flags;
+	unsigned long nr_pageblocks;
+	bool dynamic;
+
+	nr_pageblocks = immobile_window_nr_pageblocks(zone);
+	if (!nr_pageblocks) {
+		spin_lock_irqsave(&w->lock, flags);
+		w->nr_pageblocks = 0;
+		w->spans = NULL;
+		w->hybrid_bitmap = NULL;
+		w->dynamic = false;
+		immobile_window_reset_locked(w);
+		spin_unlock_irqrestore(&w->lock, flags);
+		free_immobile_window_storage(&old);
+		return;
+	}
+
+	if (w->nr_pageblocks == nr_pageblocks && w->spans && w->hybrid_bitmap) {
+		spin_lock_irqsave(&w->lock, flags);
+		immobile_window_sync_hybrid_bitmap(zone, w);
+		immobile_window_recalc_locked(w);
+		spin_unlock_irqrestore(&w->lock, flags);
+		return;
+	}
+
+	if (!alloc_immobile_window_storage_runtime(nr_pageblocks,
+						   zone_to_nid(zone),
+						   &spans, &hybrid_bitmap,
+						   &dynamic)) {
+		pr_warn("hybrid window setup unavailable for node %d zone %s\n",
+			zone_to_nid(zone), zone->name);
+		return;
+	}
+
+	spin_lock_irqsave(&w->lock, flags);
+	w->nr_pageblocks = nr_pageblocks;
+	w->spans = spans;
+	w->hybrid_bitmap = hybrid_bitmap;
+	w->dynamic = dynamic;
+	immobile_window_reset_locked(w);
+	immobile_window_sync_hybrid_bitmap(zone, w);
+	immobile_window_recalc_locked(w);
+	spin_unlock_irqrestore(&w->lock, flags);
+
+	free_immobile_window_storage(&old);
+}
+
+static void immobile_window_set_pageblock_hybrid_locked(
+		struct immobile_window *w, unsigned long pbindex, bool hybrid)
+{
+	bool was_hybrid = test_bit(pbindex, w->hybrid_bitmap);
 	unsigned long i, run_start, run_end;
 	unsigned long left_len = 0, right_len = 0;
 
-	if (tracked == was_tracked)
+	if (hybrid == was_hybrid)
 		return;
 
-	if (tracked) {
+	if (hybrid) {
 		run_start = pbindex - w->spans[pbindex].left;
 		run_end = pbindex + w->spans[pbindex].right;
 
-		__set_bit(pbindex, w->unmovable_bitmap);
+		__set_bit(pbindex, w->hybrid_bitmap);
 		w->spans[pbindex].left = 0;
 		w->spans[pbindex].right = 0;
 
@@ -556,12 +678,12 @@ static void immobile_window_set_pageblock_locked(struct zone *zone,
 		return;
 	}
 
-	__clear_bit(pbindex, w->unmovable_bitmap);
+	__clear_bit(pbindex, w->hybrid_bitmap);
 
-	if (pbindex > 0 && !test_bit(pbindex - 1, w->unmovable_bitmap))
+	if (pbindex > 0 && !test_bit(pbindex - 1, w->hybrid_bitmap))
 		left_len = (unsigned long)w->spans[pbindex - 1].left + 1;
 	if (pbindex + 1 < w->nr_pageblocks &&
-	    !test_bit(pbindex + 1, w->unmovable_bitmap))
+	    !test_bit(pbindex + 1, w->hybrid_bitmap))
 		right_len = (unsigned long)w->spans[pbindex + 1].right + 1;
 
 	run_start = pbindex - left_len;
@@ -582,22 +704,21 @@ static void immobile_window_set_pageblock_locked(struct zone *zone,
 		w->right_boundary = pbindex - w->spans[pbindex].left - 1;
 }
 
-static void immobile_window_set_pageblock(struct page *page, int migratetype)
+static void immobile_window_set_pageblock_hybrid(struct zone *zone,
+						 unsigned long pbindex,
+						 bool hybrid)
 {
-	struct zone *zone = page_zone(page);
 	struct immobile_window *w = &zone->immobile;
 	unsigned long flags;
-	long pbindex;
 
-	if (!w->nr_pageblocks || !w->spans || !w->unmovable_bitmap)
+	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
 
-	pbindex = pfn_to_pbindex(zone, page_to_pfn(page));
-	if (pbindex < 0 || pbindex >= (long)w->nr_pageblocks)
+	if (pbindex >= w->nr_pageblocks)
 		return;
 
 	spin_lock_irqsave(&w->lock, flags);
-	immobile_window_set_pageblock_locked(zone, pbindex, migratetype);
+	immobile_window_set_pageblock_hybrid_locked(w, pbindex, hybrid);
 	spin_unlock_irqrestore(&w->lock, flags);
 }
 
@@ -611,7 +732,6 @@ void set_pageblock_migratetype(struct page *page, int migratetype)
 
 	set_pfnblock_flags_mask(page, (unsigned long)migratetype,
 				pfn, MIGRATETYPE_MASK);
-	immobile_window_set_pageblock(page, migratetype);
 }
 
 #ifdef CONFIG_COMPACTION
@@ -737,7 +857,7 @@ static bool pageblock_hybrid_tracking_index(
 	return *idx < tracking->nr_pageblocks;
 }
 
-static bool alloc_pageblock_hybrid_tracking(
+static bool alloc_pageblock_hybrid_tracking_runtime(
 		unsigned long nr_pageblocks, int nid,
 		struct pageblock_hybrid_tracking *tracking)
 {
@@ -751,19 +871,37 @@ static bool alloc_pageblock_hybrid_tracking(
 	if (check_add_overflow(bitmap_bytes, counts_bytes, &total_bytes))
 		return false;
 
-	if (slab_is_available()) {
-		storage = kvzalloc_node(total_bytes, GFP_KERNEL, nid);
-		tracking->dynamic = true;
-	} else {
-		storage = memblock_alloc_node(total_bytes, SMP_CACHE_BYTES, nid);
-		if (storage)
-			memset(storage, 0, total_bytes);
-		tracking->dynamic = false;
-	}
+	storage = kvzalloc_node(total_bytes, GFP_KERNEL, nid);
+	tracking->dynamic = true;
 
 	if (!storage)
 		return false;
 
+	tracking->bitmap = storage;
+	tracking->nr_unmovable = (atomic_t *)((char *)storage + bitmap_bytes);
+	return true;
+}
+
+static bool __init alloc_pageblock_hybrid_tracking_boot(
+		unsigned long nr_pageblocks, int nid,
+		struct pageblock_hybrid_tracking *tracking)
+{
+	size_t bitmap_bytes = BITS_TO_LONGS(nr_pageblocks) *
+			      sizeof(*tracking->bitmap);
+	size_t counts_bytes = array_size(nr_pageblocks,
+					 sizeof(*tracking->nr_unmovable));
+	size_t total_bytes;
+	void *storage;
+
+	if (check_add_overflow(bitmap_bytes, counts_bytes, &total_bytes))
+		return false;
+
+	storage = memblock_alloc_node(total_bytes, SMP_CACHE_BYTES, nid);
+	if (!storage)
+		return false;
+
+	memset(storage, 0, total_bytes);
+	tracking->dynamic = false;
 	tracking->bitmap = storage;
 	tracking->nr_unmovable = (atomic_t *)((char *)storage + bitmap_bytes);
 	return true;
@@ -804,6 +942,34 @@ static void copy_pageblock_hybrid_tracking(
 	}
 }
 
+void __init init_pageblock_hybrid_tracking(struct zone *zone)
+{
+	struct pageblock_hybrid_tracking tracking = {};
+	unsigned long start_pfn, nr_pageblocks;
+
+	pageblock_hybrid_tracking_range(zone, &start_pfn, &nr_pageblocks);
+	if (!nr_pageblocks)
+		return;
+
+	if (zone->pageblock_hybrid.start_pfn == start_pfn &&
+	    zone->pageblock_hybrid.nr_pageblocks == nr_pageblocks &&
+	    zone->pageblock_hybrid.bitmap &&
+	    zone->pageblock_hybrid.nr_unmovable)
+		return;
+
+	if (!alloc_pageblock_hybrid_tracking_boot(nr_pageblocks,
+						  zone_to_nid(zone),
+						  &tracking)) {
+		pr_warn("pageblock hybrid tracking unavailable for node %d zone %s\n",
+			zone_to_nid(zone), zone->name);
+		return;
+	}
+
+	tracking.start_pfn = start_pfn;
+	tracking.nr_pageblocks = nr_pageblocks;
+	zone->pageblock_hybrid = tracking;
+}
+
 /*
  * Rebuild the per-zone side table for the current span. Hybrid queries use
  * tracked unmovable pollution as a fast gate and retain the exact pageblock
@@ -827,8 +993,9 @@ void setup_pageblock_hybrid_tracking(struct zone *zone)
 	    old.bitmap && old.nr_unmovable)
 		return;
 
-	if (!alloc_pageblock_hybrid_tracking(nr_pageblocks, zone_to_nid(zone),
-					     &tracking)) {
+	if (!alloc_pageblock_hybrid_tracking_runtime(nr_pageblocks,
+						     zone_to_nid(zone),
+						     &tracking)) {
 		pr_warn("pageblock hybrid tracking unavailable for node %d zone %s\n",
 			zone_to_nid(zone), zone->name);
 		return;
@@ -862,6 +1029,7 @@ static void update_pageblock_hybrid_tracking(struct page *page,
 	for (pfn = start_pfn; pfn < end_pfn; ) {
 		unsigned long idx, next_pfn, block_pfn, nr_pages;
 		struct page *block_page;
+		bool was_hybrid;
 
 		next_pfn = min(pageblock_end_pfn(pfn), end_pfn);
 		nr_pages = next_pfn - pfn;
@@ -871,6 +1039,8 @@ static void update_pageblock_hybrid_tracking(struct page *page,
 		if (!pageblock_hybrid_tracking_index(tracking, pfn, &idx))
 			goto next;
 
+		was_hybrid = test_bit(idx, tracking->bitmap);
+
 		if (alloc) {
 			if (!pageblock_tracking_migratetype(
 					get_pageblock_migratetype(block_page)))
@@ -878,6 +1048,8 @@ static void update_pageblock_hybrid_tracking(struct page *page,
 
 			atomic_add(nr_pages, &tracking->nr_unmovable[idx]);
 			set_bit(idx, tracking->bitmap);
+			if (!was_hybrid)
+				immobile_window_set_pageblock_hybrid(zone, idx, true);
 		} else {
 			atomic_t *counter = &tracking->nr_unmovable[idx];
 			int old, new;
@@ -891,19 +1063,26 @@ static void update_pageblock_hybrid_tracking(struct page *page,
 
 			if (!new) {
 				bool saw_movable, saw_unmovable;
+				bool is_hybrid = false;
 
 				pageblock_scan_allocated_mobility(block_page,
 								 &saw_movable,
 								 &saw_unmovable);
 				if (saw_unmovable) {
 					atomic_set(counter, 1);
-					if (saw_movable)
+					if (saw_movable) {
 						set_bit(idx, tracking->bitmap);
-					else
+						is_hybrid = true;
+					} else {
 						clear_bit(idx, tracking->bitmap);
+					}
 				} else {
 					clear_bit(idx, tracking->bitmap);
 				}
+
+				if (is_hybrid != was_hybrid)
+					immobile_window_set_pageblock_hybrid(zone, idx,
+									     is_hybrid);
 			}
 		}
 next:
@@ -925,6 +1104,7 @@ bool pageblock_is_hybrid_tracked(struct page *page)
 {
 	struct zone *zone;
 	unsigned long idx;
+	bool was_hybrid, is_hybrid;
 	bool saw_movable, saw_unmovable;
 
 	if (unlikely(!page))
@@ -935,24 +1115,33 @@ bool pageblock_is_hybrid_tracked(struct page *page)
 					     page_to_pfn(page), &idx))
 		return false;
 
+	was_hybrid = test_bit(idx, zone->pageblock_hybrid.bitmap);
+	is_hybrid = false;
+
 	if (!pageblock_tracking_migratetype(get_pageblock_migratetype(page))) {
 		clear_bit(idx, zone->pageblock_hybrid.bitmap);
-		return false;
+		goto sync;
 	}
 
 	if (!atomic_read(&zone->pageblock_hybrid.nr_unmovable[idx])) {
 		clear_bit(idx, zone->pageblock_hybrid.bitmap);
-		return false;
+		goto sync;
 	}
 
 	pageblock_scan_allocated_mobility(page, &saw_movable, &saw_unmovable);
 	if (saw_movable && saw_unmovable) {
 		set_bit(idx, zone->pageblock_hybrid.bitmap);
-		return true;
+		is_hybrid = true;
+		goto sync;
 	}
 
 	clear_bit(idx, zone->pageblock_hybrid.bitmap);
-	return false;
+
+sync:
+	if (is_hybrid != was_hybrid)
+		immobile_window_set_pageblock_hybrid(zone, idx, is_hybrid);
+
+	return is_hybrid;
 }
 #else
 static inline bool pageblock_tracking_should_mark_alloc(gfp_t gfp_flags)
@@ -2643,39 +2832,37 @@ void __init zone_immobile_window_init(struct zone *zone)
 {
 	struct immobile_window *win = &zone->immobile;
 	unsigned long nr_pageblocks;
-	size_t spans_sz, bitmap_sz, bitmap_off, alloc_sz;
-	void *storage;
-	int nid = zone_to_nid(zone);
+	struct immobile_span *spans = NULL;
+	unsigned long *hybrid_bitmap = NULL;
+	bool dynamic;
 
 	spin_lock_init(&win->lock);
 	win->nr_pageblocks = 0;
 	win->left_boundary = 1;
 	win->right_boundary = 0;
 	win->spans = NULL;
-	win->unmovable_bitmap = NULL;
+	win->hybrid_bitmap = NULL;
+	win->dynamic = false;
 
 	nr_pageblocks = immobile_window_nr_pageblocks(zone);
 	if (!nr_pageblocks)
 		return;
 
-	spans_sz = array_size(nr_pageblocks, sizeof(*win->spans));
-	bitmap_sz = BITS_TO_LONGS(nr_pageblocks) * sizeof(unsigned long);
-	bitmap_off = ALIGN(spans_sz, sizeof(unsigned long));
-	alloc_sz = bitmap_off + bitmap_sz;
-
-	storage = memblock_alloc_node(alloc_sz, SMP_CACHE_BYTES, nid);
-	if (!storage) {
-		pr_warn("zone %s: failed to allocate immobile window\n",
-			zone->name);
+	if (!alloc_immobile_window_storage_boot(nr_pageblocks, zone_to_nid(zone),
+						&spans, &hybrid_bitmap,
+						&dynamic)) {
+		pr_warn("hybrid window setup unavailable for node %d zone %s\n",
+			zone_to_nid(zone), zone->name);
 		return;
 	}
 
-	win->spans = storage;
-	win->unmovable_bitmap = (unsigned long *)((char *)storage + bitmap_off);
 	win->nr_pageblocks = nr_pageblocks;
+	win->spans = spans;
+	win->hybrid_bitmap = hybrid_bitmap;
+	win->dynamic = dynamic;
 	immobile_window_reset_locked(win);
-	bitmap_zero(win->unmovable_bitmap, nr_pageblocks);
-	immobile_window_recalc_locked(zone);
+	immobile_window_sync_hybrid_bitmap(zone, win);
+	immobile_window_recalc_locked(win);
 }
 
 /*
