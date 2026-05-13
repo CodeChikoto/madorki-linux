@@ -600,6 +600,18 @@ void setup_immobile_window(struct zone *zone)
 	unsigned long nr_pageblocks;
 	bool dynamic;
 
+	if (!madoki_managed_zone(zone)) {
+		spin_lock_irqsave(&w->lock, flags);
+		w->nr_pageblocks = 0;
+		w->spans = NULL;
+		w->hybrid_bitmap = NULL;
+		w->dynamic = false;
+		immobile_window_reset_locked(w);
+		spin_unlock_irqrestore(&w->lock, flags);
+		free_immobile_window_storage(&old);
+		return;
+	}
+
 	nr_pageblocks = immobile_window_nr_pageblocks(zone);
 	if (!nr_pageblocks) {
 		spin_lock_irqsave(&w->lock, flags);
@@ -2843,6 +2855,9 @@ void __init zone_immobile_window_init(struct zone *zone)
 	win->spans = NULL;
 	win->hybrid_bitmap = NULL;
 	win->dynamic = false;
+
+	if (!madoki_managed_zone(zone))
+		return;
 
 	nr_pageblocks = immobile_window_nr_pageblocks(zone);
 	if (!nr_pageblocks)

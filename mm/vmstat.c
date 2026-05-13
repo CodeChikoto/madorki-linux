@@ -1728,6 +1728,12 @@ static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_debug_snapshot dbg;
 #endif
 
+	if (!madoki_managed_zone(zone)) {
+		seq_printf(m, "Node %d, zone %s: madoki unmanaged\n",
+			   pgdat->node_id, zone->name);
+		return;
+	}
+
 	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
 

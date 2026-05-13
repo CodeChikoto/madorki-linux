@@ -62,6 +62,21 @@ void page_writeback_init(void);
 void __init zone_immobile_window_init(struct zone *zone);
 void setup_immobile_window(struct zone *zone);
 
+static inline bool madoki_managed_zone(const struct zone *zone)
+{
+	enum zone_type zt = zone_idx(zone);
+
+	if (zt == ZONE_NORMAL)
+		return true;
+
+#ifdef CONFIG_ZONE_MOVABLE
+	if (zt == ZONE_MOVABLE)
+		return true;
+#endif
+
+	return false;
+}
+
 /*
  * If a 16GB hugetlb folio were mapped by PTEs of all of its 4kB pages,
  * its nr_pages_mapped would be 0x400000: choose the ENTIRELY_MAPPED bit
