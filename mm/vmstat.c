@@ -1743,34 +1743,27 @@ static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
 		seq_puts(m,
 			 "  pageblocks: total=0, movable_clean=0, hybrid=0, immovable_target=0\n");
 	} else {
-		unsigned long window_start_pfn = pageblock_start_pfn(zone->zone_start_pfn);
-
 		seq_printf(m, "  window [%lu, %lu]\n",
 			   w->left_boundary, w->right_boundary);
 
 		total_pageblocks = w->right_boundary - w->left_boundary + 1;
 		for (i = w->left_boundary; i <= w->right_boundary; i++) {
-			unsigned long start_pfn = window_start_pfn +
-						  i * pageblock_nr_pages;
-			unsigned long end_pfn = min(start_pfn + pageblock_nr_pages,
-						    zone_end_pfn(zone));
-			struct page *page;
+			enum madoki_pageblock_state state;
 
-			start_pfn = max(start_pfn, zone->zone_start_pfn);
-			page = pageblock_pfn_to_page(start_pfn, end_pfn, zone);
+			if (madoki_pageblock_state_locked(zone, i, &state))
+				continue;
 
-			if (test_bit(i, w->hybrid_bitmap)) {
+			if (state == MADOKI_PAGEBLOCK_HYBRID) {
 				hybrid_pageblocks++;
 				continue;
 			}
 
-			/* Only derive the clean/target split from block-local metadata. */
-			if (!page) {
+			if (state == MADOKI_PAGEBLOCK_UNCLASSIFIED) {
 				unclassified_pageblocks++;
 				continue;
 			}
 
-			if (get_pageblock_migratetype(page) == MIGRATE_UNMOVABLE)
+			if (state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET)
 				immovable_target_pageblocks++;
 			else
 				movable_clean_pageblocks++;
@@ -1844,11 +1837,13 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct rb_node *node;
 	unsigned long flags;
+	int ret;
 	u32 shown = 0;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
+	ret = madoki_rebuild_intervals(zone);
 	spin_lock_irqsave(mz->lock, flags);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
@@ -1864,6 +1859,8 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->total_interval_pageblocks);
 	seq_printf(m, "  max_interval_len: %u\n", mz->max_interval_len);
 	seq_printf(m, "  rebuild_seq: %lu\n", mz->rebuild_seq);
+	if (ret)
+		seq_printf(m, "  rebuild_error: %d\n", ret);
 
 	if (!mz->nr_intervals) {
 		seq_puts(m, "  intervals: empty\n");
@@ -1875,7 +1872,7 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 			mi = rb_entry(node, struct madoki_interval, rb);
 			seq_printf(m,
-				   "  interval[%u]: [%u, %u] nr_pageblocks=%u start_pfn=%lu end_pfn=%lu flags=0x%lx\n",
+				   "  interval[%u]: pb=[%u,%u] nr=%u pfn=[%lu,%lu) flags=0x%lx\n",
 				   shown, mi->start_pb, mi->end_pb,
 				   mi->nr_pageblocks, mi->start_pfn,
 				   mi->end_pfn, mi->flags);
@@ -1883,8 +1880,8 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	}
 
 	if (mz->nr_intervals > shown)
-		seq_printf(m, "  intervals_shown: %u/%u\n",
-			   shown, mz->nr_intervals);
+		seq_printf(m, "  ... %u more intervals omitted\n",
+			   mz->nr_intervals - shown);
 
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);

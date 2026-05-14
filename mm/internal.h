@@ -77,6 +77,35 @@ static inline bool madoki_managed_zone(struct zone *zone)
 	return false;
 }
 
+enum madoki_pageblock_state {
+	MADOKI_PAGEBLOCK_UNCLASSIFIED,
+	MADOKI_PAGEBLOCK_MOVABLE_CLEAN,
+	MADOKI_PAGEBLOCK_HYBRID,
+	MADOKI_PAGEBLOCK_IMMOVABLE_TARGET,
+};
+
+#ifdef CONFIG_MADOKI
+int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
+				  enum madoki_pageblock_state *state);
+int madoki_rebuild_intervals(struct zone *zone);
+#else
+static inline int madoki_pageblock_state_locked(struct zone *zone,
+						unsigned long pbindex,
+						enum madoki_pageblock_state *state)
+{
+	(void)zone;
+	(void)pbindex;
+	(void)state;
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_rebuild_intervals(struct zone *zone)
+{
+	(void)zone;
+	return 0;
+}
+#endif
+
 /*
  * If a 16GB hugetlb folio were mapped by PTEs of all of its 4kB pages,
  * its nr_pages_mapped would be 0x400000: choose the ENTIRELY_MAPPED bit
