@@ -19,6 +19,7 @@
 #include <linux/cpumask.h>
 #include <linux/vmstat.h>
 #include <linux/proc_fs.h>
+#include <linux/rbtree.h>
 #include <linux/seq_file.h>
 #include <linux/debugfs.h>
 #include <linux/sched.h>
@@ -1728,11 +1729,8 @@ static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_debug_snapshot dbg;
 #endif
 
-	if (!madoki_managed_zone(zone)) {
-		seq_printf(m, "Node %d, zone %s: madoki unmanaged\n",
-			   pgdat->node_id, zone->name);
+	if (!madoki_managed_zone(zone))
 		return;
-	}
 
 	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
@@ -1836,6 +1834,74 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 	walk_zones_in_node(m, pgdat, true, false, show_immobile_window);
 	return 0;
 }
+
+#if defined(CONFIG_MADOKI) && defined(CONFIG_PROC_FS)
+#define MADOKI_PROC_MAX_INTERVALS 32
+
+static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				  struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct rb_node *node;
+	unsigned long flags;
+	u32 shown = 0;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_printf(m, "  initialized: %d\n", mz->initialized);
+	seq_printf(m, "  zone_start_pfn: %lu\n", mz->zone_start_pfn);
+	seq_printf(m, "  zone_end_pfn: %lu\n", mz->zone_end_pfn);
+	seq_printf(m, "  nr_pageblocks: %u\n", mz->nr_pageblocks);
+	seq_printf(m, "  window_empty: %d\n", mz->window_empty);
+	seq_printf(m, "  window_left_pb: %u\n", mz->window_left_pb);
+	seq_printf(m, "  window_right_pb: %u\n", mz->window_right_pb);
+	seq_printf(m, "  nr_intervals: %u\n", mz->nr_intervals);
+	seq_printf(m, "  total_interval_pageblocks: %u\n",
+		   mz->total_interval_pageblocks);
+	seq_printf(m, "  max_interval_len: %u\n", mz->max_interval_len);
+	seq_printf(m, "  rebuild_seq: %lu\n", mz->rebuild_seq);
+
+	if (!mz->nr_intervals) {
+		seq_puts(m, "  intervals: empty\n");
+	} else {
+		for (node = rb_first(&mz->interval_root);
+		     node && shown < MADOKI_PROC_MAX_INTERVALS;
+		     node = rb_next(node), shown++) {
+			struct madoki_interval *mi;
+
+			mi = rb_entry(node, struct madoki_interval, rb);
+			seq_printf(m,
+				   "  interval[%u]: [%u, %u] nr_pageblocks=%u start_pfn=%lu end_pfn=%lu flags=0x%lx\n",
+				   shown, mi->start_pb, mi->end_pb,
+				   mi->nr_pageblocks, mi->start_pfn,
+				   mi->end_pfn, mi->flags);
+		}
+	}
+
+	if (mz->nr_intervals > shown)
+		seq_printf(m, "  intervals_shown: %u/%u\n",
+			   shown, mz->nr_intervals);
+
+	seq_putc(m, '\n');
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_proc_show(struct seq_file *m, void *arg)
+{
+	pg_data_t *pgdat;
+
+	(void)arg;
+
+	for_each_online_pgdat(pgdat)
+		walk_zones_in_node(m, pgdat, false, true,
+				   madoki_proc_show_zone);
+	return 0;
+}
+#endif
 
 static const struct seq_operations fragmentation_op = {
 	.start	= frag_start,
@@ -2340,6 +2406,9 @@ void __init init_mm_internals(void)
 	proc_create_seq("pagetypeinfo", 0400, NULL, &pagetypeinfo_op);
 	proc_create_seq("vmstat", 0444, NULL, &vmstat_op);
 	proc_create_seq("zoneinfo", 0444, NULL, &zoneinfo_op);
+#ifdef CONFIG_MADOKI
+	proc_create_single("madoki", 0400, NULL, madoki_proc_show);
+#endif
 #endif
 }
 

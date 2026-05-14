@@ -62,7 +62,7 @@ void page_writeback_init(void);
 void __init zone_immobile_window_init(struct zone *zone);
 void setup_immobile_window(struct zone *zone);
 
-static inline bool madoki_managed_zone(const struct zone *zone)
+static inline bool madoki_managed_zone(struct zone *zone)
 {
 	enum zone_type zt = zone_idx(zone);
 

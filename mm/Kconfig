@@ -1119,8 +1119,17 @@ config VM_EVENT_COUNTERS
 	  on EXPERT systems.  /proc/vmstat will only show page counts
 	  if VM event counters are disabled.
 
+config MADOKI
+	bool "Madoki metadata support"
+	default y
+	help
+	  Enable the passive Madoki metadata layer used to track per-zone
+	  pageblock intervals and sliding-window state for later policy
+	  work. This option does not change allocation behaviour on its own.
+
 config MADOKI_DEBUG
 	bool "Madoki debug validation"
+	depends on MADOKI
 	help
 	  Enable temporary debug-only validation for Madoki sliding-window
 	  correctness in pagetypeinfo/vmstat reporting.
