@@ -453,25 +453,66 @@ static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 	return mz->window_empty;
 }
 
-static void madoki_window_reset_locked(struct madoki_zone *mz)
+static void madoki_mark_intervals_dirty_locked(struct madoki_zone *mz)
 {
 	lockdep_assert_held(mz->lock);
 
-	mz->window_left_pb = 0;
-	mz->window_right_pb = 0;
-	mz->window_empty = true;
+	/*
+	 * intervals_dirty only tracks passive metadata staleness. The
+	 * allocator must not consume interval_root in Phase 2B yet.
+	 */
+	mz->intervals_dirty = true;
+	mz->interval_update_seq++;
+}
+
+static bool madoki_window_state_changed(struct madoki_zone *mz, bool empty,
+					u32 left_pb, u32 right_pb)
+{
+	return mz->window_empty != empty ||
+	       (!empty && (mz->window_left_pb != left_pb ||
+			   mz->window_right_pb != right_pb));
+}
+
+static void __madoki_window_store_locked(struct madoki_zone *mz, bool empty,
+					 u32 left_pb, u32 right_pb)
+{
+	if (empty) {
+		mz->window_left_pb = 0;
+		mz->window_right_pb = 0;
+		mz->window_empty = true;
+		return;
+	}
+
+	mz->window_left_pb = left_pb;
+	mz->window_right_pb = right_pb;
+	mz->window_empty = false;
+}
+
+static void madoki_window_reset_locked(struct madoki_zone *mz)
+{
+	bool changed;
+
+	lockdep_assert_held(mz->lock);
+
+	changed = madoki_window_state_changed(mz, true, 0, 0);
+	__madoki_window_store_locked(mz, true, 0, 0);
+	if (changed)
+		madoki_mark_intervals_dirty_locked(mz);
 }
 
 static int madoki_window_set_pageblock_locked(struct madoki_zone *mz, u32 pb)
 {
+	bool changed;
+
 	lockdep_assert_held(mz->lock);
 
 	if (pb >= mz->nr_pageblocks)
 		return -EINVAL;
 
-	mz->window_left_pb = pb;
-	mz->window_right_pb = pb;
-	mz->window_empty = false;
+	changed = madoki_window_state_changed(mz, false, pb, pb);
+	__madoki_window_store_locked(mz, false, pb, pb);
+	if (changed)
+		madoki_mark_intervals_dirty_locked(mz);
 	return 0;
 }
 
@@ -625,13 +666,13 @@ static void madoki_interval_tree_clear_locked(struct madoki_zone *mz)
 	}
 
 	madoki_interval_tree_init(mz);
-	mz->rebuild_seq++;
 }
 
 static void madoki_zone_metadata_refresh_locked(struct madoki_zone *mz)
 {
 	struct immobile_window *w = mz->window;
 	unsigned long nr_pageblocks;
+	bool initialized = false;
 
 	lockdep_assert_held(mz->lock);
 
@@ -642,9 +683,7 @@ static void madoki_zone_metadata_refresh_locked(struct madoki_zone *mz)
 	if (!madoki_managed_zone(mz->zone) || !w->nr_pageblocks || !w->spans ||
 	    !w->hybrid_bitmap) {
 		mz->nr_pageblocks = 0;
-		madoki_window_reset_locked(mz);
-		mz->initialized = false;
-		return;
+		goto out;
 	}
 
 	nr_pageblocks = immobile_window_nr_pageblocks(mz->zone);
@@ -654,40 +693,50 @@ static void madoki_zone_metadata_refresh_locked(struct madoki_zone *mz)
 					    zone_to_nid(mz->zone), mz->zone->name,
 					    nr_pageblocks);
 		mz->nr_pageblocks = 0;
-		madoki_window_reset_locked(mz);
-		mz->initialized = false;
-		return;
+		goto out;
 	}
 
 	mz->nr_pageblocks = (u32)nr_pageblocks;
-	madoki_window_reset_locked(mz);
-	mz->initialized = true;
+	initialized = true;
+
+out:
+	mz->initialized = initialized;
+	if (!initialized)
+		mz->intervals_dirty = false;
 }
 
 static void madoki_window_sync_locked(struct madoki_zone *mz)
 {
 	const struct immobile_window *w = mz->window;
 	unsigned long left, right;
+	bool empty = true;
+	bool changed;
 
 	lockdep_assert_held(mz->lock);
 
-	madoki_window_reset_locked(mz);
-
-	if (!mz->nr_pageblocks || !w->nr_pageblocks || immobile_window_is_empty(w))
+	if (!mz->nr_pageblocks || !w->nr_pageblocks || immobile_window_is_empty(w)) {
+		madoki_window_reset_locked(mz);
 		return;
+	} else {
+		left = min_t(unsigned long, w->left_boundary, mz->nr_pageblocks - 1);
+		right = min_t(unsigned long, w->right_boundary, mz->nr_pageblocks - 1);
+		if (right >= left)
+			empty = false;
+		else {
+			madoki_window_reset_locked(mz);
+			return;
+		}
+	}
 
-	left = min_t(unsigned long, w->left_boundary, mz->nr_pageblocks - 1);
-	right = min_t(unsigned long, w->right_boundary, mz->nr_pageblocks - 1);
-	if (right < left)
+	if (!empty && left == right) {
+		madoki_window_set_pageblock_locked(mz, (u32)left);
 		return;
+	}
 
-	if (left == right &&
-	    madoki_window_set_pageblock_locked(mz, (u32)left) == 0)
-		return;
-
-	mz->window_left_pb = (u32)left;
-	mz->window_right_pb = (u32)right;
-	mz->window_empty = false;
+	changed = madoki_window_state_changed(mz, empty, (u32)left, (u32)right);
+	__madoki_window_store_locked(mz, empty, (u32)left, (u32)right);
+	if (changed)
+		madoki_mark_intervals_dirty_locked(mz);
 }
 
 static void madoki_refresh_metadata(struct zone *zone, bool invalidate_tree)
@@ -697,9 +746,31 @@ static void madoki_refresh_metadata(struct zone *zone, bool invalidate_tree)
 
 	spin_lock_irqsave(mz->lock, flags);
 	madoki_zone_metadata_refresh_locked(mz);
-	madoki_window_sync_locked(mz);
-	if (invalidate_tree)
+	if (mz->initialized)
+		madoki_window_sync_locked(mz);
+	else
+		__madoki_window_store_locked(mz, true, 0, 0);
+	if (!mz->initialized) {
 		madoki_interval_tree_clear_locked(mz);
+		mz->intervals_dirty = false;
+	} else if (invalidate_tree) {
+		madoki_interval_tree_clear_locked(mz);
+		madoki_mark_intervals_dirty_locked(mz);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_mark_intervals_dirty(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		madoki_mark_intervals_dirty_locked(mz);
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
@@ -719,7 +790,10 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_empty = true;
 	madoki_interval_tree_init(mz);
 	mz->initialized = false;
+	mz->intervals_dirty = false;
 	mz->rebuild_seq = 0;
+	mz->interval_update_seq = 0;
+	mz->interval_rebuild_failures = 0;
 }
 
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
@@ -849,19 +923,89 @@ static void madoki_free_interval_nodes(struct madoki_interval **nodes, u32 nr)
 }
 
 /*
- * Phase 2A keeps the address-ordered tree as passive metadata only. The
- * allocator must not use it yet; the tree is rebuilt from current window and
- * pageblock state for debug validation only, and best-fit/size-ordered lookup
- * is intentionally not implemented here.
+ * The interval tree remains passive address-ordered metadata only. Phase 2B
+ * rebuilds it from current window and pageblock state for validation, but the
+ * allocator must not consume interval_root yet and best-fit lookup is still
+ * intentionally not implemented.
  */
+static int __madoki_rebuild_intervals_locked(struct madoki_zone *mz,
+					     struct madoki_interval **nodes,
+					     u32 nr_intervals)
+{
+	struct zone *zone = mz->zone;
+	u32 left, right, pb, nr_nodes = 0;
+	int ret = 0;
+	bool in_interval;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->initialized)
+		return 0;
+
+	if (madoki_window_is_empty(mz)) {
+		madoki_interval_tree_clear_locked(mz);
+		return 0;
+	}
+
+	left = mz->window_left_pb;
+	right = mz->window_right_pb;
+	in_interval = false;
+	madoki_interval_tree_clear_locked(mz);
+
+	for (pb = left; ; pb++) {
+		bool suitable;
+
+		suitable = madoki_pageblock_suitable_for_unmovable_locked(zone, pb);
+		if (suitable && !in_interval) {
+			if (nr_nodes >= nr_intervals) {
+				ret = -EAGAIN;
+				goto err_clear;
+			}
+
+			nodes[nr_nodes]->start_pb = pb;
+			in_interval = true;
+		}
+
+		if (in_interval && (!suitable || pb == right)) {
+			struct madoki_interval *mi = nodes[nr_nodes];
+
+			mi->end_pb = suitable ? pb : pb - 1;
+			mi->nr_pageblocks = mi->end_pb - mi->start_pb + 1;
+			madoki_pageblock_pfn_range(mz, mi->start_pb,
+						   &mi->start_pfn,
+						   &mi->end_pfn);
+			mi->end_pfn = min(mz->base_pfn +
+					  (((unsigned long)mi->end_pb + 1) <<
+					   pageblock_order),
+					  mz->zone_end_pfn);
+			mi->flags = 0;
+
+			ret = madoki_interval_insert_locked(mz, mi);
+			if (ret)
+				goto err_clear;
+
+			nodes[nr_nodes++] = NULL;
+			in_interval = false;
+		}
+
+		if (pb == right)
+			break;
+	}
+
+	return 0;
+
+err_clear:
+	madoki_interval_tree_clear_locked(mz);
+	return ret;
+}
+
 int madoki_rebuild_intervals(struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct madoki_interval **nodes = NULL;
 	unsigned long flags;
-	u32 nr_intervals = 0, left, right, pb, nr_nodes;
+	u32 nr_intervals = 0;
 	int attempt, ret = 0;
-	bool in_interval;
 
 	if (!madoki_managed_zone(zone))
 		return 0;
@@ -887,83 +1031,69 @@ int madoki_rebuild_intervals(struct zone *zone)
 			return PTR_ERR(nodes);
 
 		spin_lock_irqsave(mz->lock, flags);
-		if (!mz->initialized) {
-			spin_unlock_irqrestore(mz->lock, flags);
-			ret = 0;
-			goto out;
-		}
-
-		if (madoki_window_is_empty(mz)) {
-			madoki_interval_tree_clear_locked(mz);
-			spin_unlock_irqrestore(mz->lock, flags);
-			ret = 0;
-			goto out;
-		}
-
-		left = mz->window_left_pb;
-		right = mz->window_right_pb;
-		nr_nodes = 0;
-		in_interval = false;
-		madoki_interval_tree_clear_locked(mz);
-
-		for (pb = left; ; pb++) {
-			bool suitable;
-
-			suitable = madoki_pageblock_suitable_for_unmovable_locked(zone,
-									  pb);
-			if (suitable && !in_interval) {
-				if (nr_nodes >= nr_intervals) {
-					ret = -EAGAIN;
-					goto retry_locked;
-				}
-
-				nodes[nr_nodes]->start_pb = pb;
-				in_interval = true;
-			}
-
-			if (in_interval && (!suitable || pb == right)) {
-				struct madoki_interval *mi = nodes[nr_nodes];
-
-				mi->end_pb = suitable ? pb : pb - 1;
-				mi->nr_pageblocks = mi->end_pb - mi->start_pb + 1;
-				madoki_pageblock_pfn_range(mz, mi->start_pb,
-							   &mi->start_pfn,
-							   &mi->end_pfn);
-				mi->end_pfn = min(mz->base_pfn +
-						  (((unsigned long)mi->end_pb + 1) <<
-						   pageblock_order),
-						  mz->zone_end_pfn);
-				mi->flags = 0;
-
-				ret = madoki_interval_insert_locked(mz, mi);
-				if (ret)
-					goto retry_locked;
-
-				nodes[nr_nodes++] = NULL;
-				in_interval = false;
-			}
-
-			if (pb == right)
-				break;
-		}
-
+		ret = __madoki_rebuild_intervals_locked(mz, nodes, nr_intervals);
 		spin_unlock_irqrestore(mz->lock, flags);
-		ret = 0;
-		goto out;
 
-retry_locked:
-		madoki_interval_tree_clear_locked(mz);
-		spin_unlock_irqrestore(mz->lock, flags);
-		madoki_free_interval_nodes(nodes, nr_intervals);
-		nodes = NULL;
-		if (ret != -EAGAIN)
-			return ret;
+		if (ret == -EAGAIN) {
+			madoki_free_interval_nodes(nodes, nr_intervals);
+			nodes = NULL;
+			continue;
+		}
+
+		break;
 	}
 
-	return -EAGAIN;
-
-out:
 	madoki_free_interval_nodes(nodes, nr_intervals);
+	return ret;
+}
+
+int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)
+{
+	unsigned long flags;
+	unsigned long update_seq;
+	bool dirty;
+	int ret;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized) {
+		mz->intervals_dirty = false;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	dirty = mz->intervals_dirty;
+	update_seq = mz->interval_update_seq;
+	spin_unlock_irqrestore(mz->lock, flags);
+	if (!dirty)
+		return 0;
+
+	ret = madoki_rebuild_intervals(mz->zone);
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized) {
+		mz->intervals_dirty = false;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return ret;
+	}
+
+	if (!ret) {
+		/*
+		 * If the window or pageblock state changed during the unlocked
+		 * rebuild, keep the tree marked dirty so a later debug read can
+		 * rebuild against the newer state.
+		 */
+		if (mz->interval_update_seq == update_seq) {
+			mz->intervals_dirty = false;
+			mz->rebuild_seq++;
+		} else {
+			mz->intervals_dirty = true;
+		}
+	} else {
+		mz->intervals_dirty = true;
+		mz->interval_rebuild_failures++;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+
 	return ret;
 }
 #endif
@@ -1260,6 +1390,7 @@ static void immobile_window_set_pageblock_hybrid(struct zone *zone,
 {
 	struct immobile_window *w = &zone->immobile;
 	unsigned long flags;
+	bool changed;
 
 	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
@@ -1268,16 +1399,21 @@ static void immobile_window_set_pageblock_hybrid(struct zone *zone,
 		return;
 
 	spin_lock_irqsave(&w->lock, flags);
+	changed = test_bit(pbindex, w->hybrid_bitmap) != hybrid;
 	immobile_window_set_pageblock_hybrid_locked(w, pbindex, hybrid);
 #ifdef CONFIG_MADOKI
-	if (madoki_managed_zone(zone))
+	if (madoki_managed_zone(zone)) {
+		if (changed)
+			madoki_mark_intervals_dirty_locked(&zone->immobile.madoki);
 		madoki_window_sync_locked(&zone->immobile.madoki);
+	}
 #endif
 	spin_unlock_irqrestore(&w->lock, flags);
 }
 
 void set_pageblock_migratetype(struct page *page, int migratetype)
 {
+	struct zone *zone = page_zone(page);
 	unsigned long pfn = page_to_pfn(page);
 
 	if (unlikely(page_group_by_mobility_disabled &&
@@ -1286,6 +1422,9 @@ void set_pageblock_migratetype(struct page *page, int migratetype)
 
 	set_pfnblock_flags_mask(page, (unsigned long)migratetype,
 				pfn, MIGRATETYPE_MASK);
+#ifdef CONFIG_MADOKI
+	madoki_mark_intervals_dirty(zone);
+#endif
 }
 
 #ifdef CONFIG_COMPACTION

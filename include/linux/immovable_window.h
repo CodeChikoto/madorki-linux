@@ -34,10 +34,13 @@ struct immobile_span {
 
 #ifdef CONFIG_MADOKI
 /*
- * Phase 1 keeps a single address-ordered interval tree keyed by start_pb.
- * nr_pageblocks is recorded for future allocation policy, but it is not the
- * rb-tree key. Best-fit lookup is intentionally not implemented yet; a later
- * phase may add subtree_max_len augmentation or a second size-ordered tree.
+ * Madoki keeps a single passive address-ordered interval tree keyed by
+ * start_pb. The allocator must not consume interval_root in Phase 2B yet:
+ * intervals_dirty only tracks passive metadata staleness while debug/proc
+ * rebuilds validate correctness. nr_pageblocks is recorded for future
+ * allocation policy, but it is not the rb-tree key. Best-fit lookup is still
+ * intentionally not implemented; a later phase may add subtree_max_len
+ * augmentation or a second size-ordered tree.
  */
 struct madoki_interval {
 	struct rb_node rb;
@@ -87,8 +90,14 @@ struct madoki_zone {
 	/* True when no mirrored sliding-window range is currently present. */
 	bool initialized;
 	/* True after this zone metadata has been initialized successfully. */
+	bool intervals_dirty;
+	/* True when the passive interval metadata may be stale. */
 	unsigned long rebuild_seq;
-	/* Debug generation incremented when metadata is reset or rebuilt. */
+	/* Debug generation incremented when passive interval rebuild succeeds. */
+	unsigned long interval_update_seq;
+	/* Debug counter incremented whenever the tree is marked dirty. */
+	unsigned long interval_rebuild_failures;
+	/* Debug counter incremented when a passive interval rebuild fails. */
 };
 #endif
 

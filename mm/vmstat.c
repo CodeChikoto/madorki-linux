@@ -1831,19 +1831,167 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 #if defined(CONFIG_MADOKI) && defined(CONFIG_PROC_FS)
 #define MADOKI_PROC_MAX_INTERVALS 32
 
+/*
+ * Phase 2B keeps the interval tree as passive address-ordered metadata only.
+ * Debug/proc reads may validate it, but the allocator must not consume it yet.
+ * Best-fit and size-ordered lookup remain intentionally unimplemented here.
+ */
+static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
+					     struct seq_file *m)
+{
+	struct madoki_interval *prev = NULL;
+	struct rb_node *node;
+	u64 total_interval_pageblocks = 0;
+	u32 nr_intervals = 0;
+	u32 max_interval_len = 0;
+	bool ok = true;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->initialized) {
+		if (mz->nr_intervals || mz->total_interval_pageblocks ||
+		    mz->max_interval_len) {
+			seq_puts(m, "  validation warning: uninitialized zone has interval counters set\n");
+			ok = false;
+		}
+		return ok;
+	}
+
+	if (mz->window_empty && mz->nr_intervals) {
+		seq_puts(m, "  validation warning: empty window still has intervals\n");
+		ok = false;
+	}
+
+	for (node = rb_first(&mz->interval_root); node; node = rb_next(node)) {
+		struct madoki_interval *mi;
+		unsigned long expected_start_pfn;
+		unsigned long expected_end_pfn;
+
+		mi = rb_entry(node, struct madoki_interval, rb);
+		nr_intervals++;
+
+		if (prev) {
+			if (mi->start_pb <= prev->start_pb) {
+				seq_printf(m,
+					   "  validation warning: interval order broken at pb=%u after pb=%u\n",
+					   mi->start_pb, prev->start_pb);
+				ok = false;
+			}
+
+			if (mi->start_pb <= prev->end_pb) {
+				seq_printf(m,
+					   "  validation warning: overlapping intervals [%u,%u] and [%u,%u]\n",
+					   prev->start_pb, prev->end_pb,
+					   mi->start_pb, mi->end_pb);
+				ok = false;
+			}
+		}
+
+		if (mi->start_pb > mi->end_pb) {
+			seq_printf(m,
+				   "  validation warning: invalid pb range [%u,%u]\n",
+				   mi->start_pb, mi->end_pb);
+			ok = false;
+		}
+
+		if (mi->nr_pageblocks != mi->end_pb - mi->start_pb + 1) {
+			seq_printf(m,
+				   "  validation warning: interval [%u,%u] has inconsistent length %u\n",
+				   mi->start_pb, mi->end_pb, mi->nr_pageblocks);
+			ok = false;
+		}
+
+		if (mi->end_pb >= mz->nr_pageblocks) {
+			seq_printf(m,
+				   "  validation warning: interval [%u,%u] exceeds zone pageblock range %u\n",
+				   mi->start_pb, mi->end_pb, mz->nr_pageblocks);
+			ok = false;
+		}
+
+		if (mz->window_empty ||
+		    mi->start_pb < mz->window_left_pb ||
+		    mi->end_pb > mz->window_right_pb) {
+			seq_printf(m,
+				   "  validation warning: interval [%u,%u] escapes current window [%u,%u]\n",
+				   mi->start_pb, mi->end_pb,
+				   mz->window_left_pb, mz->window_right_pb);
+			ok = false;
+		}
+
+		expected_start_pfn = max(mz->base_pfn +
+					 ((unsigned long)mi->start_pb <<
+					  pageblock_order),
+					 mz->zone_start_pfn);
+		expected_end_pfn = min(mz->base_pfn +
+				       (((unsigned long)mi->end_pb + 1) <<
+					pageblock_order),
+				       mz->zone_end_pfn);
+
+		if (mi->start_pfn != expected_start_pfn ||
+		    mi->end_pfn != expected_end_pfn) {
+			seq_printf(m,
+				   "  validation warning: interval [%u,%u] has unexpected PFN range [%lu,%lu)\n",
+				   mi->start_pb, mi->end_pb,
+				   mi->start_pfn, mi->end_pfn);
+			ok = false;
+		}
+
+		if (mi->start_pfn < mz->zone_start_pfn ||
+		    mi->start_pfn >= mz->zone_end_pfn ||
+		    mi->end_pfn <= mi->start_pfn ||
+		    mi->end_pfn > mz->zone_end_pfn) {
+			seq_printf(m,
+				   "  validation warning: interval [%u,%u] violates zone PFN bounds [%lu,%lu)\n",
+				   mi->start_pb, mi->end_pb,
+				   mz->zone_start_pfn, mz->zone_end_pfn);
+			ok = false;
+		}
+
+		total_interval_pageblocks += mi->nr_pageblocks;
+		if (mi->nr_pageblocks > max_interval_len)
+			max_interval_len = mi->nr_pageblocks;
+		prev = mi;
+	}
+
+	if (nr_intervals != mz->nr_intervals) {
+		seq_printf(m,
+			   "  validation warning: nr_intervals=%u but tree contains %u nodes\n",
+			   mz->nr_intervals, nr_intervals);
+		ok = false;
+	}
+
+	if (total_interval_pageblocks != mz->total_interval_pageblocks) {
+		seq_printf(m,
+			   "  validation warning: total_interval_pageblocks=%u but tree sums to %llu\n",
+			   mz->total_interval_pageblocks,
+			   total_interval_pageblocks);
+		ok = false;
+	}
+
+	if (max_interval_len != mz->max_interval_len) {
+		seq_printf(m,
+			   "  validation warning: max_interval_len=%u but tree max is %u\n",
+			   mz->max_interval_len, max_interval_len);
+		ok = false;
+	}
+
+	return ok;
+}
+
 static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				  struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct rb_node *node;
 	unsigned long flags;
+	bool valid;
 	int ret;
 	u32 shown = 0;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
-	ret = madoki_rebuild_intervals(zone);
+	ret = madoki_rebuild_intervals_if_dirty(mz);
 	spin_lock_irqsave(mz->lock, flags);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
@@ -1854,6 +2002,10 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "  window_empty: %d\n", mz->window_empty);
 	seq_printf(m, "  window_left_pb: %u\n", mz->window_left_pb);
 	seq_printf(m, "  window_right_pb: %u\n", mz->window_right_pb);
+	seq_printf(m, "  intervals_dirty: %d\n", mz->intervals_dirty);
+	seq_printf(m, "  interval_update_seq: %lu\n", mz->interval_update_seq);
+	seq_printf(m, "  interval_rebuild_failures: %lu\n",
+		   mz->interval_rebuild_failures);
 	seq_printf(m, "  nr_intervals: %u\n", mz->nr_intervals);
 	seq_printf(m, "  total_interval_pageblocks: %u\n",
 		   mz->total_interval_pageblocks);
@@ -1861,6 +2013,9 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "  rebuild_seq: %lu\n", mz->rebuild_seq);
 	if (ret)
 		seq_printf(m, "  rebuild_error: %d\n", ret);
+
+	valid = madoki_validate_intervals_locked(mz, m);
+	seq_printf(m, "  interval_validation: %s\n", valid ? "OK" : "FAILED");
 
 	if (!mz->nr_intervals) {
 		seq_puts(m, "  intervals: empty\n");

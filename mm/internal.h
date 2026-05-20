@@ -88,6 +88,7 @@ enum madoki_pageblock_state {
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
+int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,
@@ -102,6 +103,12 @@ static inline int madoki_pageblock_state_locked(struct zone *zone,
 static inline int madoki_rebuild_intervals(struct zone *zone)
 {
 	(void)zone;
+	return 0;
+}
+
+static inline int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)
+{
+	(void)mz;
 	return 0;
 }
 #endif
