@@ -923,10 +923,13 @@ static void madoki_free_interval_nodes(struct madoki_interval **nodes, u32 nr)
 }
 
 /*
- * The interval tree remains passive address-ordered metadata only. Phase 2B
- * rebuilds it from current window and pageblock state for validation, but the
- * allocator must not consume interval_root yet and best-fit lookup is still
- * intentionally not implemented.
+ * The interval tree remains passive address-ordered metadata only. Phase 3A
+ * rebuilds it from current window and pageblock state for validation, then
+ * supports dry-run candidate lookup for debug/testing. The allocator must not
+ * consume interval_root yet. Best-fit is intentionally implemented as an
+ * O(number_of_intervals) scan because the tree is keyed by start_pb rather
+ * than interval length; a later phase may add subtree_max_len or a second
+ * size-ordered tree if lookup cost matters.
  */
 static int __madoki_rebuild_intervals_locked(struct madoki_zone *mz,
 					     struct madoki_interval **nodes,
@@ -1045,6 +1048,76 @@ int madoki_rebuild_intervals(struct zone *zone)
 
 	madoki_free_interval_nodes(nodes, nr_intervals);
 	return ret;
+}
+
+struct madoki_interval *
+madoki_find_candidate_interval_locked(struct madoki_zone *mz,
+				      u32 need_pageblocks,
+				      enum madoki_lookup_policy policy)
+{
+	struct madoki_interval *best = NULL;
+	struct madoki_interval *mi;
+
+	if (!mz)
+		return NULL;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->initialized || madoki_window_is_empty(mz) || mz->intervals_dirty ||
+	    !need_pageblocks)
+		return NULL;
+
+	if (policy != MADOKI_LOOKUP_FIRST_FIT &&
+	    policy != MADOKI_LOOKUP_BEST_FIT)
+		return NULL;
+
+	for (mi = madoki_interval_first(mz); mi; mi = madoki_interval_next(mi)) {
+		if (mi->nr_pageblocks < need_pageblocks)
+			continue;
+
+		if (policy == MADOKI_LOOKUP_FIRST_FIT)
+			return mi;
+
+		if (!best || mi->nr_pageblocks < best->nr_pageblocks ||
+		    (mi->nr_pageblocks == best->nr_pageblocks &&
+		     mi->start_pb < best->start_pb))
+			best = mi;
+	}
+
+	return best;
+}
+
+int madoki_find_candidate(struct madoki_zone *mz, u32 need_pageblocks,
+			  enum madoki_lookup_policy policy,
+			  struct madoki_candidate *out)
+{
+	struct madoki_interval *mi;
+	unsigned long flags;
+
+	if (!out)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	if (!mz)
+		return -EINVAL;
+
+	if (policy != MADOKI_LOOKUP_FIRST_FIT &&
+	    policy != MADOKI_LOOKUP_BEST_FIT)
+		return -EINVAL;
+
+	spin_lock_irqsave(mz->lock, flags);
+	mi = madoki_find_candidate_interval_locked(mz, need_pageblocks, policy);
+	if (mi) {
+		out->found = true;
+		out->start_pb = mi->start_pb;
+		out->end_pb = mi->end_pb;
+		out->nr_pageblocks = mi->nr_pageblocks;
+		out->start_pfn = mi->start_pfn;
+		out->end_pfn = mi->end_pfn;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	return 0;
 }
 
 int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)

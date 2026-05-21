@@ -1832,9 +1832,10 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 #define MADOKI_PROC_MAX_INTERVALS 32
 
 /*
- * Phase 2B keeps the interval tree as passive address-ordered metadata only.
- * Debug/proc reads may validate it, but the allocator must not consume it yet.
- * Best-fit and size-ordered lookup remain intentionally unimplemented here.
+ * Phase 3A keeps the interval tree as passive address-ordered metadata only.
+ * Debug/proc reads may validate it and issue dry-run lookups, but the
+ * allocator must not consume it yet. Best-fit is intentionally O(n) because
+ * the tree is address-ordered; size-ordered lookup remains unimplemented.
  */
 static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
 					     struct seq_file *m)
@@ -1978,14 +1979,40 @@ static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
 	return ok;
 }
 
+static void madoki_proc_show_lookup_locked(struct seq_file *m,
+					   struct madoki_zone *mz, u32 need,
+					   enum madoki_lookup_policy policy)
+{
+	struct madoki_interval *mi;
+	const char *policy_name;
+
+	lockdep_assert_held(mz->lock);
+
+	policy_name = policy == MADOKI_LOOKUP_FIRST_FIT ? "first_fit" :
+		      "best_fit";
+	mi = madoki_find_candidate_interval_locked(mz, need, policy);
+	if (!mi) {
+		seq_printf(m, "  lookup need=%u %s: not found\n",
+			   need, policy_name);
+		return;
+	}
+
+	seq_printf(m,
+		   "  lookup need=%u %s: found pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
+		   need, policy_name, mi->start_pb, mi->end_pb,
+		   mi->nr_pageblocks, mi->start_pfn, mi->end_pfn);
+}
+
 static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				  struct zone *zone)
 {
+	static const u32 lookup_needs[] = { 1, 2, 4, 8, 16 };
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct rb_node *node;
 	unsigned long flags;
 	bool valid;
 	int ret;
+	u32 i;
 	u32 shown = 0;
 
 	if (!madoki_managed_zone(zone))
@@ -2037,6 +2064,19 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	if (mz->nr_intervals > shown)
 		seq_printf(m, "  ... %u more intervals omitted\n",
 			   mz->nr_intervals - shown);
+
+	if (mz->intervals_dirty) {
+		seq_puts(m, "  lookup skipped: intervals dirty\n");
+	} else if (!valid) {
+		seq_puts(m, "  lookup skipped: interval validation failed\n");
+	} else {
+		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
+			madoki_proc_show_lookup_locked(m, mz, lookup_needs[i],
+						       MADOKI_LOOKUP_FIRST_FIT);
+			madoki_proc_show_lookup_locked(m, mz, lookup_needs[i],
+						       MADOKI_LOOKUP_BEST_FIT);
+		}
+	}
 
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);

@@ -84,11 +84,38 @@ enum madoki_pageblock_state {
 	MADOKI_PAGEBLOCK_IMMOVABLE_TARGET,
 };
 
+/*
+ * Phase 3A keeps lookup policy separate from tree shape: first-fit walks the
+ * address-ordered rb-tree until it finds a large enough interval, while
+ * best-fit is still an O(number_of_intervals) dry-run scan because the tree is
+ * keyed by start_pb rather than interval length.
+ */
+enum madoki_lookup_policy {
+	MADOKI_LOOKUP_FIRST_FIT = 0,
+	MADOKI_LOOKUP_BEST_FIT,
+};
+
+struct madoki_candidate {
+	bool found;
+	u32 start_pb;
+	u32 end_pb;
+	u32 nr_pageblocks;
+	unsigned long start_pfn;
+	unsigned long end_pfn;
+};
+
 #ifdef CONFIG_MADOKI
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
 int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz);
+struct madoki_interval *
+madoki_find_candidate_interval_locked(struct madoki_zone *mz,
+				      u32 need_pageblocks,
+				      enum madoki_lookup_policy policy);
+int madoki_find_candidate(struct madoki_zone *mz, u32 need_pageblocks,
+			  enum madoki_lookup_policy policy,
+			  struct madoki_candidate *out);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,
@@ -109,6 +136,36 @@ static inline int madoki_rebuild_intervals(struct zone *zone)
 static inline int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)
 {
 	(void)mz;
+	return 0;
+}
+
+static inline struct madoki_interval *
+madoki_find_candidate_interval_locked(struct madoki_zone *mz,
+				      u32 need_pageblocks,
+				      enum madoki_lookup_policy policy)
+{
+	(void)mz;
+	(void)need_pageblocks;
+	(void)policy;
+	return NULL;
+}
+
+static inline int madoki_find_candidate(struct madoki_zone *mz,
+					u32 need_pageblocks,
+					enum madoki_lookup_policy policy,
+					struct madoki_candidate *out)
+{
+	(void)mz;
+	(void)need_pageblocks;
+	(void)policy;
+	if (out) {
+		out->found = false;
+		out->start_pb = 0;
+		out->end_pb = 0;
+		out->nr_pageblocks = 0;
+		out->start_pfn = 0;
+		out->end_pfn = 0;
+	}
 	return 0;
 }
 #endif
