@@ -3,6 +3,7 @@
 #define _LINUX_IMMOVABLE_WINDOW_H
 
 #include <linux/init.h>
+#include <linux/gfp_types.h>
 #include <linux/rbtree_types.h>
 #include <linux/types.h>
 #include <linux/spinlock_types.h>
@@ -35,13 +36,61 @@ struct immobile_span {
 #ifdef CONFIG_MADOKI
 /*
  * Madoki keeps a single passive address-ordered interval tree keyed by
- * start_pb. The allocator must not consume interval_root in Phase 2B yet:
+ * start_pb. The allocator must not consume interval_root in Phase 3C yet:
  * intervals_dirty only tracks passive metadata staleness while debug/proc
- * rebuilds validate correctness. nr_pageblocks is recorded for future
- * allocation policy, but it is not the rb-tree key. Best-fit lookup is still
- * intentionally not implemented; a later phase may add subtree_max_len
- * augmentation or a second size-ordered tree.
+ * rebuilds validate correctness, dry-run lookup, dry-run placement, and
+ * allocation observation. nr_pageblocks is recorded for future allocation
+ * policy, but it is not the rb-tree key. Best-fit remains an O(n) dry-run
+ * scan; a later phase may add subtree_max_len augmentation or a second
+ * size-ordered tree.
  */
+enum madoki_lookup_policy {
+	MADOKI_LOOKUP_FIRST_FIT = 0,
+	MADOKI_LOOKUP_BEST_FIT,
+};
+
+struct madoki_candidate {
+	bool found;
+	/* True when a fitting interval snapshot was found. */
+	u32 start_pb;
+	/* First pageblock of the selected candidate interval, inclusive. */
+	u32 end_pb;
+	/* Last pageblock of the selected candidate interval, inclusive. */
+	u32 nr_pageblocks;
+	/* Length of the selected interval in pageblocks. */
+	unsigned long start_pfn;
+	/* First PFN of the candidate interval after zone-boundary clamping. */
+	unsigned long end_pfn;
+	/* Exclusive end PFN of the candidate interval after clamping. */
+};
+
+struct madoki_placement {
+	bool found;
+	/* True when a dry-run interval and placement subrange were found. */
+	enum madoki_lookup_policy policy;
+	/* Lookup policy used for this dry-run placement decision. */
+	u32 need_pageblocks;
+	/* Requested placement size in pageblocks. */
+	u32 interval_start_pb;
+	/* First pageblock of the selected candidate interval, inclusive. */
+	u32 interval_end_pb;
+	/* Last pageblock of the selected candidate interval, inclusive. */
+	u32 interval_nr_pageblocks;
+	/* Length of the selected candidate interval in pageblocks. */
+	u32 alloc_start_pb;
+	/* First pageblock of the simulated allocation, inclusive. */
+	u32 alloc_end_pb;
+	/* Last pageblock of the simulated allocation, inclusive. */
+	u32 alloc_nr_pageblocks;
+	/* Length of the simulated allocation in pageblocks. */
+	unsigned long alloc_start_pfn;
+	/* First PFN of the simulated allocation after zone-boundary clamping. */
+	unsigned long alloc_end_pfn;
+	/* Exclusive end PFN of the simulated allocation after clamping. */
+	int reason;
+	/* 0 on success, negative errno on failure for debug output only. */
+};
+
 struct madoki_interval {
 	struct rb_node rb;
 	/* Embedded red-black-tree node ordered by start_pb address. */
@@ -98,6 +147,30 @@ struct madoki_zone {
 	/* Debug counter incremented whenever the tree is marked dirty. */
 	unsigned long interval_rebuild_failures;
 	/* Debug counter incremented when a passive interval rebuild fails. */
+	unsigned long dryrun_requests;
+	/* Number of allocation requests observed by dry-run logic. */
+	unsigned long dryrun_unmovable_requests;
+	/* Number of observed requests classified as unmovable candidates. */
+	unsigned long dryrun_skipped_disabled;
+	/* Requests skipped because dry-run observation was disabled. */
+	unsigned long dryrun_skipped_unmanaged_zone;
+	/* Requests skipped because the chosen zone was not Madoki-managed. */
+	unsigned long dryrun_skipped_dirty;
+	/* Requests skipped because interval metadata was stale. */
+	unsigned long dryrun_skipped_order;
+	/* Requests skipped because the order could not map cleanly to pageblocks. */
+	unsigned long dryrun_found;
+	/* Requests for which Madoki found a dry-run placement. */
+	unsigned long dryrun_not_found;
+	/* Requests for which Madoki found no dry-run placement. */
+	unsigned long dryrun_errors;
+	/* Requests that failed for reasons other than no placement. */
+	struct madoki_placement last_dryrun_placement;
+	/* Last successful dry-run placement observed from a real alloc path. */
+	unsigned int last_dryrun_order;
+	/* Allocation order associated with last_dryrun_placement. */
+	gfp_t last_dryrun_gfp;
+	/* GFP mask associated with last_dryrun_placement. */
 };
 #endif
 

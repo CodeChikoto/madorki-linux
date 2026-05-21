@@ -448,9 +448,21 @@ static inline unsigned long immobile_window_nr_pageblocks(struct zone *zone)
 }
 
 #ifdef CONFIG_MADOKI
+bool madoki_dryrun_enabled __read_mostly;
+
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 {
 	return mz->window_empty;
+}
+
+static void madoki_clear_last_dryrun_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	memset(&mz->last_dryrun_placement, 0,
+	       sizeof(mz->last_dryrun_placement));
+	mz->last_dryrun_order = 0;
+	mz->last_dryrun_gfp = 0;
 }
 
 static void madoki_mark_intervals_dirty_locked(struct madoki_zone *mz)
@@ -459,10 +471,11 @@ static void madoki_mark_intervals_dirty_locked(struct madoki_zone *mz)
 
 	/*
 	 * intervals_dirty only tracks passive metadata staleness. The
-	 * allocator must not consume interval_root in Phase 2B yet.
+	 * allocator must not consume interval_root in Phase 3C yet.
 	 */
 	mz->intervals_dirty = true;
 	mz->interval_update_seq++;
+	madoki_clear_last_dryrun_locked(mz);
 }
 
 static bool madoki_window_state_changed(struct madoki_zone *mz, bool empty,
@@ -794,6 +807,16 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->rebuild_seq = 0;
 	mz->interval_update_seq = 0;
 	mz->interval_rebuild_failures = 0;
+	mz->dryrun_requests = 0;
+	mz->dryrun_unmovable_requests = 0;
+	mz->dryrun_skipped_disabled = 0;
+	mz->dryrun_skipped_unmanaged_zone = 0;
+	mz->dryrun_skipped_dirty = 0;
+	mz->dryrun_skipped_order = 0;
+	mz->dryrun_found = 0;
+	mz->dryrun_not_found = 0;
+	mz->dryrun_errors = 0;
+	madoki_clear_last_dryrun_locked(mz);
 }
 
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
@@ -1093,6 +1116,37 @@ static bool madoki_lookup_policy_valid(enum madoki_lookup_policy policy)
 	       policy == MADOKI_LOOKUP_BEST_FIT;
 }
 
+static bool madoki_gfp_is_unmovable(gfp_t gfp_mask)
+{
+	/*
+	 * Phase 3C only observes requests that existing GFP mobility intent
+	 * already classifies as unmovable. Ambiguous movable/reclaimable
+	 * allocations are skipped to keep the dry-run conservative.
+	 */
+	return gfp_migratetype(gfp_mask) == MIGRATE_UNMOVABLE;
+}
+
+static int madoki_order_to_need_pageblocks(unsigned int order,
+					   u32 *need_pageblocks)
+{
+	unsigned int shift;
+
+	if (!need_pageblocks)
+		return -EINVAL;
+
+	if (order < pageblock_order) {
+		*need_pageblocks = 1;
+		return 0;
+	}
+
+	shift = order - pageblock_order;
+	if (shift >= 32)
+		return -EOVERFLOW;
+
+	*need_pageblocks = 1U << shift;
+	return 0;
+}
+
 static int madoki_find_candidate_snapshot_locked(struct madoki_zone *mz,
 						 u32 need_pageblocks,
 						 enum madoki_lookup_policy policy,
@@ -1265,6 +1319,93 @@ int madoki_select_placement(struct madoki_zone *mz, u32 need_pageblocks,
 	spin_unlock_irqrestore(mz->lock, flags);
 
 	return ret;
+}
+
+/*
+ * Phase 3C bridges passive debug lookup and future allocator policy by
+ * observing real allocation requests after the normal allocator has already
+ * selected a page. This observer must never allocate, sleep, rebuild stale
+ * metadata, or change allocator outcomes; dirty intervals are skipped rather
+ * than refreshed in the hot path.
+ */
+int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
+					  unsigned int order, int preferred_nid,
+					  const char *caller_tag)
+{
+	struct madoki_zone *mz;
+	struct madoki_placement placement;
+	unsigned long flags;
+	u32 need_pageblocks;
+	int ret;
+
+	/*
+	 * Keep disabled overhead near zero: return before taking locks or
+	 * touching per-zone counters. skipped_disabled remains a debug-only
+	 * field for future explicit instrumentation paths.
+	 */
+	if (!READ_ONCE(madoki_dryrun_enabled))
+		return 0;
+
+	if (!zone)
+		return 0;
+
+	mz = &zone->immobile.madoki;
+	if (!madoki_managed_zone(zone)) {
+		spin_lock_irqsave(mz->lock, flags);
+		mz->dryrun_skipped_unmanaged_zone++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	(void)preferred_nid;
+	(void)caller_tag;
+
+	spin_lock_irqsave(mz->lock, flags);
+	mz->dryrun_requests++;
+
+	if (!mz->initialized) {
+		mz->dryrun_errors++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	if (!madoki_gfp_is_unmovable(gfp_mask)) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	mz->dryrun_unmovable_requests++;
+	if (mz->intervals_dirty) {
+		mz->dryrun_skipped_dirty++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	ret = madoki_order_to_need_pageblocks(order, &need_pageblocks);
+	if (ret) {
+		mz->dryrun_skipped_order++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return 0;
+	}
+
+	ret = madoki_select_placement_locked(mz, need_pageblocks,
+					     MADOKI_LOOKUP_BEST_FIT,
+					     &placement);
+	if (!ret && placement.found) {
+		mz->dryrun_found++;
+		mz->last_dryrun_placement = placement;
+		mz->last_dryrun_order = order;
+		mz->last_dryrun_gfp = gfp_mask;
+	} else if (ret == -ENOENT) {
+		mz->dryrun_not_found++;
+	} else if (ret == -EAGAIN) {
+		mz->dryrun_skipped_dirty++;
+	} else {
+		mz->dryrun_errors++;
+	}
+
+	spin_unlock_irqrestore(mz->lock, flags);
+	return 0;
 }
 
 int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)
@@ -4857,6 +4998,16 @@ out:
 		clear_bit(ZONE_BOOSTED_WATERMARK, &zone->flags);
 		wakeup_kswapd(zone, 0, 0, zone_idx(zone));
 	}
+
+#ifdef CONFIG_MADOKI
+	/* MADOKI_PHASE4_HOOK: Phase 3C only performs passive dry-run observation. */
+	if (page)
+		madoki_observe_unmovable_alloc_dryrun(zone, gfp_flags, order,
+						      preferred_zone ?
+						      zone_to_nid(preferred_zone) :
+						      NUMA_NO_NODE,
+						      "rmqueue");
+#endif
 
 	VM_BUG_ON_PAGE(page && bad_range(zone, page), page);
 	return page;

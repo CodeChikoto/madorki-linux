@@ -1832,10 +1832,11 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 #define MADOKI_PROC_MAX_INTERVALS 32
 
 /*
- * Phase 3A keeps the interval tree as passive address-ordered metadata only.
- * Debug/proc reads may validate it and issue dry-run lookups, but the
- * allocator must not consume it yet. Best-fit is intentionally O(n) because
- * the tree is address-ordered; size-ordered lookup remains unimplemented.
+ * Phase 3C keeps the interval tree as passive address-ordered metadata only.
+ * Debug/proc reads may validate it, issue dry-run lookups, issue dry-run
+ * placements, and report real allocation observations, but the allocator must
+ * not consume it yet. Best-fit is intentionally O(n) because the tree is
+ * address-ordered; size-ordered lookup remains unimplemented.
  */
 static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
 					     struct seq_file *m)
@@ -1982,6 +1983,31 @@ static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
 static const char *madoki_lookup_policy_name(enum madoki_lookup_policy policy)
 {
 	return policy == MADOKI_LOOKUP_FIRST_FIT ? "first_fit" : "best_fit";
+}
+
+static void madoki_proc_show_last_dryrun_locked(struct seq_file *m,
+						struct madoki_zone *mz)
+{
+	const struct madoki_placement *placement = &mz->last_dryrun_placement;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!placement->found)
+		return;
+
+	seq_puts(m, "  last_dryrun:\n");
+	seq_printf(m, "    order: %u\n", mz->last_dryrun_order);
+	seq_printf(m, "    gfp: %#x\n", (unsigned int)mz->last_dryrun_gfp);
+	seq_printf(m, "    need_pageblocks: %u\n", placement->need_pageblocks);
+	seq_printf(m, "    policy: %s\n",
+		   madoki_lookup_policy_name(placement->policy));
+	seq_printf(m, "    interval pb=[%u,%u] nr=%u\n",
+		   placement->interval_start_pb, placement->interval_end_pb,
+		   placement->interval_nr_pageblocks);
+	seq_printf(m, "    alloc    pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
+		   placement->alloc_start_pb, placement->alloc_end_pb,
+		   placement->alloc_nr_pageblocks, placement->alloc_start_pfn,
+		   placement->alloc_end_pfn);
 }
 
 static void madoki_proc_show_lookup_locked(struct seq_file *m,
@@ -2135,6 +2161,22 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		}
 	}
 
+	seq_puts(m, "  dryrun:\n");
+	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
+	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
+	seq_printf(m, "    unmovable_requests: %lu\n",
+		   mz->dryrun_unmovable_requests);
+	seq_printf(m, "    skipped_disabled: %lu\n",
+		   mz->dryrun_skipped_disabled);
+	seq_printf(m, "    skipped_unmanaged_zone: %lu\n",
+		   mz->dryrun_skipped_unmanaged_zone);
+	seq_printf(m, "    skipped_dirty: %lu\n", mz->dryrun_skipped_dirty);
+	seq_printf(m, "    skipped_order: %lu\n", mz->dryrun_skipped_order);
+	seq_printf(m, "    found: %lu\n", mz->dryrun_found);
+	seq_printf(m, "    not_found: %lu\n", mz->dryrun_not_found);
+	seq_printf(m, "    errors: %lu\n", mz->dryrun_errors);
+	madoki_proc_show_last_dryrun_locked(m, mz);
+
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);
 }
@@ -2150,6 +2192,20 @@ static int madoki_proc_show(struct seq_file *m, void *arg)
 				   madoki_proc_show_zone);
 	return 0;
 }
+#endif
+
+#if defined(CONFIG_MADOKI) && defined(CONFIG_DEBUG_FS)
+static int __init madoki_debugfs_init(void)
+{
+	struct dentry *madoki_debug_root;
+
+	madoki_debug_root = debugfs_create_dir("madoki", NULL);
+	debugfs_create_bool("dryrun_enabled", 0644, madoki_debug_root,
+			    &madoki_dryrun_enabled);
+	return 0;
+}
+
+module_init(madoki_debugfs_init);
 #endif
 
 static const struct seq_operations fragmentation_op = {
