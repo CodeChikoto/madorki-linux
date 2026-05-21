@@ -85,10 +85,11 @@ enum madoki_pageblock_state {
 };
 
 /*
- * Phase 3A keeps lookup policy separate from tree shape: first-fit walks the
+ * Phase 3B keeps lookup policy separate from tree shape: first-fit walks the
  * address-ordered rb-tree until it finds a large enough interval, while
  * best-fit is still an O(number_of_intervals) dry-run scan because the tree is
- * keyed by start_pb rather than interval length.
+ * keyed by start_pb rather than interval length. Later phases may add
+ * subtree_max_len or a second size-ordered tree if lookup cost matters.
  */
 enum madoki_lookup_policy {
 	MADOKI_LOOKUP_FIRST_FIT = 0,
@@ -97,11 +98,44 @@ enum madoki_lookup_policy {
 
 struct madoki_candidate {
 	bool found;
+	/* True when a fitting interval snapshot was found. */
 	u32 start_pb;
+	/* First pageblock of the selected candidate interval, inclusive. */
 	u32 end_pb;
+	/* Last pageblock of the selected candidate interval, inclusive. */
 	u32 nr_pageblocks;
+	/* Length of the selected interval in pageblocks. */
 	unsigned long start_pfn;
+	/* First PFN of the candidate interval after zone-boundary clamping. */
 	unsigned long end_pfn;
+	/* Exclusive end PFN of the candidate interval after clamping. */
+};
+
+struct madoki_placement {
+	bool found;
+	/* True when a dry-run interval and placement subrange were found. */
+	enum madoki_lookup_policy policy;
+	/* Lookup policy used for this dry-run placement decision. */
+	u32 need_pageblocks;
+	/* Requested placement size in pageblocks. */
+	u32 interval_start_pb;
+	/* First pageblock of the selected candidate interval, inclusive. */
+	u32 interval_end_pb;
+	/* Last pageblock of the selected candidate interval, inclusive. */
+	u32 interval_nr_pageblocks;
+	/* Length of the selected candidate interval in pageblocks. */
+	u32 alloc_start_pb;
+	/* First pageblock of the simulated allocation, inclusive. */
+	u32 alloc_end_pb;
+	/* Last pageblock of the simulated allocation, inclusive. */
+	u32 alloc_nr_pageblocks;
+	/* Length of the simulated allocation in pageblocks. */
+	unsigned long alloc_start_pfn;
+	/* First PFN of the simulated allocation after zone-boundary clamping. */
+	unsigned long alloc_end_pfn;
+	/* Exclusive end PFN of the simulated allocation after clamping. */
+	int reason;
+	/* 0 on success, negative errno on failure for debug output only. */
 };
 
 #ifdef CONFIG_MADOKI
@@ -116,6 +150,12 @@ madoki_find_candidate_interval_locked(struct madoki_zone *mz,
 int madoki_find_candidate(struct madoki_zone *mz, u32 need_pageblocks,
 			  enum madoki_lookup_policy policy,
 			  struct madoki_candidate *out);
+int madoki_select_placement_locked(struct madoki_zone *mz, u32 need_pageblocks,
+				   enum madoki_lookup_policy policy,
+				   struct madoki_placement *out);
+int madoki_select_placement(struct madoki_zone *mz, u32 need_pageblocks,
+			    enum madoki_lookup_policy policy,
+			    struct madoki_placement *out);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,
@@ -167,6 +207,30 @@ static inline int madoki_find_candidate(struct madoki_zone *mz,
 		out->end_pfn = 0;
 	}
 	return 0;
+}
+
+static inline int madoki_select_placement_locked(struct madoki_zone *mz,
+						 u32 need_pageblocks,
+						 enum madoki_lookup_policy policy,
+						 struct madoki_placement *out)
+{
+	(void)mz;
+	(void)need_pageblocks;
+	(void)policy;
+	if (out) {
+		memset(out, 0, sizeof(*out));
+		out->policy = policy;
+		out->need_pageblocks = need_pageblocks;
+	}
+	return 0;
+}
+
+static inline int madoki_select_placement(struct madoki_zone *mz,
+					  u32 need_pageblocks,
+					  enum madoki_lookup_policy policy,
+					  struct madoki_placement *out)
+{
+	return madoki_select_placement_locked(mz, need_pageblocks, policy, out);
 }
 #endif
 

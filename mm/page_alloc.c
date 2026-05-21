@@ -1087,12 +1087,44 @@ madoki_find_candidate_interval_locked(struct madoki_zone *mz,
 	return best;
 }
 
+static bool madoki_lookup_policy_valid(enum madoki_lookup_policy policy)
+{
+	return policy == MADOKI_LOOKUP_FIRST_FIT ||
+	       policy == MADOKI_LOOKUP_BEST_FIT;
+}
+
+static int madoki_find_candidate_snapshot_locked(struct madoki_zone *mz,
+						 u32 need_pageblocks,
+						 enum madoki_lookup_policy policy,
+						 struct madoki_candidate *out)
+{
+	struct madoki_interval *mi;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!out)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	mi = madoki_find_candidate_interval_locked(mz, need_pageblocks, policy);
+	if (!mi)
+		return 0;
+
+	out->found = true;
+	out->start_pb = mi->start_pb;
+	out->end_pb = mi->end_pb;
+	out->nr_pageblocks = mi->nr_pageblocks;
+	out->start_pfn = mi->start_pfn;
+	out->end_pfn = mi->end_pfn;
+	return 0;
+}
+
 int madoki_find_candidate(struct madoki_zone *mz, u32 need_pageblocks,
 			  enum madoki_lookup_policy policy,
 			  struct madoki_candidate *out)
 {
-	struct madoki_interval *mi;
 	unsigned long flags;
+	int ret;
 
 	if (!out)
 		return -EINVAL;
@@ -1101,23 +1133,138 @@ int madoki_find_candidate(struct madoki_zone *mz, u32 need_pageblocks,
 	if (!mz)
 		return -EINVAL;
 
-	if (policy != MADOKI_LOOKUP_FIRST_FIT &&
-	    policy != MADOKI_LOOKUP_BEST_FIT)
+	if (!madoki_lookup_policy_valid(policy))
 		return -EINVAL;
 
 	spin_lock_irqsave(mz->lock, flags);
-	mi = madoki_find_candidate_interval_locked(mz, need_pageblocks, policy);
-	if (mi) {
-		out->found = true;
-		out->start_pb = mi->start_pb;
-		out->end_pb = mi->end_pb;
-		out->nr_pageblocks = mi->nr_pageblocks;
-		out->start_pfn = mi->start_pfn;
-		out->end_pfn = mi->end_pfn;
-	}
+	ret = madoki_find_candidate_snapshot_locked(mz, need_pageblocks, policy,
+						    out);
 	spin_unlock_irqrestore(mz->lock, flags);
 
+	return ret;
+}
+
+/*
+ * Phase 3B computes a dry-run placement only: it chooses where a future
+ * allocation would start inside the selected interval, but it does not reserve,
+ * allocate, split, erase, or otherwise mutate interval metadata. The allocator
+ * must not call this helper yet. Best-fit stays O(number_of_intervals) here
+ * because the underlying tree is still ordered by start_pb rather than size.
+ */
+int madoki_select_placement_locked(struct madoki_zone *mz, u32 need_pageblocks,
+				   enum madoki_lookup_policy policy,
+				   struct madoki_placement *out)
+{
+	struct madoki_candidate candidate;
+	u32 alloc_end_pb;
+	int ret = 0;
+
+	if (!out)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	out->policy = policy;
+	out->need_pageblocks = need_pageblocks;
+
+	if (!mz || !need_pageblocks || !madoki_lookup_policy_valid(policy)) {
+		out->reason = -EINVAL;
+		return -EINVAL;
+	}
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->initialized) {
+		out->reason = -ENODEV;
+		return -ENODEV;
+	}
+
+	if (madoki_window_is_empty(mz)) {
+		out->reason = -ENOENT;
+		return -ENOENT;
+	}
+
+	if (mz->intervals_dirty) {
+		out->reason = -EAGAIN;
+		return -EAGAIN;
+	}
+
+	ret = madoki_find_candidate_snapshot_locked(mz, need_pageblocks, policy,
+						    &candidate);
+	if (ret) {
+		out->reason = ret;
+		return ret;
+	}
+
+	if (!candidate.found) {
+		out->reason = -ENOENT;
+		return -ENOENT;
+	}
+
+	if (check_add_overflow(candidate.start_pb, need_pageblocks - 1,
+			       &alloc_end_pb)) {
+		out->reason = -EOVERFLOW;
+		return -EOVERFLOW;
+	}
+
+	out->interval_start_pb = candidate.start_pb;
+	out->interval_end_pb = candidate.end_pb;
+	out->interval_nr_pageblocks = candidate.nr_pageblocks;
+	out->alloc_start_pb = candidate.start_pb;
+	out->alloc_end_pb = alloc_end_pb;
+	out->alloc_nr_pageblocks = need_pageblocks;
+	madoki_pageblock_pfn_range(mz, out->alloc_start_pb, &out->alloc_start_pfn,
+				   &out->alloc_end_pfn);
+	out->alloc_end_pfn = min(mz->base_pfn +
+				 (((unsigned long)out->alloc_end_pb + 1) <<
+				  pageblock_order),
+				 mz->zone_end_pfn);
+
+	if (out->alloc_start_pb < out->interval_start_pb ||
+	    out->alloc_end_pb < out->alloc_start_pb ||
+	    out->alloc_end_pb > out->interval_end_pb ||
+	    out->alloc_end_pb >= mz->nr_pageblocks ||
+	    out->alloc_nr_pageblocks != need_pageblocks ||
+	    out->alloc_start_pb < mz->window_left_pb ||
+	    out->alloc_end_pb > mz->window_right_pb ||
+	    out->alloc_start_pfn < mz->zone_start_pfn ||
+	    out->alloc_end_pfn > mz->zone_end_pfn ||
+	    out->alloc_end_pfn <= out->alloc_start_pfn) {
+		memset(out, 0, sizeof(*out));
+		out->policy = policy;
+		out->need_pageblocks = need_pageblocks;
+		out->reason = -EINVAL;
+		return -EINVAL;
+	}
+
+	out->found = true;
+	out->reason = 0;
 	return 0;
+}
+
+int madoki_select_placement(struct madoki_zone *mz, u32 need_pageblocks,
+			    enum madoki_lookup_policy policy,
+			    struct madoki_placement *out)
+{
+	unsigned long flags;
+	int ret;
+
+	if (!out)
+		return -EINVAL;
+
+	memset(out, 0, sizeof(*out));
+	out->policy = policy;
+	out->need_pageblocks = need_pageblocks;
+
+	if (!mz || !need_pageblocks || !madoki_lookup_policy_valid(policy)) {
+		out->reason = -EINVAL;
+		return -EINVAL;
+	}
+
+	spin_lock_irqsave(mz->lock, flags);
+	ret = madoki_select_placement_locked(mz, need_pageblocks, policy, out);
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	return ret;
 }
 
 int madoki_rebuild_intervals_if_dirty(struct madoki_zone *mz)

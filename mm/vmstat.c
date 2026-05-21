@@ -1979,6 +1979,11 @@ static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
 	return ok;
 }
 
+static const char *madoki_lookup_policy_name(enum madoki_lookup_policy policy)
+{
+	return policy == MADOKI_LOOKUP_FIRST_FIT ? "first_fit" : "best_fit";
+}
+
 static void madoki_proc_show_lookup_locked(struct seq_file *m,
 					   struct madoki_zone *mz, u32 need,
 					   enum madoki_lookup_policy policy)
@@ -1988,8 +1993,7 @@ static void madoki_proc_show_lookup_locked(struct seq_file *m,
 
 	lockdep_assert_held(mz->lock);
 
-	policy_name = policy == MADOKI_LOOKUP_FIRST_FIT ? "first_fit" :
-		      "best_fit";
+	policy_name = madoki_lookup_policy_name(policy);
 	mi = madoki_find_candidate_interval_locked(mz, need, policy);
 	if (!mi) {
 		seq_printf(m, "  lookup need=%u %s: not found\n",
@@ -2001,6 +2005,41 @@ static void madoki_proc_show_lookup_locked(struct seq_file *m,
 		   "  lookup need=%u %s: found pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
 		   need, policy_name, mi->start_pb, mi->end_pb,
 		   mi->nr_pageblocks, mi->start_pfn, mi->end_pfn);
+}
+
+static void madoki_proc_show_placement_locked(struct seq_file *m,
+					      struct madoki_zone *mz, u32 need,
+					      enum madoki_lookup_policy policy)
+{
+	struct madoki_placement placement;
+	const char *policy_name;
+	int ret;
+
+	lockdep_assert_held(mz->lock);
+
+	policy_name = madoki_lookup_policy_name(policy);
+	ret = madoki_select_placement_locked(mz, need, policy, &placement);
+	if (ret == -EAGAIN) {
+		seq_printf(m,
+			   "  placement need=%u %s: skipped reason=%d intervals_dirty=%d\n",
+			   need, policy_name, ret, mz->intervals_dirty);
+		return;
+	}
+
+	if (ret) {
+		seq_printf(m, "  placement need=%u %s: not found reason=%d\n",
+			   need, policy_name, ret);
+		return;
+	}
+
+	seq_printf(m, "  placement need=%u %s:\n", need, policy_name);
+	seq_printf(m, "    interval pb=[%u,%u] nr=%u\n",
+		   placement.interval_start_pb, placement.interval_end_pb,
+		   placement.interval_nr_pageblocks);
+	seq_printf(m, "    alloc    pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
+		   placement.alloc_start_pb, placement.alloc_end_pb,
+		   placement.alloc_nr_pageblocks, placement.alloc_start_pfn,
+		   placement.alloc_end_pfn);
 }
 
 static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
@@ -2075,6 +2114,24 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 						       MADOKI_LOOKUP_FIRST_FIT);
 			madoki_proc_show_lookup_locked(m, mz, lookup_needs[i],
 						       MADOKI_LOOKUP_BEST_FIT);
+		}
+	}
+
+	if (!valid) {
+		seq_puts(m, "  placement skipped: interval validation failed\n");
+	} else if (mz->intervals_dirty) {
+		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
+			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
+							  MADOKI_LOOKUP_FIRST_FIT);
+			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
+							  MADOKI_LOOKUP_BEST_FIT);
+		}
+	} else {
+		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
+			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
+							  MADOKI_LOOKUP_FIRST_FIT);
+			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
+							  MADOKI_LOOKUP_BEST_FIT);
 		}
 	}
 
