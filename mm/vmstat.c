@@ -1634,165 +1634,6 @@ static void pagetypeinfo_showblockcount_print(struct seq_file *m,
 	seq_putc(m, '\n');
 }
 
-#ifdef CONFIG_MADOKI_DEBUG
-struct madoki_debug_snapshot {
-	unsigned long real_left;
-	unsigned long real_right;
-	unsigned long left_boundary;
-	unsigned long right_boundary;
-	bool real_empty;
-	bool window_empty;
-	bool left_has_hybrid;
-	bool right_has_hybrid;
-};
-
-static void madoki_debug_collect_locked(struct immobile_window *w,
-					struct madoki_debug_snapshot *dbg)
-{
-	unsigned long i;
-
-	dbg->real_left = 0;
-	dbg->real_right = 0;
-	dbg->left_boundary = w->left_boundary;
-	dbg->right_boundary = w->right_boundary;
-	dbg->real_empty = true;
-	dbg->window_empty = w->left_boundary > w->right_boundary;
-	dbg->left_has_hybrid = false;
-	dbg->right_has_hybrid = false;
-
-	if (!dbg->window_empty) {
-		dbg->left_has_hybrid = test_bit(dbg->left_boundary,
-						w->hybrid_bitmap);
-		dbg->right_has_hybrid = test_bit(dbg->right_boundary,
-						 w->hybrid_bitmap);
-	}
-
-	for (i = 0; i < w->nr_pageblocks; i++) {
-		if (!test_bit(i, w->hybrid_bitmap))
-			continue;
-		if (dbg->real_empty) {
-			dbg->real_left = i;
-			dbg->real_empty = false;
-		}
-		dbg->real_right = i;
-	}
-}
-
-/*
- * Debug-only validation for window correctness: compare the real range
- * derived from the maintained hybrid window metadata against the current
- * sliding window, without scanning pages inside a pageblock.
- */
-static void madoki_debug_print(pg_data_t *pgdat, struct zone *zone,
-			       const struct madoki_debug_snapshot *dbg)
-{
-	char real_buf[32];
-	char window_buf[32];
-
-	if (dbg->real_empty)
-		scnprintf(real_buf, sizeof(real_buf), "empty");
-	else
-		scnprintf(real_buf, sizeof(real_buf), "[%lu, %lu]",
-			  dbg->real_left, dbg->real_right);
-
-	if (dbg->window_empty)
-		scnprintf(window_buf, sizeof(window_buf), "empty");
-	else
-		scnprintf(window_buf, sizeof(window_buf), "[%lu, %lu]",
-			  dbg->left_boundary, dbg->right_boundary);
-
-	pr_info_ratelimited("Madoki debug: Node %d zone %s\n"
-			    "  REAL   %s\n"
-			    "  WINDOW %s\n"
-			    "  LEFT  pb=%lu has_hybrid=%d\n"
-			    "  RIGHT pb=%lu has_hybrid=%d\n",
-			    pgdat->node_id, zone->name,
-			    real_buf, window_buf,
-			    dbg->left_boundary, dbg->left_has_hybrid,
-			    dbg->right_boundary, dbg->right_has_hybrid);
-}
-#endif
-
-static void show_immobile_window(struct seq_file *m, pg_data_t *pgdat,
-				 struct zone *zone)
-{
-	struct immobile_window *w = &zone->immobile;
-	unsigned long flags;
-	unsigned long i;
-	unsigned long total_pageblocks = 0;
-	unsigned long hybrid_pageblocks = 0;
-	unsigned long movable_clean_pageblocks = 0;
-	unsigned long immovable_target_pageblocks = 0;
-	unsigned long unclassified_pageblocks = 0;
-	bool window_empty;
-#ifdef CONFIG_MADOKI_DEBUG
-	struct madoki_debug_snapshot dbg;
-#endif
-
-	if (!madoki_managed_zone(zone))
-		return;
-
-	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
-		return;
-
-	spin_lock_irqsave(&w->lock, flags);
-	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
-	window_empty = w->left_boundary > w->right_boundary;
-	if (window_empty) {
-		seq_puts(m, "  window empty\n");
-		seq_puts(m,
-			 "  pageblocks: total=0, movable_clean=0, hybrid=0, immovable_target=0\n");
-	} else {
-		seq_printf(m, "  window [%lu, %lu]\n",
-			   w->left_boundary, w->right_boundary);
-
-		total_pageblocks = w->right_boundary - w->left_boundary + 1;
-		for (i = w->left_boundary; i <= w->right_boundary; i++) {
-			enum madoki_pageblock_state state;
-
-			if (madoki_pageblock_state_locked(zone, i, &state))
-				continue;
-
-			if (state == MADOKI_PAGEBLOCK_HYBRID) {
-				hybrid_pageblocks++;
-				continue;
-			}
-
-			if (state == MADOKI_PAGEBLOCK_UNCLASSIFIED) {
-				unclassified_pageblocks++;
-				continue;
-			}
-
-			if (state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET)
-				immovable_target_pageblocks++;
-			else
-				movable_clean_pageblocks++;
-		}
-	}
-
-	if (!window_empty) {
-		/*
-		 * If a window pageblock cannot be mapped back to a zone-local block
-		 * page, keep the output to the reliable fields only.
-		 */
-		if (unclassified_pageblocks)
-			seq_printf(m, "  pageblocks: total=%lu, hybrid=%lu\n",
-				   total_pageblocks, hybrid_pageblocks);
-		else
-			seq_printf(m,
-				   "  pageblocks: total=%lu, movable_clean=%lu, hybrid=%lu, immovable_target=%lu\n",
-				   total_pageblocks, movable_clean_pageblocks,
-				   hybrid_pageblocks, immovable_target_pageblocks);
-	}
-#ifdef CONFIG_MADOKI_DEBUG
-	madoki_debug_collect_locked(w, &dbg);
-#endif
-	spin_unlock_irqrestore(&w->lock, flags);
-#ifdef CONFIG_MADOKI_DEBUG
-	madoki_debug_print(pgdat, zone, &dbg);
-#endif
-}
-
 /* Print out the number of pageblocks for each migratetype */
 static void pagetypeinfo_showblockcount(struct seq_file *m, void *arg)
 {
@@ -1824,343 +1665,422 @@ static int pagetypeinfo_show(struct seq_file *m, void *arg)
 	seq_putc(m, '\n');
 	pagetypeinfo_showfree(m, pgdat);
 	pagetypeinfo_showblockcount(m, pgdat);
-	walk_zones_in_node(m, pgdat, true, false, show_immobile_window);
 	return 0;
 }
 
-#if defined(CONFIG_MADOKI) && defined(CONFIG_PROC_FS)
-#define MADOKI_PROC_MAX_INTERVALS 32
+#if defined(CONFIG_MADOKI) && defined(CONFIG_DEBUG_FS)
+struct madoki_debug_block_counts {
+	unsigned long movable_clean;
+	unsigned long hybrid;
+	unsigned long unmovable;
+	unsigned long other;
+};
 
-/*
- * Phase 3C keeps the interval tree as passive address-ordered metadata only.
- * Debug/proc reads may validate it, issue dry-run lookups, issue dry-run
- * placements, and report real allocation observations, but the allocator must
- * not consume it yet. Best-fit is intentionally O(n) because the tree is
- * address-ordered; size-ordered lookup remains unimplemented.
- */
-static bool madoki_validate_intervals_locked(struct madoki_zone *mz,
-					     struct seq_file *m)
+struct madoki_debug_state_counts {
+	struct madoki_debug_block_counts all;
+	struct madoki_debug_block_counts in_window;
+	struct madoki_debug_block_counts off_window;
+};
+
+struct madoki_debug_tree_check {
+	u32 nodes;
+	u32 blocks_covered;
+	u32 largest_extent;
+	u32 overlap_errors;
+	u32 out_of_window_errors;
+	u32 stale_state_errors;
+	u32 order_errors;
+	u32 length_errors;
+	u32 zone_boundary_errors;
+	u32 counter_errors;
+	bool rb_ok;
+	bool stale_state_available;
+	bool window_bounds_ok;
+	bool window_alignment_ok;
+};
+
+struct madoki_debug_counter_totals {
+	unsigned long dma_zone_skips;
+	unsigned long dma32_zone_skips;
+};
+
+static bool madoki_debug_dma_zone(struct zone *zone)
 {
-	struct madoki_interval *prev = NULL;
-	struct rb_node *node;
-	u64 total_interval_pageblocks = 0;
-	u32 nr_intervals = 0;
-	u32 max_interval_len = 0;
-	bool ok = true;
+#ifdef CONFIG_ZONE_DMA
+	if (zone_idx(zone) == ZONE_DMA)
+		return true;
+#endif
+#ifdef CONFIG_ZONE_DMA32
+	if (zone_idx(zone) == ZONE_DMA32)
+		return true;
+#endif
+	return false;
+}
+
+static void madoki_debug_pageblock_pfn_range(struct madoki_zone *mz, u32 pb,
+					     unsigned long *start_pfn,
+					     unsigned long *end_pfn)
+{
+	unsigned long start = mz->base_pfn + ((unsigned long)pb <<
+					      pageblock_order);
+	unsigned long end = mz->base_pfn + (((unsigned long)pb + 1) <<
+					    pageblock_order);
+
+	*start_pfn = max(start, mz->zone_start_pfn);
+	*end_pfn = min(end, mz->zone_end_pfn);
+}
+
+static void madoki_debug_count_one(struct madoki_debug_block_counts *counts,
+				   enum madoki_pageblock_state state)
+{
+	switch (state) {
+	case MADOKI_PAGEBLOCK_MOVABLE_CLEAN:
+		counts->movable_clean++;
+		break;
+	case MADOKI_PAGEBLOCK_HYBRID:
+		counts->hybrid++;
+		break;
+	case MADOKI_PAGEBLOCK_IMMOVABLE_TARGET:
+		counts->unmovable++;
+		break;
+	default:
+		counts->other++;
+		break;
+	}
+}
+
+static bool madoki_debug_pb_in_window(struct madoki_zone *mz, u32 pb)
+{
+	return !mz->window_empty &&
+	       pb >= mz->window_left_pb && pb <= mz->window_right_pb;
+}
+
+static void madoki_debug_collect_block_counts_locked(struct zone *zone,
+						     struct madoki_zone *mz,
+						     struct madoki_debug_state_counts *counts)
+{
+	u32 pb;
 
 	lockdep_assert_held(mz->lock);
+	memset(counts, 0, sizeof(*counts));
 
-	if (!mz->initialized) {
-		if (mz->nr_intervals || mz->total_interval_pageblocks ||
-		    mz->max_interval_len) {
-			seq_puts(m, "  validation warning: uninitialized zone has interval counters set\n");
-			ok = false;
-		}
-		return ok;
+	if (!mz->initialized)
+		return;
+
+	for (pb = 0; pb < mz->nr_pageblocks; pb++) {
+		enum madoki_pageblock_state state;
+
+		if (madoki_pageblock_state_locked(zone, pb, &state))
+			state = MADOKI_PAGEBLOCK_UNCLASSIFIED;
+
+		madoki_debug_count_one(&counts->all, state);
+		if (madoki_debug_pb_in_window(mz, pb))
+			madoki_debug_count_one(&counts->in_window, state);
+		else
+			madoki_debug_count_one(&counts->off_window, state);
 	}
+}
 
-	if (mz->window_empty && mz->nr_intervals) {
-		seq_puts(m, "  validation warning: empty window still has intervals\n");
-		ok = false;
+static bool madoki_debug_pageblock_suitable_locked(struct zone *zone, u32 pb)
+{
+	enum madoki_pageblock_state state;
+
+	if (madoki_pageblock_state_locked(zone, pb, &state))
+		return false;
+
+	return state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET;
+}
+
+static void madoki_debug_check_tree_locked(struct zone *zone,
+					   struct madoki_zone *mz,
+					   struct madoki_debug_tree_check *check)
+{
+	struct madoki_interval *prev = NULL;
+	struct madoki_interval *mi;
+	struct rb_node *node;
+
+	lockdep_assert_held(mz->lock);
+	memset(check, 0, sizeof(*check));
+	check->rb_ok = true;
+	check->stale_state_available = false;
+	check->window_bounds_ok = true;
+	check->window_alignment_ok = true;
+
+	if (!mz->initialized)
+		return;
+
+	if (!mz->window_empty) {
+		unsigned long left_raw, right_raw;
+
+		if (mz->window_left_pb >= mz->nr_pageblocks ||
+		    mz->window_right_pb >= mz->nr_pageblocks ||
+		    mz->window_left_pb > mz->window_right_pb)
+			check->window_bounds_ok = false;
+
+		left_raw = mz->base_pfn + ((unsigned long)mz->window_left_pb <<
+					   pageblock_order);
+		right_raw = mz->base_pfn +
+			    (((unsigned long)mz->window_right_pb + 1) <<
+			     pageblock_order);
+		if (!IS_ALIGNED(left_raw, pageblock_nr_pages) ||
+		    !IS_ALIGNED(right_raw, pageblock_nr_pages))
+			check->window_alignment_ok = false;
 	}
 
 	for (node = rb_first(&mz->interval_root); node; node = rb_next(node)) {
-		struct madoki_interval *mi;
-		unsigned long expected_start_pfn;
-		unsigned long expected_end_pfn;
+		u32 len;
 
 		mi = rb_entry(node, struct madoki_interval, rb);
-		nr_intervals++;
+		check->nodes++;
+
+		if (mi->start_pb > mi->end_pb) {
+			check->order_errors++;
+			check->rb_ok = false;
+			continue;
+		}
+
+		len = mi->end_pb - mi->start_pb + 1;
+		if (mi->nr_pageblocks != len) {
+			check->length_errors++;
+			check->rb_ok = false;
+		}
 
 		if (prev) {
 			if (mi->start_pb <= prev->start_pb) {
-				seq_printf(m,
-					   "  validation warning: interval order broken at pb=%u after pb=%u\n",
-					   mi->start_pb, prev->start_pb);
-				ok = false;
+				check->order_errors++;
+				check->rb_ok = false;
 			}
 
 			if (mi->start_pb <= prev->end_pb) {
-				seq_printf(m,
-					   "  validation warning: overlapping intervals [%u,%u] and [%u,%u]\n",
-					   prev->start_pb, prev->end_pb,
-					   mi->start_pb, mi->end_pb);
-				ok = false;
+				check->overlap_errors++;
+				check->rb_ok = false;
 			}
-		}
-
-		if (mi->start_pb > mi->end_pb) {
-			seq_printf(m,
-				   "  validation warning: invalid pb range [%u,%u]\n",
-				   mi->start_pb, mi->end_pb);
-			ok = false;
-		}
-
-		if (mi->nr_pageblocks != mi->end_pb - mi->start_pb + 1) {
-			seq_printf(m,
-				   "  validation warning: interval [%u,%u] has inconsistent length %u\n",
-				   mi->start_pb, mi->end_pb, mi->nr_pageblocks);
-			ok = false;
-		}
-
-		if (mi->end_pb >= mz->nr_pageblocks) {
-			seq_printf(m,
-				   "  validation warning: interval [%u,%u] exceeds zone pageblock range %u\n",
-				   mi->start_pb, mi->end_pb, mz->nr_pageblocks);
-			ok = false;
 		}
 
 		if (mz->window_empty ||
 		    mi->start_pb < mz->window_left_pb ||
-		    mi->end_pb > mz->window_right_pb) {
-			seq_printf(m,
-				   "  validation warning: interval [%u,%u] escapes current window [%u,%u]\n",
-				   mi->start_pb, mi->end_pb,
-				   mz->window_left_pb, mz->window_right_pb);
-			ok = false;
-		}
-
-		expected_start_pfn = max(mz->base_pfn +
-					 ((unsigned long)mi->start_pb <<
-					  pageblock_order),
-					 mz->zone_start_pfn);
-		expected_end_pfn = min(mz->base_pfn +
-				       (((unsigned long)mi->end_pb + 1) <<
-					pageblock_order),
-				       mz->zone_end_pfn);
-
-		if (mi->start_pfn != expected_start_pfn ||
-		    mi->end_pfn != expected_end_pfn) {
-			seq_printf(m,
-				   "  validation warning: interval [%u,%u] has unexpected PFN range [%lu,%lu)\n",
-				   mi->start_pb, mi->end_pb,
-				   mi->start_pfn, mi->end_pfn);
-			ok = false;
-		}
+		    mi->end_pb > mz->window_right_pb)
+			check->out_of_window_errors++;
 
 		if (mi->start_pfn < mz->zone_start_pfn ||
 		    mi->start_pfn >= mz->zone_end_pfn ||
 		    mi->end_pfn <= mi->start_pfn ||
-		    mi->end_pfn > mz->zone_end_pfn) {
-			seq_printf(m,
-				   "  validation warning: interval [%u,%u] violates zone PFN bounds [%lu,%lu)\n",
-				   mi->start_pb, mi->end_pb,
-				   mz->zone_start_pfn, mz->zone_end_pfn);
-			ok = false;
-		}
+		    mi->end_pfn > mz->zone_end_pfn)
+			check->zone_boundary_errors++;
 
-		total_interval_pageblocks += mi->nr_pageblocks;
-		if (mi->nr_pageblocks > max_interval_len)
-			max_interval_len = mi->nr_pageblocks;
+		check->blocks_covered += len;
+		if (len > check->largest_extent)
+			check->largest_extent = len;
 		prev = mi;
 	}
 
-	if (nr_intervals != mz->nr_intervals) {
-		seq_printf(m,
-			   "  validation warning: nr_intervals=%u but tree contains %u nodes\n",
-			   mz->nr_intervals, nr_intervals);
-		ok = false;
+	if (check->nodes != mz->nr_intervals ||
+	    check->blocks_covered != mz->total_interval_pageblocks ||
+	    check->largest_extent != mz->max_interval_len) {
+		check->counter_errors++;
+		check->rb_ok = false;
 	}
 
-	if (total_interval_pageblocks != mz->total_interval_pageblocks) {
-		seq_printf(m,
-			   "  validation warning: total_interval_pageblocks=%u but tree sums to %llu\n",
-			   mz->total_interval_pageblocks,
-			   total_interval_pageblocks);
-		ok = false;
-	}
+	if (!mz->window_empty && !mz->intervals_dirty) {
+		struct rb_node *cur_node = rb_first(&mz->interval_root);
+		struct madoki_interval *cur = NULL;
+		u32 pb;
 
-	if (max_interval_len != mz->max_interval_len) {
-		seq_printf(m,
-			   "  validation warning: max_interval_len=%u but tree max is %u\n",
-			   mz->max_interval_len, max_interval_len);
-		ok = false;
-	}
+		check->stale_state_available = true;
+		if (cur_node)
+			cur = rb_entry(cur_node, struct madoki_interval, rb);
 
-	return ok;
+		for (pb = mz->window_left_pb; pb <= mz->window_right_pb; pb++) {
+			bool suitable, in_tree;
+
+			while (cur && cur->end_pb < pb) {
+				cur_node = rb_next(&cur->rb);
+				cur = cur_node ?
+				      rb_entry(cur_node, struct madoki_interval, rb) :
+				      NULL;
+			}
+
+			suitable = madoki_debug_pageblock_suitable_locked(zone, pb);
+			in_tree = cur && cur->start_pb <= pb && cur->end_pb >= pb;
+			if (suitable != in_tree)
+				check->stale_state_errors++;
+
+			if (pb == mz->window_right_pb)
+				break;
+		}
+	}
 }
 
-static const char *madoki_lookup_policy_name(enum madoki_lookup_policy policy)
+static bool madoki_debug_check_passed(struct madoki_debug_tree_check *check)
 {
-	return policy == MADOKI_LOOKUP_FIRST_FIT ? "first_fit" : "best_fit";
+	return check->rb_ok &&
+	       check->window_bounds_ok &&
+	       check->window_alignment_ok &&
+	       !check->overlap_errors &&
+	       !check->out_of_window_errors &&
+	       !check->order_errors &&
+	       !check->length_errors &&
+	       !check->zone_boundary_errors &&
+	       !check->counter_errors &&
+	       (!check->stale_state_available || !check->stale_state_errors);
 }
 
-static void madoki_proc_show_last_dryrun_locked(struct seq_file *m,
-						struct madoki_zone *mz)
+static void madoki_debug_print_block_counts(struct seq_file *m,
+					    const char *name,
+					    struct madoki_debug_block_counts *counts,
+					    bool include_other)
 {
-	const struct madoki_placement *placement = &mz->last_dryrun_placement;
-
-	lockdep_assert_held(mz->lock);
-
-	if (!placement->found)
-		return;
-
-	seq_puts(m, "  last_dryrun:\n");
-	seq_printf(m, "    order: %u\n", mz->last_dryrun_order);
-	seq_printf(m, "    gfp: %#x\n", (unsigned int)mz->last_dryrun_gfp);
-	seq_printf(m, "    need_pageblocks: %u\n", placement->need_pageblocks);
-	seq_printf(m, "    policy: %s\n",
-		   madoki_lookup_policy_name(placement->policy));
-	seq_printf(m, "    interval pb=[%u,%u] nr=%u\n",
-		   placement->interval_start_pb, placement->interval_end_pb,
-		   placement->interval_nr_pageblocks);
-	seq_printf(m, "    alloc    pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
-		   placement->alloc_start_pb, placement->alloc_end_pb,
-		   placement->alloc_nr_pageblocks, placement->alloc_start_pfn,
-		   placement->alloc_end_pfn);
+	seq_printf(m, "      %s:\n", name);
+	seq_printf(m, "        movable_clean: %lu\n", counts->movable_clean);
+	seq_printf(m, "        hybrid: %lu\n", counts->hybrid);
+	seq_printf(m, "        unmovable: %lu\n", counts->unmovable);
+	if (include_other)
+		seq_printf(m, "        other_or_untracked: %lu\n", counts->other);
 }
 
-static void madoki_proc_show_lookup_locked(struct seq_file *m,
-					   struct madoki_zone *mz, u32 need,
-					   enum madoki_lookup_policy policy)
+typedef void (*madoki_debug_zone_show_fn)(struct seq_file *m, pg_data_t *pgdat,
+					  struct zone *zone);
+
+static void madoki_debug_walk_zones(struct seq_file *m,
+				    madoki_debug_zone_show_fn show)
 {
-	struct madoki_interval *mi;
-	const char *policy_name;
+	pg_data_t *pgdat;
 
-	lockdep_assert_held(mz->lock);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
 
-	policy_name = madoki_lookup_policy_name(policy);
-	mi = madoki_find_candidate_interval_locked(mz, need, policy);
-	if (!mi) {
-		seq_printf(m, "  lookup need=%u %s: not found\n",
-			   need, policy_name);
-		return;
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++)
+			show(m, pgdat, zone);
 	}
-
-	seq_printf(m,
-		   "  lookup need=%u %s: found pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
-		   need, policy_name, mi->start_pb, mi->end_pb,
-		   mi->nr_pageblocks, mi->start_pfn, mi->end_pfn);
 }
 
-static void madoki_proc_show_placement_locked(struct seq_file *m,
-					      struct madoki_zone *mz, u32 need,
-					      enum madoki_lookup_policy policy)
+static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				   struct zone *zone)
 {
-	struct madoki_placement placement;
-	const char *policy_name;
-	int ret;
-
-	lockdep_assert_held(mz->lock);
-
-	policy_name = madoki_lookup_policy_name(policy);
-	ret = madoki_select_placement_locked(mz, need, policy, &placement);
-	if (ret == -EAGAIN) {
-		seq_printf(m,
-			   "  placement need=%u %s: skipped reason=%d intervals_dirty=%d\n",
-			   need, policy_name, ret, mz->intervals_dirty);
-		return;
-	}
-
-	if (ret) {
-		seq_printf(m, "  placement need=%u %s: not found reason=%d\n",
-			   need, policy_name, ret);
-		return;
-	}
-
-	seq_printf(m, "  placement need=%u %s:\n", need, policy_name);
-	seq_printf(m, "    interval pb=[%u,%u] nr=%u\n",
-		   placement.interval_start_pb, placement.interval_end_pb,
-		   placement.interval_nr_pageblocks);
-	seq_printf(m, "    alloc    pb=[%u,%u] nr=%u pfn=[%lu,%lu)\n",
-		   placement.alloc_start_pb, placement.alloc_end_pb,
-		   placement.alloc_nr_pageblocks, placement.alloc_start_pfn,
-		   placement.alloc_end_pfn);
-}
-
-static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
-				  struct zone *zone)
-{
-	static const u32 lookup_needs[] = { 1, 2, 4, 8, 16 };
+	struct madoki_debug_state_counts counts;
+	struct madoki_debug_tree_check check;
 	struct madoki_zone *mz = &zone->immobile.madoki;
-	struct rb_node *node;
 	unsigned long flags;
-	bool valid;
 	int ret;
-	u32 i;
-	u32 shown = 0;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
 	ret = madoki_rebuild_intervals_if_dirty(mz);
+
 	spin_lock_irqsave(mz->lock, flags);
+	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
+	madoki_debug_check_tree_locked(zone, mz, &check);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
-	seq_printf(m, "  initialized: %d\n", mz->initialized);
-	seq_printf(m, "  zone_start_pfn: %lu\n", mz->zone_start_pfn);
-	seq_printf(m, "  zone_end_pfn: %lu\n", mz->zone_end_pfn);
-	seq_printf(m, "  nr_pageblocks: %u\n", mz->nr_pageblocks);
-	seq_printf(m, "  window_empty: %d\n", mz->window_empty);
-	seq_printf(m, "  window_left_pb: %u\n", mz->window_left_pb);
-	seq_printf(m, "  window_right_pb: %u\n", mz->window_right_pb);
-	seq_printf(m, "  intervals_dirty: %d\n", mz->intervals_dirty);
-	seq_printf(m, "  interval_update_seq: %lu\n", mz->interval_update_seq);
-	seq_printf(m, "  interval_rebuild_failures: %lu\n",
-		   mz->interval_rebuild_failures);
-	seq_printf(m, "  nr_intervals: %u\n", mz->nr_intervals);
-	seq_printf(m, "  total_interval_pageblocks: %u\n",
-		   mz->total_interval_pageblocks);
-	seq_printf(m, "  max_interval_len: %u\n", mz->max_interval_len);
-	seq_printf(m, "  rebuild_seq: %lu\n", mz->rebuild_seq);
+	seq_puts(m, "  managed: yes\n");
+	seq_printf(m, "  zone_pfn: [%lu, %lu)\n",
+		   mz->zone_start_pfn, mz->zone_end_pfn);
+	if (mz->nr_pageblocks)
+		seq_printf(m, "  pageblock_index: [0, %u]\n",
+			   mz->nr_pageblocks - 1);
+	else
+		seq_puts(m, "  pageblock_index: empty\n");
+	seq_printf(m, "  pageblocks_total: %u\n", mz->nr_pageblocks);
+	seq_puts(m, "  window:\n");
+	if (mz->initialized && !mz->window_empty) {
+		unsigned long left_pfn, right_pfn, ignored_pfn;
+
+		madoki_debug_pageblock_pfn_range(mz, mz->window_left_pb,
+						 &left_pfn, &ignored_pfn);
+		madoki_debug_pageblock_pfn_range(mz, mz->window_right_pb,
+						 &ignored_pfn, &right_pfn);
+		seq_puts(m, "    valid: yes\n");
+		seq_printf(m, "    pb: [%u, %u]\n",
+			   mz->window_left_pb, mz->window_right_pb);
+		seq_printf(m, "    pfn: [%lu, %lu)\n", left_pfn, right_pfn);
+		seq_printf(m, "    blocks: %u\n",
+			   mz->window_right_pb - mz->window_left_pb + 1);
+	} else {
+		seq_puts(m, "    valid: no\n");
+	}
+	seq_puts(m, "  block_state:\n");
+	madoki_debug_print_block_counts(m, "all", &counts.all, true);
+	madoki_debug_print_block_counts(m, "in_window", &counts.in_window, false);
+	madoki_debug_print_block_counts(m, "off_window", &counts.off_window, false);
+	seq_puts(m, "  addr_tree:\n");
+	seq_printf(m, "    nodes: %u\n", check.nodes);
+	seq_printf(m, "    blocks_covered: %u\n", check.blocks_covered);
+	seq_printf(m, "    largest_extent: %u\n", check.largest_extent);
+	seq_printf(m, "    rb_ok: %d\n", check.rb_ok ? 1 : 0);
+	seq_printf(m, "    overlap_errors: %u\n", check.overlap_errors);
+	seq_printf(m, "    out_of_window_errors: %u\n",
+		   check.out_of_window_errors);
+	if (check.stale_state_available)
+		seq_printf(m, "    stale_state_errors: %u\n",
+			   check.stale_state_errors);
+	else
+		seq_puts(m, "    stale_state_errors: unavailable\n");
 	if (ret)
-		seq_printf(m, "  rebuild_error: %d\n", ret);
+		seq_printf(m, "    rebuild_error: %d\n", ret);
+	seq_putc(m, '\n');
+	spin_unlock_irqrestore(mz->lock, flags);
+}
 
-	valid = madoki_validate_intervals_locked(mz, m);
-	seq_printf(m, "  interval_validation: %s\n", valid ? "OK" : "FAILED");
+static int madoki_state_show(struct seq_file *m, void *unused)
+{
+	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=3C\n",
+		   READ_ONCE(madoki_dryrun_enabled));
+	madoki_debug_walk_zones(m, madoki_state_show_zone);
+	return 0;
+}
 
-	if (!mz->nr_intervals) {
-		seq_puts(m, "  intervals: empty\n");
-	} else {
-		for (node = rb_first(&mz->interval_root);
-		     node && shown < MADOKI_PROC_MAX_INTERVALS;
-		     node = rb_next(node), shown++) {
-			struct madoki_interval *mi;
+DEFINE_SHOW_ATTRIBUTE(madoki_state);
 
-			mi = rb_entry(node, struct madoki_interval, rb);
-			seq_printf(m,
-				   "  interval[%u]: pb=[%u,%u] nr=%u pfn=[%lu,%lu) flags=0x%lx\n",
-				   shown, mi->start_pb, mi->end_pb,
-				   mi->nr_pageblocks, mi->start_pfn,
-				   mi->end_pfn, mi->flags);
-		}
-	}
+static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				      struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
 
-	if (mz->nr_intervals > shown)
-		seq_printf(m, "  ... %u more intervals omitted\n",
-			   mz->nr_intervals - shown);
+	if (!madoki_managed_zone(zone))
+		return;
 
-	if (mz->intervals_dirty) {
-		seq_puts(m, "  lookup skipped: intervals dirty\n");
-	} else if (!valid) {
-		seq_puts(m, "  lookup skipped: interval validation failed\n");
-	} else {
-		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
-			madoki_proc_show_lookup_locked(m, mz, lookup_needs[i],
-						       MADOKI_LOOKUP_FIRST_FIT);
-			madoki_proc_show_lookup_locked(m, mz, lookup_needs[i],
-						       MADOKI_LOOKUP_BEST_FIT);
-		}
-	}
-
-	if (!valid) {
-		seq_puts(m, "  placement skipped: interval validation failed\n");
-	} else if (mz->intervals_dirty) {
-		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
-			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
-							  MADOKI_LOOKUP_FIRST_FIT);
-			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
-							  MADOKI_LOOKUP_BEST_FIT);
-		}
-	} else {
-		for (i = 0; i < ARRAY_SIZE(lookup_needs); i++) {
-			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
-							  MADOKI_LOOKUP_FIRST_FIT);
-			madoki_proc_show_placement_locked(m, mz, lookup_needs[i],
-							  MADOKI_LOOKUP_BEST_FIT);
-		}
-	}
-
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_puts(m, "  alloc:\n");
+	seq_printf(m, "    unmovable_attempts: %lu\n",
+		   mz->alloc_unmovable_attempts);
+	seq_printf(m, "    unmovable_window_hits: %lu\n",
+		   mz->alloc_unmovable_window_hits);
+	seq_printf(m, "    unmovable_extent_hits: %lu\n",
+		   mz->alloc_unmovable_extent_hits);
+	seq_printf(m, "    unmovable_existing_hybrid_hits: %lu\n",
+		   mz->alloc_unmovable_existing_hybrid_hits);
+	seq_printf(m, "    unmovable_safe_fallbacks: %lu\n",
+		   mz->alloc_unmovable_safe_fallbacks);
+	seq_printf(m, "    unmovable_offwindow_allowed: %lu\n",
+		   mz->alloc_unmovable_offwindow_allowed);
+	seq_printf(m, "    unmovable_offwindow_unexpected: %lu\n",
+		   mz->alloc_unmovable_offwindow_unexpected);
+	seq_puts(m, "  bypass:\n");
+	seq_printf(m, "    movable_bypass: %lu\n", mz->bypass_movable);
+	seq_printf(m, "    reclaimable_bypass: %lu\n", mz->bypass_reclaimable);
+	seq_printf(m, "    dma_zone_skips: %lu\n", mz->bypass_dma_zone_skips);
+	seq_printf(m, "    dma32_zone_skips: %lu\n",
+		   mz->bypass_dma32_zone_skips);
+	seq_printf(m, "    cma_skips: %lu\n", mz->bypass_cma_skips);
+	seq_printf(m, "    isolate_skips: %lu\n", mz->bypass_isolate_skips);
+	seq_printf(m, "    highatomic_skips: %lu\n",
+		   mz->bypass_highatomic_skips);
+	seq_puts(m, "  tree:\n");
+	seq_printf(m, "    extent_insert: %lu\n", mz->tree_extent_insert);
+	seq_printf(m, "    extent_remove: %lu\n", mz->tree_extent_remove);
+	seq_printf(m, "    extent_split: %lu\n", mz->tree_extent_split);
+	seq_printf(m, "    extent_merge: %lu\n", mz->tree_extent_merge);
+	seq_printf(m, "    key_change_reinsert: %lu\n",
+		   mz->tree_key_change_reinsert);
+	seq_printf(m, "    rb_check_failed: %lu\n", mz->tree_rb_check_failed);
+	seq_puts(m, "  window:\n");
+	seq_printf(m, "    current_left: %u\n", mz->window_left_pb);
+	seq_printf(m, "    current_right: %u\n", mz->window_right_pb);
+	seq_printf(m, "    resize_events: %lu\n", mz->window_resize_events);
 	seq_puts(m, "  dryrun:\n");
 	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
 	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
@@ -2175,26 +2095,163 @@ static void madoki_proc_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    found: %lu\n", mz->dryrun_found);
 	seq_printf(m, "    not_found: %lu\n", mz->dryrun_not_found);
 	seq_printf(m, "    errors: %lu\n", mz->dryrun_errors);
-	madoki_proc_show_last_dryrun_locked(m, mz);
-
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
-static int madoki_proc_show(struct seq_file *m, void *arg)
+static void madoki_debug_collect_unmanaged_totals(struct madoki_debug_counter_totals *totals)
 {
 	pg_data_t *pgdat;
 
-	(void)arg;
+	memset(totals, 0, sizeof(*totals));
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
 
-	for_each_online_pgdat(pgdat)
-		walk_zones_in_node(m, pgdat, false, true,
-				   madoki_proc_show_zone);
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (madoki_managed_zone(zone))
+				continue;
+
+			spin_lock_irqsave(mz->lock, flags);
+			totals->dma_zone_skips += mz->bypass_dma_zone_skips;
+			totals->dma32_zone_skips += mz->bypass_dma32_zone_skips;
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+}
+
+static int madoki_counters_show(struct seq_file *m, void *unused)
+{
+	struct madoki_debug_counter_totals totals;
+
+	madoki_debug_collect_unmanaged_totals(&totals);
+	seq_printf(m, "Madoki counters: dryrun=%d phase=3C\n",
+		   READ_ONCE(madoki_dryrun_enabled));
+	seq_puts(m, "global_bypass:\n");
+	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
+	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
+	madoki_debug_walk_zones(m, madoki_counters_show_zone);
 	return 0;
 }
-#endif
 
-#if defined(CONFIG_MADOKI) && defined(CONFIG_DEBUG_FS)
+DEFINE_SHOW_ATTRIBUTE(madoki_counters);
+
+static void madoki_extents_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				     struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct rb_node *node;
+	unsigned long flags;
+	int ret;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	ret = madoki_rebuild_intervals_if_dirty(mz);
+
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	if (ret)
+		seq_printf(m, "  rebuild_error: %d\n", ret);
+	if (!mz->nr_intervals) {
+		seq_puts(m, "  extents: empty\n\n");
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+
+	for (node = rb_first(&mz->interval_root); node; node = rb_next(node)) {
+		struct madoki_interval *mi;
+
+		mi = rb_entry(node, struct madoki_interval, rb);
+		seq_printf(m,
+			   "  [pb_start=%u, pb_end=%u] len=%u start_pfn=%lu end_pfn=%lu flags=0x%lx\n",
+			   mi->start_pb, mi->end_pb, mi->nr_pageblocks,
+			   mi->start_pfn, mi->end_pfn, mi->flags);
+	}
+	seq_putc(m, '\n');
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_extents_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_extents_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_extents);
+
+static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				   struct zone *zone)
+{
+	struct madoki_debug_tree_check check;
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	bool pass, no_dma;
+	int ret;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	ret = madoki_rebuild_intervals_if_dirty(mz);
+
+	spin_lock_irqsave(mz->lock, flags);
+	madoki_debug_check_tree_locked(zone, mz, &check);
+	no_dma = !madoki_debug_dma_zone(zone);
+	pass = !ret && no_dma && madoki_debug_check_passed(&check);
+	if (!pass)
+		mz->tree_rb_check_failed++;
+
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_printf(m, "  window_bounds: %s\n",
+		   check.window_bounds_ok ? "PASS" : "FAIL");
+	seq_printf(m, "  window_alignment: %s\n",
+		   check.window_alignment_ok ? "PASS" : "FAIL");
+	seq_printf(m, "  extents_in_window: %s errors=%u\n",
+		   check.out_of_window_errors ? "FAIL" : "PASS",
+		   check.out_of_window_errors);
+	seq_printf(m, "  extent_order: %s errors=%u\n",
+		   check.order_errors ? "FAIL" : "PASS", check.order_errors);
+	seq_printf(m, "  extent_overlap: %s errors=%u\n",
+		   check.overlap_errors ? "FAIL" : "PASS",
+		   check.overlap_errors);
+	seq_printf(m, "  blocks_covered: %s seen=%u recorded=%u\n",
+		   check.blocks_covered == mz->total_interval_pageblocks ?
+		   "PASS" : "FAIL",
+		   check.blocks_covered, mz->total_interval_pageblocks);
+	seq_printf(m, "  largest_extent: %s seen=%u recorded=%u\n",
+		   check.largest_extent == mz->max_interval_len ? "PASS" : "FAIL",
+		   check.largest_extent, mz->max_interval_len);
+	seq_printf(m, "  zone_boundary: %s errors=%u\n",
+		   check.zone_boundary_errors ? "FAIL" : "PASS",
+		   check.zone_boundary_errors);
+	seq_printf(m, "  managed_zone_not_dma: %s\n", no_dma ? "PASS" : "FAIL");
+	seq_printf(m, "  rb_ok: %s\n", check.rb_ok ? "PASS" : "FAIL");
+	if (check.stale_state_available)
+		seq_printf(m, "  stale_state_check: %s errors=%u\n",
+			   check.stale_state_errors ? "FAIL" : "PASS",
+			   check.stale_state_errors);
+	else
+		seq_puts(m, "  stale_state_check: unavailable\n");
+	if (ret)
+		seq_printf(m, "  rebuild: FAIL error=%d\n", ret);
+	else
+		seq_puts(m, "  rebuild: PASS\n");
+	seq_printf(m, "  result: %s\n\n", pass ? "PASS" : "FAIL");
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_check_show(struct seq_file *m, void *unused)
+{
+	seq_puts(m, "Madoki check: phase=3C\n");
+	madoki_debug_walk_zones(m, madoki_check_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_check);
+
 static int __init madoki_debugfs_init(void)
 {
 	struct dentry *madoki_debug_root;
@@ -2202,6 +2259,14 @@ static int __init madoki_debugfs_init(void)
 	madoki_debug_root = debugfs_create_dir("madoki", NULL);
 	debugfs_create_bool("dryrun_enabled", 0644, madoki_debug_root,
 			    &madoki_dryrun_enabled);
+	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
+			    &madoki_state_fops);
+	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
+			    &madoki_counters_fops);
+	debugfs_create_file("extents", 0444, madoki_debug_root, NULL,
+			    &madoki_extents_fops);
+	debugfs_create_file("check", 0444, madoki_debug_root, NULL,
+			    &madoki_check_fops);
 	return 0;
 }
 
@@ -2711,9 +2776,6 @@ void __init init_mm_internals(void)
 	proc_create_seq("pagetypeinfo", 0400, NULL, &pagetypeinfo_op);
 	proc_create_seq("vmstat", 0444, NULL, &vmstat_op);
 	proc_create_seq("zoneinfo", 0444, NULL, &zoneinfo_op);
-#ifdef CONFIG_MADOKI
-	proc_create_single("madoki", 0400, NULL, madoki_proc_show);
-#endif
 #endif
 }
 

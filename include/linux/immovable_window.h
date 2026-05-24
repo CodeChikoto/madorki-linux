@@ -165,6 +165,48 @@ struct madoki_zone {
 	/* Requests for which Madoki found no dry-run placement. */
 	unsigned long dryrun_errors;
 	/* Requests that failed for reasons other than no placement. */
+	unsigned long alloc_unmovable_attempts;
+	/* Observed allocation requests with clear unmovable intent. */
+	unsigned long alloc_unmovable_window_hits;
+	/* Dry-run placements whose simulated range was inside the window. */
+	unsigned long alloc_unmovable_extent_hits;
+	/* Dry-run placements that found an addr_tree interval. */
+	unsigned long alloc_unmovable_existing_hybrid_hits;
+	/* Observed unmovable requests already associated with hybrid state. */
+	unsigned long alloc_unmovable_safe_fallbacks;
+	/* Placeholder for future safe fallback accounting; Phase 3C keeps zero. */
+	unsigned long alloc_unmovable_offwindow_allowed;
+	/* Placeholder for future off-window allowances; Phase 3C keeps zero. */
+	unsigned long alloc_unmovable_offwindow_unexpected;
+	/* Placeholder for unexpected off-window observations; Phase 3C keeps zero. */
+	unsigned long bypass_movable;
+	/* Observed movable allocations bypassed by Madoki dry-run logic. */
+	unsigned long bypass_reclaimable;
+	/* Observed reclaimable allocations bypassed by Madoki dry-run logic. */
+	unsigned long bypass_dma_zone_skips;
+	/* Observed requests skipped because the chosen zone was DMA. */
+	unsigned long bypass_dma32_zone_skips;
+	/* Observed requests skipped because the chosen zone was DMA32. */
+	unsigned long bypass_cma_skips;
+	/* Placeholder for CMA bypass accounting; Phase 3C keeps zero. */
+	unsigned long bypass_isolate_skips;
+	/* Placeholder for isolate bypass accounting; Phase 3C keeps zero. */
+	unsigned long bypass_highatomic_skips;
+	/* Placeholder for highatomic bypass accounting; Phase 3C keeps zero. */
+	unsigned long tree_extent_insert;
+	/* Number of addr_tree interval insertions during passive rebuilds. */
+	unsigned long tree_extent_remove;
+	/* Number of addr_tree interval removals during passive clears. */
+	unsigned long tree_extent_split;
+	/* Placeholder for future split accounting; Phase 3C keeps zero. */
+	unsigned long tree_extent_merge;
+	/* Placeholder for future merge accounting; Phase 3C keeps zero. */
+	unsigned long tree_key_change_reinsert;
+	/* Placeholder for future key-change accounting; Phase 3C keeps zero. */
+	unsigned long tree_rb_check_failed;
+	/* Number of debug rb-tree consistency checks that failed. */
+	unsigned long window_resize_events;
+	/* Number of effective window boundary changes observed by metadata. */
 	struct madoki_placement last_dryrun_placement;
 	/* Last successful dry-run placement observed from a real alloc path. */
 	unsigned int last_dryrun_order;

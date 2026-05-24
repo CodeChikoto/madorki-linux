@@ -455,14 +455,19 @@ static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 	return mz->window_empty;
 }
 
-static void madoki_clear_last_dryrun_locked(struct madoki_zone *mz)
+static void __madoki_clear_last_dryrun(struct madoki_zone *mz)
 {
-	lockdep_assert_held(mz->lock);
-
 	memset(&mz->last_dryrun_placement, 0,
 	       sizeof(mz->last_dryrun_placement));
 	mz->last_dryrun_order = 0;
 	mz->last_dryrun_gfp = 0;
+}
+
+static void madoki_clear_last_dryrun_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	__madoki_clear_last_dryrun(mz);
 }
 
 static void madoki_mark_intervals_dirty_locked(struct madoki_zone *mz)
@@ -509,8 +514,10 @@ static void madoki_window_reset_locked(struct madoki_zone *mz)
 
 	changed = madoki_window_state_changed(mz, true, 0, 0);
 	__madoki_window_store_locked(mz, true, 0, 0);
-	if (changed)
+	if (changed) {
+		mz->window_resize_events++;
 		madoki_mark_intervals_dirty_locked(mz);
+	}
 }
 
 static int madoki_window_set_pageblock_locked(struct madoki_zone *mz, u32 pb)
@@ -524,8 +531,10 @@ static int madoki_window_set_pageblock_locked(struct madoki_zone *mz, u32 pb)
 
 	changed = madoki_window_state_changed(mz, false, pb, pb);
 	__madoki_window_store_locked(mz, false, pb, pb);
-	if (changed)
+	if (changed) {
+		mz->window_resize_events++;
 		madoki_mark_intervals_dirty_locked(mz);
+	}
 	return 0;
 }
 
@@ -662,6 +671,7 @@ static int madoki_interval_insert_locked(struct madoki_zone *mz,
 	mz->total_interval_pageblocks = total_pageblocks;
 	if (mi->nr_pageblocks > mz->max_interval_len)
 		mz->max_interval_len = mi->nr_pageblocks;
+	mz->tree_extent_insert++;
 
 	return 0;
 }
@@ -676,6 +686,7 @@ static void madoki_interval_tree_clear_locked(struct madoki_zone *mz)
 		next = madoki_interval_next(mi);
 		rb_erase(&mi->rb, &mz->interval_root);
 		kfree(mi);
+		mz->tree_extent_remove++;
 	}
 
 	madoki_interval_tree_init(mz);
@@ -748,8 +759,10 @@ static void madoki_window_sync_locked(struct madoki_zone *mz)
 
 	changed = madoki_window_state_changed(mz, empty, (u32)left, (u32)right);
 	__madoki_window_store_locked(mz, empty, (u32)left, (u32)right);
-	if (changed)
+	if (changed) {
+		mz->window_resize_events++;
 		madoki_mark_intervals_dirty_locked(mz);
+	}
 }
 
 static void madoki_refresh_metadata(struct zone *zone, bool invalidate_tree)
@@ -816,7 +829,28 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->dryrun_found = 0;
 	mz->dryrun_not_found = 0;
 	mz->dryrun_errors = 0;
-	madoki_clear_last_dryrun_locked(mz);
+	mz->alloc_unmovable_attempts = 0;
+	mz->alloc_unmovable_window_hits = 0;
+	mz->alloc_unmovable_extent_hits = 0;
+	mz->alloc_unmovable_existing_hybrid_hits = 0;
+	mz->alloc_unmovable_safe_fallbacks = 0;
+	mz->alloc_unmovable_offwindow_allowed = 0;
+	mz->alloc_unmovable_offwindow_unexpected = 0;
+	mz->bypass_movable = 0;
+	mz->bypass_reclaimable = 0;
+	mz->bypass_dma_zone_skips = 0;
+	mz->bypass_dma32_zone_skips = 0;
+	mz->bypass_cma_skips = 0;
+	mz->bypass_isolate_skips = 0;
+	mz->bypass_highatomic_skips = 0;
+	mz->tree_extent_insert = 0;
+	mz->tree_extent_remove = 0;
+	mz->tree_extent_split = 0;
+	mz->tree_extent_merge = 0;
+	mz->tree_key_change_reinsert = 0;
+	mz->tree_rb_check_failed = 0;
+	mz->window_resize_events = 0;
+	__madoki_clear_last_dryrun(mz);
 }
 
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
@@ -1336,6 +1370,7 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 	struct madoki_placement placement;
 	unsigned long flags;
 	u32 need_pageblocks;
+	int migratetype;
 	int ret;
 
 	/*
@@ -1353,6 +1388,14 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 	if (!madoki_managed_zone(zone)) {
 		spin_lock_irqsave(mz->lock, flags);
 		mz->dryrun_skipped_unmanaged_zone++;
+#ifdef CONFIG_ZONE_DMA
+		if (zone_idx(zone) == ZONE_DMA)
+			mz->bypass_dma_zone_skips++;
+#endif
+#ifdef CONFIG_ZONE_DMA32
+		if (zone_idx(zone) == ZONE_DMA32)
+			mz->bypass_dma32_zone_skips++;
+#endif
 		spin_unlock_irqrestore(mz->lock, flags);
 		return 0;
 	}
@@ -1362,6 +1405,7 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 
 	spin_lock_irqsave(mz->lock, flags);
 	mz->dryrun_requests++;
+	migratetype = gfp_migratetype(gfp_mask);
 
 	if (!mz->initialized) {
 		mz->dryrun_errors++;
@@ -1370,11 +1414,16 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 	}
 
 	if (!madoki_gfp_is_unmovable(gfp_mask)) {
+		if (migratetype == MIGRATE_MOVABLE)
+			mz->bypass_movable++;
+		else if (migratetype == MIGRATE_RECLAIMABLE)
+			mz->bypass_reclaimable++;
 		spin_unlock_irqrestore(mz->lock, flags);
 		return 0;
 	}
 
 	mz->dryrun_unmovable_requests++;
+	mz->alloc_unmovable_attempts++;
 	if (mz->intervals_dirty) {
 		mz->dryrun_skipped_dirty++;
 		spin_unlock_irqrestore(mz->lock, flags);
@@ -1393,6 +1442,8 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 					     &placement);
 	if (!ret && placement.found) {
 		mz->dryrun_found++;
+		mz->alloc_unmovable_window_hits++;
+		mz->alloc_unmovable_extent_hits++;
 		mz->last_dryrun_placement = placement;
 		mz->last_dryrun_order = order;
 		mz->last_dryrun_gfp = gfp_mask;
