@@ -1925,6 +1925,50 @@ static bool madoki_debug_check_passed(struct madoki_debug_tree_check *check)
 	       (!check->stale_state_available || !check->stale_state_errors);
 }
 
+static const char *madoki_debug_boundary_evac_direction(
+	enum madoki_boundary_evac_direction dir)
+{
+	switch (dir) {
+	case MADOKI_BOUNDARY_EVAC_DIR_LEFT:
+		return "left";
+	case MADOKI_BOUNDARY_EVAC_DIR_RIGHT:
+		return "right";
+	default:
+		return "none";
+	}
+}
+
+static const char *madoki_debug_boundary_evac_result(
+	enum madoki_boundary_evac_result result)
+{
+	switch (result) {
+	case MADOKI_BOUNDARY_EVAC_RES_SKIP_CONTEXT:
+		return "skip_context";
+	case MADOKI_BOUNDARY_EVAC_RES_NO_CANDIDATE:
+		return "no_candidate";
+	case MADOKI_BOUNDARY_EVAC_RES_REJECT_UNSAFE:
+		return "reject_unsafe";
+	case MADOKI_BOUNDARY_EVAC_RES_REJECT_UNMOVABLE:
+		return "reject_unmovable";
+	case MADOKI_BOUNDARY_EVAC_RES_REJECT_HYBRID:
+		return "reject_hybrid";
+	case MADOKI_BOUNDARY_EVAC_RES_REJECT_SPECIAL:
+		return "reject_special";
+	case MADOKI_BOUNDARY_EVAC_RES_FAIL_NO_DESTINATION:
+		return "fail_no_destination";
+	case MADOKI_BOUNDARY_EVAC_RES_FAIL_ISOLATE:
+		return "fail_isolate";
+	case MADOKI_BOUNDARY_EVAC_RES_FAIL_MIGRATE:
+		return "fail_migrate";
+	case MADOKI_BOUNDARY_EVAC_RES_SUCCESS_PARTIAL:
+		return "success_partial";
+	case MADOKI_BOUNDARY_EVAC_RES_SUCCESS_FULL:
+		return "success_full";
+	default:
+		return "none";
+	}
+}
+
 static void madoki_debug_print_block_counts(struct seq_file *m,
 					    const char *name,
 					    struct madoki_debug_block_counts *counts,
@@ -2030,13 +2074,38 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		seq_puts(m, "    stale_state_errors: unavailable\n");
 	if (ret)
 		seq_printf(m, "    rebuild_error: %d\n", ret);
+	seq_puts(m, "  evac:\n");
+	seq_printf(m, "    attempts: %lu\n", mz->boundary_evac_attempt);
+	seq_printf(m, "    success: %lu\n", mz->boundary_evac_success);
+	seq_printf(m, "    fallback: %lu\n", mz->boundary_evac_fallback);
+	if (mz->last_boundary_evac_candidate_pb == U32_MAX)
+		seq_puts(m, "    last_candidate_pb: none\n");
+	else
+		seq_printf(m, "    last_candidate_pb: %u\n",
+			   mz->last_boundary_evac_candidate_pb);
+	seq_printf(m, "    last_direction: %s\n",
+		   madoki_debug_boundary_evac_direction(
+			   mz->last_boundary_evac_direction));
+	seq_printf(m, "    last_scanned_pageblocks: %u\n",
+		   mz->last_boundary_evac_scanned_pageblocks);
+	seq_printf(m, "    last_added_pageblocks: %u\n",
+		   mz->last_boundary_evac_added_pageblocks);
+	seq_printf(m, "    last_pages_isolated: %u\n",
+		   mz->last_boundary_evac_pages_isolated);
+	seq_printf(m, "    last_pages_migrated: %u\n",
+		   mz->last_boundary_evac_pages_migrated);
+	seq_printf(m, "    last_pages_failed: %u\n",
+		   mz->last_boundary_evac_pages_failed);
+	seq_printf(m, "    last_result: %s\n",
+		   madoki_debug_boundary_evac_result(
+			   mz->last_boundary_evac_result));
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
-	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=4A\n",
+	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -2072,6 +2141,8 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->alloc_unmovable_safe_fallbacks);
 	seq_printf(m, "    allocations_served_after_expand: %lu\n",
 		   mz->allocations_served_after_expand);
+	seq_printf(m, "    allocations_served_after_evac: %lu\n",
+		   mz->allocations_served_after_evac);
 	seq_printf(m, "    safe_fallback_after_expand_fail: %lu\n",
 		   mz->safe_fallback_after_expand_fail);
 	seq_printf(m, "    unmovable_offwindow_allowed: %lu\n",
@@ -2122,6 +2193,45 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_shrink_success);
 	seq_printf(m, "    window_shrink_fail_busy: %lu\n",
 		   mz->window_shrink_fail_busy);
+	seq_puts(m, "  evac:\n");
+	seq_printf(m, "    boundary_evac_attempt: %lu\n",
+		   mz->boundary_evac_attempt);
+	seq_printf(m, "    boundary_evac_candidate_found: %lu\n",
+		   mz->boundary_evac_candidate_found);
+	seq_printf(m, "    boundary_evac_candidate_reject_unsafe: %lu\n",
+		   mz->boundary_evac_candidate_reject_unsafe);
+	seq_printf(m, "    boundary_evac_candidate_reject_unmovable: %lu\n",
+		   mz->boundary_evac_candidate_reject_unmovable);
+	seq_printf(m, "    boundary_evac_candidate_reject_hybrid: %lu\n",
+		   mz->boundary_evac_candidate_reject_hybrid);
+	seq_printf(m, "    boundary_evac_candidate_reject_special: %lu\n",
+		   mz->boundary_evac_candidate_reject_special);
+	seq_printf(m, "    boundary_evac_skip_context: %lu\n",
+		   mz->boundary_evac_skip_context);
+	seq_printf(m, "    boundary_evac_isolate_attempt: %lu\n",
+		   mz->boundary_evac_isolate_attempt);
+	seq_printf(m, "    boundary_evac_pages_isolated: %lu\n",
+		   mz->boundary_evac_pages_isolated);
+	seq_printf(m, "    boundary_evac_pages_migrated: %lu\n",
+		   mz->boundary_evac_pages_migrated);
+	seq_printf(m, "    boundary_evac_pages_failed: %lu\n",
+		   mz->boundary_evac_pages_failed);
+	seq_printf(m, "    boundary_evac_fail_no_destination: %lu\n",
+		   mz->boundary_evac_fail_no_destination);
+	seq_printf(m, "    boundary_evac_fail_isolate: %lu\n",
+		   mz->boundary_evac_fail_isolate);
+	seq_printf(m, "    boundary_evac_fail_migrate: %lu\n",
+		   mz->boundary_evac_fail_migrate);
+	seq_printf(m, "    boundary_evac_success: %lu\n",
+		   mz->boundary_evac_success);
+	seq_printf(m, "    boundary_evac_success_partial: %lu\n",
+		   mz->boundary_evac_success_partial);
+	seq_printf(m, "    boundary_evac_success_full: %lu\n",
+		   mz->boundary_evac_success_full);
+	seq_printf(m, "    boundary_evac_putback: %lu\n",
+		   mz->boundary_evac_putback);
+	seq_printf(m, "    boundary_evac_fallback: %lu\n",
+		   mz->boundary_evac_fallback);
 	seq_puts(m, "  dryrun:\n");
 	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
 	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
@@ -2169,7 +2279,7 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	struct madoki_debug_counter_totals totals;
 
 	madoki_debug_collect_unmanaged_totals(&totals);
-	seq_printf(m, "Madoki counters: dryrun=%d phase=4A\n",
+	seq_printf(m, "Madoki counters: dryrun=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
@@ -2286,7 +2396,7 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_check_show(struct seq_file *m, void *unused)
 {
-	seq_puts(m, "Madoki check: phase=4A\n");
+	seq_puts(m, "Madoki check: phase=4B\n");
 	madoki_debug_walk_zones(m, madoki_check_show_zone);
 	return 0;
 }

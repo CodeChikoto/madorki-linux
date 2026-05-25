@@ -48,6 +48,27 @@ enum madoki_lookup_policy {
 	MADOKI_LOOKUP_BEST_FIT,
 };
 
+enum madoki_boundary_evac_direction {
+	MADOKI_BOUNDARY_EVAC_DIR_NONE = 0,
+	MADOKI_BOUNDARY_EVAC_DIR_LEFT,
+	MADOKI_BOUNDARY_EVAC_DIR_RIGHT,
+};
+
+enum madoki_boundary_evac_result {
+	MADOKI_BOUNDARY_EVAC_RES_NONE = 0,
+	MADOKI_BOUNDARY_EVAC_RES_SKIP_CONTEXT,
+	MADOKI_BOUNDARY_EVAC_RES_NO_CANDIDATE,
+	MADOKI_BOUNDARY_EVAC_RES_REJECT_UNSAFE,
+	MADOKI_BOUNDARY_EVAC_RES_REJECT_UNMOVABLE,
+	MADOKI_BOUNDARY_EVAC_RES_REJECT_HYBRID,
+	MADOKI_BOUNDARY_EVAC_RES_REJECT_SPECIAL,
+	MADOKI_BOUNDARY_EVAC_RES_FAIL_NO_DESTINATION,
+	MADOKI_BOUNDARY_EVAC_RES_FAIL_ISOLATE,
+	MADOKI_BOUNDARY_EVAC_RES_FAIL_MIGRATE,
+	MADOKI_BOUNDARY_EVAC_RES_SUCCESS_PARTIAL,
+	MADOKI_BOUNDARY_EVAC_RES_SUCCESS_FULL,
+};
+
 struct madoki_candidate {
 	bool found;
 	/* True when a fitting interval snapshot was found. */
@@ -228,10 +249,72 @@ struct madoki_zone {
 	/* Current unmovable pageblocks outside the mirrored Madoki window. */
 	unsigned long off_window_hybrid_violations;
 	/* Current hybrid pageblocks outside the mirrored Madoki window. */
+	unsigned long boundary_evac_attempt;
+	/* Number of bounded boundary-evacuation attempts. */
+	unsigned long boundary_evac_candidate_found;
+	/* Attempts that selected a bounded boundary pageblock candidate. */
+	unsigned long boundary_evac_candidate_reject_unsafe;
+	/* Candidate scans rejected because the boundary path was unsafe. */
+	unsigned long boundary_evac_candidate_reject_unmovable;
+	/* Candidate scans rejected after finding non-migratable pages. */
+	unsigned long boundary_evac_candidate_reject_hybrid;
+	/* Candidate scans rejected because metadata reported hybrid state. */
+	unsigned long boundary_evac_candidate_reject_special;
+	/* Candidate scans rejected because the pageblock was allocator-special. */
+	unsigned long boundary_evac_skip_context;
+	/* Attempts skipped because the current allocation context could not sleep. */
+	unsigned long boundary_evac_isolate_attempt;
+	/* Attempts that reached bounded folio isolation. */
+	unsigned long boundary_evac_pages_isolated;
+	/* Base pages isolated from boundary candidates. */
+	unsigned long boundary_evac_pages_migrated;
+	/* Base pages migrated successfully out of boundary candidates. */
+	unsigned long boundary_evac_pages_failed;
+	/* Base pages left unmigrated on failed evacuation attempts. */
+	unsigned long boundary_evac_fail_no_destination;
+	/* Attempts that failed because no safe destination folio was found. */
+	unsigned long boundary_evac_fail_isolate;
+	/* Attempts that failed while isolating movable folios. */
+	unsigned long boundary_evac_fail_migrate;
+	/* Attempts that failed after isolation during migration. */
+	unsigned long boundary_evac_success;
+	/* Attempts that successfully expanded the window after evacuation. */
+	unsigned long boundary_evac_success_partial;
+	/* Successful attempts that freed only the needed boundary space. */
+	unsigned long boundary_evac_success_full;
+	/* Successful attempts that cleared the entire candidate pageblock. */
+	unsigned long boundary_evac_putback;
+	/* Base pages put back after an evacuation failure. */
+	unsigned long boundary_evac_fallback;
+	/* Attempts that returned to the original allocator path safely. */
+	unsigned long allocations_served_after_evac;
+	/* Real unmovable allocations satisfied from evacuated window area. */
 	u32 last_expand_pageblocks;
 	/* Number of pageblocks added by the last successful expansion. */
 	u32 last_shrink_pageblocks;
 	/* Number of pageblocks removed by the last successful shrink. */
+	u32 last_boundary_evac_candidate_pb;
+	/* Candidate pageblock index selected by the last evacuation attempt. */
+	u32 last_boundary_evac_scanned_pageblocks;
+	/* Number of pageblocks scanned during the last evacuation attempt. */
+	u32 last_boundary_evac_added_pageblocks;
+	/* Number of pageblocks added by the last evacuation-based expansion. */
+	u32 last_boundary_evac_pages_isolated;
+	/* Base pages isolated during the last evacuation attempt. */
+	u32 last_boundary_evac_pages_migrated;
+	/* Base pages migrated during the last evacuation attempt. */
+	u32 last_boundary_evac_pages_failed;
+	/* Base pages left unmigrated during the last evacuation attempt. */
+	u32 last_evac_added_start_pb;
+	/* First pageblock added by the last successful evacuation-based expansion. */
+	u32 last_evac_added_end_pb;
+	/* Last pageblock added by the last successful evacuation-based expansion. */
+	enum madoki_boundary_evac_direction last_boundary_evac_direction;
+	/* Direction chosen by the last evacuation attempt. */
+	enum madoki_boundary_evac_result last_boundary_evac_result;
+	/* Result code recorded by the last evacuation attempt. */
+	bool last_evac_added_valid;
+	/* True when last_evac_added_{start,end}_pb describe a valid range. */
 	struct madoki_placement last_dryrun_placement;
 	/* Last successful dry-run placement observed from a real alloc path. */
 	unsigned int last_dryrun_order;
