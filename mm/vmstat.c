@@ -1972,6 +1972,8 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	spin_lock_irqsave(mz->lock, flags);
 	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
 	madoki_debug_check_tree_locked(zone, mz, &check);
+	mz->off_window_unmovable_violations = counts.off_window.unmovable;
+	mz->off_window_hybrid_violations = counts.off_window.hybrid;
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  managed: yes\n");
@@ -1997,6 +1999,10 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		seq_printf(m, "    pfn: [%lu, %lu)\n", left_pfn, right_pfn);
 		seq_printf(m, "    blocks: %u\n",
 			   mz->window_right_pb - mz->window_left_pb + 1);
+		seq_printf(m, "    last_expand_pageblocks: %u\n",
+			   mz->last_expand_pageblocks);
+		seq_printf(m, "    last_shrink_pageblocks: %u\n",
+			   mz->last_shrink_pageblocks);
 	} else {
 		seq_puts(m, "    valid: no\n");
 	}
@@ -2004,6 +2010,11 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	madoki_debug_print_block_counts(m, "all", &counts.all, true);
 	madoki_debug_print_block_counts(m, "in_window", &counts.in_window, false);
 	madoki_debug_print_block_counts(m, "off_window", &counts.off_window, false);
+	seq_puts(m, "  violations:\n");
+	seq_printf(m, "    off_window_unmovable: %lu\n",
+		   mz->off_window_unmovable_violations);
+	seq_printf(m, "    off_window_hybrid: %lu\n",
+		   mz->off_window_hybrid_violations);
 	seq_puts(m, "  addr_tree:\n");
 	seq_printf(m, "    nodes: %u\n", check.nodes);
 	seq_printf(m, "    blocks_covered: %u\n", check.blocks_covered);
@@ -2025,7 +2036,7 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
-	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=3C\n",
+	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=4A\n",
 		   READ_ONCE(madoki_dryrun_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -2036,6 +2047,7 @@ DEFINE_SHOW_ATTRIBUTE(madoki_state);
 static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				      struct zone *zone)
 {
+	struct madoki_debug_state_counts counts;
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
 
@@ -2043,6 +2055,9 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
+	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
+	mz->off_window_unmovable_violations = counts.off_window.unmovable;
+	mz->off_window_hybrid_violations = counts.off_window.hybrid;
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  alloc:\n");
 	seq_printf(m, "    unmovable_attempts: %lu\n",
@@ -2055,10 +2070,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->alloc_unmovable_existing_hybrid_hits);
 	seq_printf(m, "    unmovable_safe_fallbacks: %lu\n",
 		   mz->alloc_unmovable_safe_fallbacks);
+	seq_printf(m, "    allocations_served_after_expand: %lu\n",
+		   mz->allocations_served_after_expand);
+	seq_printf(m, "    safe_fallback_after_expand_fail: %lu\n",
+		   mz->safe_fallback_after_expand_fail);
 	seq_printf(m, "    unmovable_offwindow_allowed: %lu\n",
 		   mz->alloc_unmovable_offwindow_allowed);
 	seq_printf(m, "    unmovable_offwindow_unexpected: %lu\n",
 		   mz->alloc_unmovable_offwindow_unexpected);
+	seq_printf(m, "    off_window_unmovable_violations: %lu\n",
+		   mz->off_window_unmovable_violations);
+	seq_printf(m, "    off_window_hybrid_violations: %lu\n",
+		   mz->off_window_hybrid_violations);
 	seq_puts(m, "  bypass:\n");
 	seq_printf(m, "    movable_bypass: %lu\n", mz->bypass_movable);
 	seq_printf(m, "    reclaimable_bypass: %lu\n", mz->bypass_reclaimable);
@@ -2081,6 +2104,24 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    current_left: %u\n", mz->window_left_pb);
 	seq_printf(m, "    current_right: %u\n", mz->window_right_pb);
 	seq_printf(m, "    resize_events: %lu\n", mz->window_resize_events);
+	seq_printf(m, "    last_expand_pageblocks: %u\n",
+		   mz->last_expand_pageblocks);
+	seq_printf(m, "    last_shrink_pageblocks: %u\n",
+		   mz->last_shrink_pageblocks);
+	seq_printf(m, "    window_expand_attempts: %lu\n",
+		   mz->window_expand_attempts);
+	seq_printf(m, "    window_expand_success: %lu\n",
+		   mz->window_expand_success);
+	seq_printf(m, "    window_expand_fail_no_candidate: %lu\n",
+		   mz->window_expand_fail_no_candidate);
+	seq_printf(m, "    window_expand_fail_unsafe: %lu\n",
+		   mz->window_expand_fail_unsafe);
+	seq_printf(m, "    window_shrink_attempts: %lu\n",
+		   mz->window_shrink_attempts);
+	seq_printf(m, "    window_shrink_success: %lu\n",
+		   mz->window_shrink_success);
+	seq_printf(m, "    window_shrink_fail_busy: %lu\n",
+		   mz->window_shrink_fail_busy);
 	seq_puts(m, "  dryrun:\n");
 	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
 	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
@@ -2128,7 +2169,7 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	struct madoki_debug_counter_totals totals;
 
 	madoki_debug_collect_unmanaged_totals(&totals);
-	seq_printf(m, "Madoki counters: dryrun=%d phase=3C\n",
+	seq_printf(m, "Madoki counters: dryrun=%d phase=4A\n",
 		   READ_ONCE(madoki_dryrun_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
@@ -2245,7 +2286,7 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_check_show(struct seq_file *m, void *unused)
 {
-	seq_puts(m, "Madoki check: phase=3C\n");
+	seq_puts(m, "Madoki check: phase=4A\n");
 	madoki_debug_walk_zones(m, madoki_check_show_zone);
 	return 0;
 }

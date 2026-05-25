@@ -33,7 +33,6 @@ struct immobile_span {
 	u32 right;
 };
 
-#ifdef CONFIG_MADOKI
 /*
  * Madoki keeps a single passive address-ordered interval tree keyed by
  * start_pb. The allocator must not consume interval_root in Phase 3C yet:
@@ -207,6 +206,32 @@ struct madoki_zone {
 	/* Number of debug rb-tree consistency checks that failed. */
 	unsigned long window_resize_events;
 	/* Number of effective window boundary changes observed by metadata. */
+	unsigned long window_expand_attempts;
+	/* Number of bounded window expansion attempts on real alloc paths. */
+	unsigned long window_expand_success;
+	/* Number of window expansions that updated the mirrored bounds. */
+	unsigned long window_expand_fail_no_candidate;
+	/* Expansion attempts that found no safe adjacent candidate block. */
+	unsigned long window_expand_fail_unsafe;
+	/* Expansion attempts rejected because the boundary path was unsafe. */
+	unsigned long window_shrink_attempts;
+	/* Number of opportunistic window shrink attempts. */
+	unsigned long window_shrink_success;
+	/* Number of shrink attempts that dropped at least one boundary block. */
+	unsigned long window_shrink_fail_busy;
+	/* Shrink attempts blocked by hybrid/unmovable boundary state. */
+	unsigned long allocations_served_after_expand;
+	/* Real unmovable allocations satisfied from newly expanded window area. */
+	unsigned long safe_fallback_after_expand_fail;
+	/* Real unmovable allocations that fell back after expansion failed. */
+	unsigned long off_window_unmovable_violations;
+	/* Current unmovable pageblocks outside the mirrored Madoki window. */
+	unsigned long off_window_hybrid_violations;
+	/* Current hybrid pageblocks outside the mirrored Madoki window. */
+	u32 last_expand_pageblocks;
+	/* Number of pageblocks added by the last successful expansion. */
+	u32 last_shrink_pageblocks;
+	/* Number of pageblocks removed by the last successful shrink. */
 	struct madoki_placement last_dryrun_placement;
 	/* Last successful dry-run placement observed from a real alloc path. */
 	unsigned int last_dryrun_order;
@@ -214,7 +239,6 @@ struct madoki_zone {
 	gfp_t last_dryrun_gfp;
 	/* GFP mask associated with last_dryrun_placement. */
 };
-#endif
 
 /*
  * Per-zone metadata for tracking the distribution of pageblocks whose
