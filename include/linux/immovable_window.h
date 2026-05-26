@@ -187,6 +187,18 @@ struct madoki_zone {
 	/* Requests that failed for reasons other than no placement. */
 	unsigned long alloc_unmovable_attempts;
 	/* Observed allocation requests with clear unmovable intent. */
+	unsigned long pre_fallback_signal_set;
+	/* Direct buddy unmovable requests carrying the 4B pre-fallback signal. */
+	unsigned long pre_fallback_signal_seen_in_rmqueue_buddy;
+	/* Direct buddy entries that received the 4B pre-fallback signal. */
+	unsigned long pre_fallback_gate_disabled;
+	/* Otherwise eligible 4B signals suppressed by the runtime gate. */
+	unsigned long rmqueue_bulk_unmovable;
+	/* PCP/bulk refill requests for unmovable allocation context. */
+	unsigned long rmqueue_bulk_unmovable_pages;
+	/* Base pages requested by unmovable PCP/bulk refill activity. */
+	unsigned long rmqueue_bulk_unmovable_success;
+	/* Unmovable PCP/bulk refill calls that obtained at least one page. */
 	unsigned long alloc_unmovable_window_hits;
 	/* Dry-run placements whose simulated range was inside the window. */
 	unsigned long alloc_unmovable_extent_hits;
@@ -261,8 +273,14 @@ struct madoki_zone {
 	/* Candidate scans rejected because metadata reported hybrid state. */
 	unsigned long boundary_evac_candidate_reject_special;
 	/* Candidate scans rejected because the pageblock was allocator-special. */
+	unsigned long boundary_evac_skip_not_needed;
+	/* Buddy-path unmovable allocations that did not need boundary evacuation. */
 	unsigned long boundary_evac_skip_context;
 	/* Attempts skipped because the current allocation context could not sleep. */
+	unsigned long boundary_evac_attempt_before_fallback;
+	/* Attempts launched before the allocator would fall back off-window. */
+	unsigned long boundary_evac_attempt_after_rmqueue_miss;
+	/* Attempts launched only after the zone could not satisfy the request. */
 	unsigned long boundary_evac_isolate_attempt;
 	/* Attempts that reached bounded folio isolation. */
 	unsigned long boundary_evac_pages_isolated;
@@ -287,6 +305,10 @@ struct madoki_zone {
 	/* Base pages put back after an evacuation failure. */
 	unsigned long boundary_evac_fallback;
 	/* Attempts that returned to the original allocator path safely. */
+	unsigned long boundary_evac_rescued_before_fallback;
+	/* Before-fallback attempts that expanded the window for a retry. */
+	unsigned long final_fallback_after_evac_fail;
+	/* Off-window fallbacks taken after a boundary-evacuation attempt failed. */
 	unsigned long allocations_served_after_evac;
 	/* Real unmovable allocations satisfied from evacuated window area. */
 	u32 last_expand_pageblocks;

@@ -2105,8 +2105,9 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
-	seq_printf(m, "Madoki: enabled=1 dryrun=%d phase=4B\n",
-		   READ_ONCE(madoki_dryrun_enabled));
+	seq_printf(m, "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d phase=4B\n",
+		   READ_ONCE(madoki_dryrun_enabled),
+		   READ_ONCE(madoki_pre_fallback_evac_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2131,6 +2132,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_puts(m, "  alloc:\n");
 	seq_printf(m, "    unmovable_attempts: %lu\n",
 		   mz->alloc_unmovable_attempts);
+	seq_printf(m, "    pre_fallback_signal_set: %lu\n",
+		   mz->pre_fallback_signal_set);
+	seq_printf(m, "    pre_fallback_signal_seen_in_rmqueue_buddy: %lu\n",
+		   mz->pre_fallback_signal_seen_in_rmqueue_buddy);
+	seq_printf(m, "    pre_fallback_gate_disabled: %lu\n",
+		   mz->pre_fallback_gate_disabled);
+	seq_printf(m, "    rmqueue_bulk_unmovable: %lu\n",
+		   mz->rmqueue_bulk_unmovable);
+	seq_printf(m, "    rmqueue_bulk_unmovable_pages: %lu\n",
+		   mz->rmqueue_bulk_unmovable_pages);
+	seq_printf(m, "    rmqueue_bulk_unmovable_success: %lu\n",
+		   mz->rmqueue_bulk_unmovable_success);
 	seq_printf(m, "    unmovable_window_hits: %lu\n",
 		   mz->alloc_unmovable_window_hits);
 	seq_printf(m, "    unmovable_extent_hits: %lu\n",
@@ -2206,8 +2219,14 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_evac_candidate_reject_hybrid);
 	seq_printf(m, "    boundary_evac_candidate_reject_special: %lu\n",
 		   mz->boundary_evac_candidate_reject_special);
+	seq_printf(m, "    boundary_evac_skip_not_needed: %lu\n",
+		   mz->boundary_evac_skip_not_needed);
 	seq_printf(m, "    boundary_evac_skip_context: %lu\n",
 		   mz->boundary_evac_skip_context);
+	seq_printf(m, "    boundary_evac_attempt_before_fallback: %lu\n",
+		   mz->boundary_evac_attempt_before_fallback);
+	seq_printf(m, "    boundary_evac_attempt_after_rmqueue_miss: %lu\n",
+		   mz->boundary_evac_attempt_after_rmqueue_miss);
 	seq_printf(m, "    boundary_evac_isolate_attempt: %lu\n",
 		   mz->boundary_evac_isolate_attempt);
 	seq_printf(m, "    boundary_evac_pages_isolated: %lu\n",
@@ -2232,6 +2251,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_evac_putback);
 	seq_printf(m, "    boundary_evac_fallback: %lu\n",
 		   mz->boundary_evac_fallback);
+	seq_printf(m, "    boundary_evac_rescued_before_fallback: %lu\n",
+		   mz->boundary_evac_rescued_before_fallback);
+	seq_printf(m, "    final_fallback_after_evac_fail: %lu\n",
+		   mz->final_fallback_after_evac_fail);
 	seq_puts(m, "  dryrun:\n");
 	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
 	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
@@ -2279,8 +2302,9 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	struct madoki_debug_counter_totals totals;
 
 	madoki_debug_collect_unmanaged_totals(&totals);
-	seq_printf(m, "Madoki counters: dryrun=%d phase=4B\n",
-		   READ_ONCE(madoki_dryrun_enabled));
+	seq_printf(m, "Madoki counters: dryrun=%d pre_fallback_evac=%d phase=4B\n",
+		   READ_ONCE(madoki_dryrun_enabled),
+		   READ_ONCE(madoki_pre_fallback_evac_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
@@ -2410,6 +2434,8 @@ static int __init madoki_debugfs_init(void)
 	madoki_debug_root = debugfs_create_dir("madoki", NULL);
 	debugfs_create_bool("dryrun_enabled", 0644, madoki_debug_root,
 			    &madoki_dryrun_enabled);
+	debugfs_create_bool("pre_fallback_evac_enabled", 0644, madoki_debug_root,
+			    &madoki_pre_fallback_evac_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

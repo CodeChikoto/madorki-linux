@@ -449,6 +449,7 @@ static inline unsigned long immobile_window_nr_pageblocks(struct zone *zone)
 
 #ifdef CONFIG_MADOKI
 bool madoki_dryrun_enabled __read_mostly;
+bool madoki_pre_fallback_evac_enabled __read_mostly;
 
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 {
@@ -857,6 +858,12 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->dryrun_not_found = 0;
 	mz->dryrun_errors = 0;
 	mz->alloc_unmovable_attempts = 0;
+	mz->pre_fallback_signal_set = 0;
+	mz->pre_fallback_signal_seen_in_rmqueue_buddy = 0;
+	mz->pre_fallback_gate_disabled = 0;
+	mz->rmqueue_bulk_unmovable = 0;
+	mz->rmqueue_bulk_unmovable_pages = 0;
+	mz->rmqueue_bulk_unmovable_success = 0;
 	mz->alloc_unmovable_window_hits = 0;
 	mz->alloc_unmovable_extent_hits = 0;
 	mz->alloc_unmovable_existing_hybrid_hits = 0;
@@ -894,7 +901,10 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->boundary_evac_candidate_reject_unmovable = 0;
 	mz->boundary_evac_candidate_reject_hybrid = 0;
 	mz->boundary_evac_candidate_reject_special = 0;
+	mz->boundary_evac_skip_not_needed = 0;
 	mz->boundary_evac_skip_context = 0;
+	mz->boundary_evac_attempt_before_fallback = 0;
+	mz->boundary_evac_attempt_after_rmqueue_miss = 0;
 	mz->boundary_evac_isolate_attempt = 0;
 	mz->boundary_evac_pages_isolated = 0;
 	mz->boundary_evac_pages_migrated = 0;
@@ -907,6 +917,8 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->boundary_evac_success_full = 0;
 	mz->boundary_evac_putback = 0;
 	mz->boundary_evac_fallback = 0;
+	mz->boundary_evac_rescued_before_fallback = 0;
+	mz->final_fallback_after_evac_fail = 0;
 	mz->allocations_served_after_evac = 0;
 	mz->last_expand_pageblocks = 0;
 	mz->last_shrink_pageblocks = 0;
@@ -969,6 +981,187 @@ static bool madoki_pageblock_suitable_for_unmovable_locked(struct zone *zone,
 	return state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET;
 }
 
+static void madoki_note_unmovable_alloc_attempt(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->alloc_unmovable_attempts++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_pre_fallback_signal_set(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->pre_fallback_signal_set++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_pre_fallback_signal_seen(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->pre_fallback_signal_seen_in_rmqueue_buddy++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_pre_fallback_gate_disabled(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->pre_fallback_gate_disabled++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_rmqueue_bulk_unmovable(struct zone *zone,
+					       unsigned long count,
+					       unsigned int order)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized) {
+		mz->rmqueue_bulk_unmovable++;
+		mz->rmqueue_bulk_unmovable_pages += count << order;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_rmqueue_bulk_unmovable_success(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->rmqueue_bulk_unmovable_success++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static bool madoki_pre_fallback_signal_eligible(struct zone *zone,
+						int migratetype)
+{
+	if (migratetype != MIGRATE_UNMOVABLE)
+		return false;
+
+	if (!madoki_managed_zone(zone))
+		return false;
+
+	return READ_ONCE(system_state) == SYSTEM_RUNNING;
+}
+
+static bool madoki_prepare_pre_fallback_signal(struct zone *zone,
+					       int migratetype)
+{
+	if (!madoki_pre_fallback_signal_eligible(zone, migratetype))
+		return false;
+
+	if (!READ_ONCE(madoki_pre_fallback_evac_enabled)) {
+		madoki_note_pre_fallback_gate_disabled(zone);
+		return false;
+	}
+
+	madoki_note_pre_fallback_signal_set(zone);
+	return true;
+}
+
+static void madoki_note_boundary_evac_skip_not_needed(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->boundary_evac_skip_not_needed++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_boundary_evac_dispatch(struct zone *zone,
+					       bool before_fallback)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized) {
+		if (before_fallback)
+			mz->boundary_evac_attempt_before_fallback++;
+		else
+			mz->boundary_evac_attempt_after_rmqueue_miss++;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_boundary_evac_rescue_before_fallback(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->boundary_evac_rescued_before_fallback++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_final_fallback(struct zone *zone, bool after_evac_fail)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized) {
+		mz->alloc_unmovable_safe_fallbacks++;
+		mz->alloc_unmovable_offwindow_allowed++;
+		mz->safe_fallback_after_expand_fail++;
+		if (after_evac_fail)
+			mz->final_fallback_after_evac_fail++;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
 #define MADOKI_WINDOW_SCAN_LIMIT		32
 #define MADOKI_WINDOW_EXPAND_PAGEBLOCKS		4
 #define MADOKI_WINDOW_SHRINK_PAGEBLOCKS		4
@@ -984,6 +1177,7 @@ struct madoki_free_page_pick {
 	u32 end_pb;
 	bool expanded;
 	bool evacuated;
+	bool madoki_preferred_failed;
 };
 
 enum madoki_expand_result {
@@ -1790,7 +1984,7 @@ static bool madoki_try_boundary_evacuation(struct zone *zone, unsigned int order
 	bool success = false;
 	int ret;
 
-	if (!READ_ONCE(madoki_dryrun_enabled) || !madoki_managed_zone(zone))
+	if (!madoki_managed_zone(zone))
 		return false;
 
 	spin_lock_irqsave(mz->lock, flags);
@@ -1979,8 +2173,7 @@ get_page_from_free_area_prefer_madoki(struct zone *zone,
 	if (pick)
 		memset(pick, 0, sizeof(*pick));
 
-	if (!READ_ONCE(madoki_dryrun_enabled) ||
-	    !madoki_managed_zone(zone) ||
+	if (!madoki_managed_zone(zone) ||
 	    !mz->initialized || !mz->nr_pageblocks ||
 	    list_empty(&area->free_list[migratetype]))
 		return NULL;
@@ -2055,8 +2248,8 @@ next:
 		mz->window_expand_fail_unsafe++;
 	else
 		mz->window_expand_fail_no_candidate++;
-	mz->safe_fallback_after_expand_fail++;
-	mz->alloc_unmovable_safe_fallbacks++;
+	if (pick)
+		pick->madoki_preferred_failed = true;
 	spin_unlock(mz->lock);
 	return NULL;
 }
@@ -2622,7 +2815,6 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 	}
 
 	mz->dryrun_unmovable_requests++;
-	mz->alloc_unmovable_attempts++;
 	if (mz->intervals_dirty) {
 		mz->dryrun_skipped_dirty++;
 		spin_unlock_irqrestore(mz->lock, flags);
@@ -2999,7 +3191,9 @@ static void immobile_window_set_pageblock_hybrid(struct zone *zone,
 {
 	struct immobile_window *w = &zone->immobile;
 	unsigned long flags;
+#ifdef CONFIG_MADOKI
 	bool changed;
+#endif
 
 	if (!w->nr_pageblocks || !w->spans || !w->hybrid_bitmap)
 		return;
@@ -3008,7 +3202,9 @@ static void immobile_window_set_pageblock_hybrid(struct zone *zone,
 		return;
 
 	spin_lock_irqsave(&w->lock, flags);
+#ifdef CONFIG_MADOKI
 	changed = test_bit(pbindex, w->hybrid_bitmap) != hybrid;
+#endif
 	immobile_window_set_pageblock_hybrid_locked(w, pbindex, hybrid);
 #ifdef CONFIG_MADOKI
 	if (madoki_managed_zone(zone)) {
@@ -4648,13 +4844,20 @@ static void prep_new_page(struct page *page, unsigned int order, gfp_t gfp_flags
  */
 static __always_inline
 struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
-						int migratetype)
+						int migratetype,
+						bool madoki_allow_pre_fallback_evac,
+						bool madoki_after_evac_fail,
+						bool *madoki_need_pre_fallback_evac)
 {
 	unsigned int current_order;
 	struct free_area *area;
 	struct page *page;
 #ifdef CONFIG_MADOKI
 	struct madoki_free_page_pick pick = {};
+#else
+	(void)madoki_allow_pre_fallback_evac;
+	(void)madoki_after_evac_fail;
+	(void)madoki_need_pre_fallback_evac;
 #endif
 
 	/* Find a page of the appropriate size in the preferred list */
@@ -4665,14 +4868,25 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 		if (migratetype == MIGRATE_UNMOVABLE)
 			page = get_page_from_free_area_prefer_madoki(zone, area,
 								     migratetype,
-								     current_order,
-								     &pick);
+									     current_order,
+									     &pick);
+		if (!page && pick.madoki_preferred_failed &&
+		    madoki_allow_pre_fallback_evac &&
+		    madoki_need_pre_fallback_evac) {
+			if (madoki_need_pre_fallback_evac)
+				*madoki_need_pre_fallback_evac = true;
+			return NULL;
+		}
 #endif
 		if (!page)
 			page = get_page_from_free_area(area, migratetype);
 		if (!page)
 			continue;
 
+#ifdef CONFIG_MADOKI
+		if (pick.madoki_preferred_failed)
+			madoki_note_final_fallback(zone, madoki_after_evac_fail);
+#endif
 		page_del_and_expand(zone, page, order, current_order,
 				    migratetype);
 #ifdef CONFIG_MADOKI
@@ -4705,7 +4919,8 @@ static int fallbacks[MIGRATE_PCPTYPES][MIGRATE_PCPTYPES - 1] = {
 static __always_inline struct page *__rmqueue_cma_fallback(struct zone *zone,
 					unsigned int order)
 {
-	return __rmqueue_smallest(zone, order, MIGRATE_CMA);
+	return __rmqueue_smallest(zone, order, MIGRATE_CMA, false, false,
+				  NULL);
 }
 #else
 static inline struct page *__rmqueue_cma_fallback(struct zone *zone,
@@ -5057,7 +5272,8 @@ try_to_steal_block(struct zone *zone, struct page *page,
 	if (free_pages + alike_pages >= (1 << (pageblock_order-1)) ||
 			page_group_by_mobility_disabled) {
 		__move_freepages_block(zone, start_pfn, block_type, start_type);
-		return __rmqueue_smallest(zone, order, start_type);
+		return __rmqueue_smallest(zone, order, start_type, false, false,
+					  NULL);
 	}
 
 	return NULL;
@@ -5300,7 +5516,10 @@ static bool unreserve_highatomic_pageblock(const struct alloc_context *ac,
  */
 static __always_inline struct page *
 __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
-						unsigned int alloc_flags)
+						unsigned int alloc_flags,
+						bool madoki_allow_pre_fallback_evac,
+						bool madoki_after_evac_fail,
+						bool *madoki_need_pre_fallback_evac)
 {
 	struct free_area *area;
 	int current_order;
@@ -5308,6 +5527,12 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 	struct page *page, *preferred_page, *fallback_page;
 	int fallback_mt;
 	bool can_steal;
+
+#ifndef CONFIG_MADOKI
+	(void)madoki_allow_pre_fallback_evac;
+	(void)madoki_after_evac_fail;
+	(void)madoki_need_pre_fallback_evac;
+#endif
 
 	/*
 	 * Do not steal pages from freelists belonging to other pageblocks
@@ -5344,6 +5569,13 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 			preferred_page = get_page_from_free_area_prefer_madoki(zone,
 							area, fallback_mt,
 							current_order, &pick);
+		if (!preferred_page && pick.madoki_preferred_failed &&
+		    madoki_allow_pre_fallback_evac &&
+		    madoki_need_pre_fallback_evac) {
+			if (madoki_need_pre_fallback_evac)
+				*madoki_need_pre_fallback_evac = true;
+			return NULL;
+		}
 #endif
 		if (!preferred_page)
 			preferred_page = get_page_from_free_area_prefer_hybrid(area,
@@ -5361,6 +5593,11 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 						  start_migratetype,
 						  alloc_flags);
 		if (page) {
+#ifdef CONFIG_MADOKI
+			if (pick.madoki_preferred_failed)
+				madoki_note_final_fallback(zone,
+						 madoki_after_evac_fail);
+#endif
 			trace_mm_page_alloc_extfrag(page, order, current_order,
 						    start_migratetype, fallback_mt);
 			return page;
@@ -5375,13 +5612,22 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
  * the block as its current migratetype, potentially causing fragmentation.
  */
 static __always_inline struct page *
-__rmqueue_steal(struct zone *zone, int order, int start_migratetype)
+__rmqueue_steal(struct zone *zone, int order, int start_migratetype,
+		bool madoki_allow_pre_fallback_evac,
+		bool madoki_after_evac_fail,
+		bool *madoki_need_pre_fallback_evac)
 {
 	struct free_area *area;
 	int current_order;
 	struct page *page;
 	int fallback_mt;
 	bool can_steal;
+
+#ifndef CONFIG_MADOKI
+	(void)madoki_allow_pre_fallback_evac;
+	(void)madoki_after_evac_fail;
+	(void)madoki_need_pre_fallback_evac;
+#endif
 
 	for (current_order = order; current_order < NR_PAGE_ORDERS; current_order++) {
 		area = &(zone->free_area[current_order]);
@@ -5400,11 +5646,22 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype)
 								 fallback_mt,
 								 current_order,
 								 &pick);
+		if (!page && pick.madoki_preferred_failed &&
+		    madoki_allow_pre_fallback_evac &&
+		    madoki_need_pre_fallback_evac) {
+			if (madoki_need_pre_fallback_evac)
+				*madoki_need_pre_fallback_evac = true;
+			return NULL;
+		}
 #endif
 		if (!page)
 			page = get_page_from_free_area_prefer_hybrid(area,
 							     fallback_mt,
 							     current_order);
+#ifdef CONFIG_MADOKI
+		if (pick.madoki_preferred_failed)
+			madoki_note_final_fallback(zone, madoki_after_evac_fail);
+#endif
 		page_del_and_expand(zone, page, order, current_order, fallback_mt);
 #ifdef CONFIG_MADOKI
 		if (page == pick.page)
@@ -5431,7 +5688,10 @@ enum rmqueue_mode {
  */
 static __always_inline struct page *
 __rmqueue(struct zone *zone, unsigned int order, int migratetype,
-	  unsigned int alloc_flags, enum rmqueue_mode *mode)
+	  unsigned int alloc_flags, enum rmqueue_mode *mode,
+	  bool madoki_allow_pre_fallback_evac,
+	  bool madoki_after_evac_fail,
+	  bool *madoki_need_pre_fallback_evac)
 {
 	struct page *page;
 
@@ -5461,9 +5721,15 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 	 */
 	switch (*mode) {
 	case RMQUEUE_NORMAL:
-		page = __rmqueue_smallest(zone, order, migratetype);
+		page = __rmqueue_smallest(zone, order, migratetype,
+					 madoki_allow_pre_fallback_evac,
+					 madoki_after_evac_fail,
+					 madoki_need_pre_fallback_evac);
 		if (page)
 			return page;
+		if (madoki_need_pre_fallback_evac &&
+		    *madoki_need_pre_fallback_evac)
+			return NULL;
 		fallthrough;
 	case RMQUEUE_CMA:
 		if (alloc_flags & ALLOC_CMA) {
@@ -5475,20 +5741,32 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 		}
 		fallthrough;
 	case RMQUEUE_CLAIM:
-		page = __rmqueue_claim(zone, order, migratetype, alloc_flags);
+		page = __rmqueue_claim(zone, order, migratetype, alloc_flags,
+				       madoki_allow_pre_fallback_evac,
+				       madoki_after_evac_fail,
+				       madoki_need_pre_fallback_evac);
 		if (page) {
 			/* Replenished preferred freelist, back to normal mode. */
 			*mode = RMQUEUE_NORMAL;
 			return page;
 		}
+		if (madoki_need_pre_fallback_evac &&
+		    *madoki_need_pre_fallback_evac)
+			return NULL;
 		fallthrough;
 	case RMQUEUE_STEAL:
 		if (!(alloc_flags & ALLOC_NOFRAGMENT)) {
-			page = __rmqueue_steal(zone, order, migratetype);
+			page = __rmqueue_steal(zone, order, migratetype,
+					       madoki_allow_pre_fallback_evac,
+					       madoki_after_evac_fail,
+					       madoki_need_pre_fallback_evac);
 			if (page) {
 				*mode = RMQUEUE_STEAL;
 				return page;
 			}
+			if (madoki_need_pre_fallback_evac &&
+			    *madoki_need_pre_fallback_evac)
+				return NULL;
 		}
 	}
 
@@ -5508,10 +5786,16 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 	unsigned long flags;
 	int i;
 
+#ifdef CONFIG_MADOKI
+	if (migratetype == MIGRATE_UNMOVABLE)
+		madoki_note_rmqueue_bulk_unmovable(zone, count, order);
+#endif
+
 	spin_lock_irqsave(&zone->lock, flags);
 	for (i = 0; i < count; ++i) {
 		struct page *page = __rmqueue(zone, order, migratetype,
-					      alloc_flags, &rmqm);
+					      alloc_flags, &rmqm, false, false,
+					      NULL);
 		if (unlikely(page == NULL))
 			break;
 
@@ -5528,6 +5812,11 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 		list_add_tail(&page->pcp_list, list);
 	}
 	spin_unlock_irqrestore(&zone->lock, flags);
+
+#ifdef CONFIG_MADOKI
+	if (migratetype == MIGRATE_UNMOVABLE && i > 0)
+		madoki_note_rmqueue_bulk_unmovable_success(zone);
+#endif
 
 	return i;
 }
@@ -6101,23 +6390,46 @@ static inline void zone_statistics(struct zone *preferred_zone, struct zone *z,
 static __always_inline
 struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 			   unsigned int order, gfp_t gfp_flags,
-			   unsigned int alloc_flags, int migratetype)
+			   unsigned int alloc_flags, int migratetype,
+			   bool madoki_pre_fallback_signal)
 {
 	struct page *page;
 	unsigned long flags;
+	bool madoki_evac_retried __maybe_unused = false;
+	bool madoki_evac_attempted = false;
+
 #ifdef CONFIG_MADOKI
-	bool madoki_evac_retried = false;
+	if (migratetype == MIGRATE_UNMOVABLE) {
+		madoki_note_unmovable_alloc_attempt(zone);
+		if (madoki_pre_fallback_signal)
+			madoki_note_pre_fallback_signal_seen(zone);
+	}
+#else
+	(void)madoki_pre_fallback_signal;
 #endif
 
 	do {
 		page = NULL;
+		bool madoki_need_pre_fallback_evac = false;
+		bool madoki_allow_pre_fallback_evac = false;
+#ifdef CONFIG_MADOKI
+		madoki_allow_pre_fallback_evac =
+			migratetype == MIGRATE_UNMOVABLE &&
+			!madoki_evac_retried &&
+			READ_ONCE(madoki_pre_fallback_evac_enabled) &&
+			READ_ONCE(system_state) == SYSTEM_RUNNING;
+#endif
 		spin_lock_irqsave(&zone->lock, flags);
 		if (alloc_flags & ALLOC_HIGHATOMIC)
-			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC);
+			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC,
+						  false, false, NULL);
 		if (!page) {
 			enum rmqueue_mode rmqm = RMQUEUE_NORMAL;
 
-			page = __rmqueue(zone, order, migratetype, alloc_flags, &rmqm);
+			page = __rmqueue(zone, order, migratetype, alloc_flags, &rmqm,
+					 madoki_allow_pre_fallback_evac,
+					 madoki_evac_attempted,
+					 &madoki_need_pre_fallback_evac);
 
 			/*
 			 * If the allocation fails, allow OOM handling and
@@ -6126,22 +6438,41 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 			 * high-order atomic allocation in the future.
 			 */
 			if (!page && (alloc_flags & (ALLOC_OOM|ALLOC_NON_BLOCK)))
-				page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC);
+				page = __rmqueue_smallest(zone, order,
+							  MIGRATE_HIGHATOMIC,
+							  false, false, NULL);
 
 			if (!page) {
 				spin_unlock_irqrestore(&zone->lock, flags);
 #ifdef CONFIG_MADOKI
 				if (!madoki_evac_retried &&
 				    migratetype == MIGRATE_UNMOVABLE &&
-				    madoki_try_boundary_evacuation(zone, order,
-								   gfp_flags)) {
+				    madoki_need_pre_fallback_evac) {
+					madoki_note_boundary_evac_dispatch(zone, true);
 					madoki_evac_retried = true;
+					madoki_evac_attempted = true;
+					if (madoki_try_boundary_evacuation(zone, order,
+								   gfp_flags))
+						madoki_note_boundary_evac_rescue_before_fallback(zone);
 					continue;
+				}
+				if (!madoki_evac_retried &&
+				    migratetype == MIGRATE_UNMOVABLE) {
+					madoki_note_boundary_evac_dispatch(zone, false);
+					madoki_evac_retried = true;
+					madoki_evac_attempted = true;
+					if (madoki_try_boundary_evacuation(zone, order,
+								   gfp_flags))
+						continue;
 				}
 #endif
 				return NULL;
 			}
 		}
+#ifdef CONFIG_MADOKI
+		if (migratetype == MIGRATE_UNMOVABLE && !madoki_evac_retried)
+			madoki_note_boundary_evac_skip_not_needed(zone);
+#endif
 		spin_unlock_irqrestore(&zone->lock, flags);
 	} while (check_new_pages(page, order));
 
@@ -6286,6 +6617,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 			gfp_t gfp_flags, unsigned int alloc_flags,
 			int migratetype)
 {
+	bool madoki_pre_fallback_signal = false;
 	struct page *page;
 
 	if (likely(pcp_allowed_order(order))) {
@@ -6295,8 +6627,14 @@ struct page *rmqueue(struct zone *preferred_zone,
 			goto out;
 	}
 
+#ifdef CONFIG_MADOKI
+	madoki_pre_fallback_signal =
+		madoki_prepare_pre_fallback_signal(zone, migratetype);
+#endif
+
 	page = rmqueue_buddy(preferred_zone, zone, order, gfp_flags,
-			     alloc_flags, migratetype);
+			     alloc_flags, migratetype,
+			     madoki_pre_fallback_signal);
 
 out:
 	/* Separate test+clear to avoid unnecessary atomics */
