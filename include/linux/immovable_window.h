@@ -38,10 +38,12 @@ struct immobile_span {
  * start_pb. The allocator must not consume interval_root in Phase 3C yet:
  * intervals_dirty only tracks passive metadata staleness while debug/proc
  * rebuilds validate correctness, dry-run lookup, dry-run placement, and
- * allocation observation. nr_pageblocks is recorded for future allocation
- * policy, but it is not the rb-tree key. Best-fit remains an O(n) dry-run
- * scan; a later phase may add subtree_max_len augmentation or a second
- * size-ordered tree.
+ * allocation observation. Later Madoki phases may temporarily mark a tracked
+ * interval unusable for conservative bulk-refill metadata hygiene; they must
+ * not mutate rb-tree keys in place. nr_pageblocks is recorded for future
+ * allocation policy, but it is not the rb-tree key. Best-fit remains an O(n)
+ * dry-run scan; a later phase may add subtree_max_len augmentation or a
+ * second size-ordered tree.
  */
 enum madoki_lookup_policy {
 	MADOKI_LOOKUP_FIRST_FIT = 0,
@@ -125,8 +127,18 @@ struct madoki_interval {
 	unsigned long end_pfn;
 	/* PFN immediately after this interval after clamping to zone bounds. */
 	unsigned long flags;
-	/* Reserved for future interval attributes. */
+	/* Interval attributes, such as temporary bulk-refill ineligibility. */
 };
+
+#define MADOKI_INTERVAL_F_BULK_UNUSABLE		0x1UL
+#define MADOKI_INTERVAL_F_BULK_INVALIDATED	0x2UL
+#define MADOKI_INTERVAL_F_BULK_EMPTY		0x4UL
+#define MADOKI_INTERVAL_F_BULK_STALE		0x8UL
+#define MADOKI_INTERVAL_F_BULK_SKIP_MASK	\
+	(MADOKI_INTERVAL_F_BULK_UNUSABLE |	\
+	 MADOKI_INTERVAL_F_BULK_INVALIDATED |	\
+	 MADOKI_INTERVAL_F_BULK_EMPTY |		\
+	 MADOKI_INTERVAL_F_BULK_STALE)
 
 struct madoki_zone {
 	struct zone *zone;
@@ -199,6 +211,326 @@ struct madoki_zone {
 	/* Base pages requested by unmovable PCP/bulk refill activity. */
 	unsigned long rmqueue_bulk_unmovable_success;
 	/* Unmovable PCP/bulk refill calls that obtained at least one page. */
+	unsigned long bulk_unmovable_enter;
+	/* rmqueue_bulk() entries for unmovable refill context. */
+	unsigned long bulk_unmovable_calls___rmqueue;
+	/* __rmqueue() calls made by unmovable bulk refill. */
+	unsigned long bulk_unmovable___rmqueue_success;
+	/* __rmqueue() calls from unmovable bulk refill that returned a page. */
+	unsigned long bulk_unmovable___rmqueue_fail;
+	/* __rmqueue() calls from unmovable bulk refill that failed. */
+	unsigned long bulk_unmovable_madoki_zone_eligible;
+	/* Unmovable bulk refills in Madoki-eligible zone/context. */
+	unsigned long bulk_unmovable_madoki_zone_ineligible;
+	/* Unmovable bulk refills outside Madoki-eligible zone/context. */
+	unsigned long bulk_unmovable_safe_fallback;
+	/* Safe fallbacks attributed to unmovable bulk refill. */
+	unsigned long bulk_unmovable_offwindow_allowed;
+	/* Off-window allowances attributed to unmovable bulk refill. */
+	unsigned long direct_unmovable_safe_fallback;
+	/* Safe fallbacks attributed to direct buddy unmovable allocation. */
+	unsigned long direct_unmovable_offwindow_allowed;
+	/* Off-window allowances attributed to direct buddy unmovable allocation. */
+	unsigned long bulk_unmovable_order0;
+	/* Unmovable bulk refill entries for order-0 requests. */
+	unsigned long bulk_unmovable_order_gt0;
+	/* Unmovable bulk refill entries for higher-order requests. */
+	unsigned long bulk_unmovable_batch_pages;
+	/* Base pages requested by unmovable bulk refill batches. */
+	unsigned long bulk_unmovable_from_normal;
+	/* Unmovable bulk refills whose source zone is Normal. */
+	unsigned long bulk_unmovable_from_dma_or_dma32;
+	/* Unmovable bulk refills whose source zone is DMA/DMA32. */
+	unsigned long bulk_madoki_refill_attempt;
+	/* Conservative Madoki candidate searches for unmovable bulk refill. */
+	unsigned long bulk_madoki_refill_success;
+	/* Bulk refill allocations served from conservative Madoki candidates. */
+	unsigned long bulk_madoki_refill_pages;
+	/* Base pages served from conservative Madoki bulk refill candidates. */
+	unsigned long bulk_madoki_refill_fail_no_candidate;
+	/* Conservative bulk refill searches that found no candidate. */
+	unsigned long bulk_madoki_refill_fallback_to_linux;
+	/* Bulk refill allocations that fell back to the Linux path. */
+	unsigned long bulk_madoki_refill_skipped_disabled;
+	/* Bulk refill attempts skipped because Madoki metadata was unavailable. */
+	unsigned long bulk_madoki_refill_skipped_ineligible_zone;
+	/* Bulk refill attempts skipped because the zone/context was ineligible. */
+	unsigned long bulk_madoki_refill_skipped_non_unmovable;
+	/* Bulk refill attempts skipped because the request was not unmovable. */
+	unsigned long bulk_madoki_refill_skipped_order;
+	/* Bulk refill attempts skipped because the order was unsupported. */
+	unsigned long bulk_madoki_refill_offwindow_prevented;
+	/* Bulk refill allocations kept in-window instead of taking first off-window. */
+	unsigned long bulk_madoki_refill_gate_disabled;
+	/* Eligible unmovable bulk refills suppressed by the bulk refill gate. */
+	unsigned long bulk_madoki_refill_gate_enabled;
+	/* Eligible unmovable bulk refills allowed to try bulk refill policy. */
+	unsigned long bulk_refill_attempted;
+	/* #45 rollup: bulk refill candidate path entries. */
+	unsigned long bulk_refill_success;
+	/* #45 rollup: bulk refill path entries that produced an allocation. */
+	unsigned long bulk_refill_failed;
+	/* #45 rollup: bulk refill path entries that produced no usable page. */
+	unsigned long bulk_refill_pages_added;
+	/* #45 rollup: base pages produced by the bulk refill path. */
+	unsigned long bulk_refill_extents_selected;
+	/* #45 rollup: selected extent/free-list hints used for refill. */
+	unsigned long bulk_refill_alloc_satisfied_after_refill;
+	/* #45 rollup: allocations satisfied by the bulk refill source. */
+	unsigned long bulk_refill_alloc_still_fallback_after_refill;
+	/* #45 rollup: allocations that still used Linux fallback after refill miss. */
+	unsigned long bulk_refill_empty_after_refill;
+	/* #45 rollup: successful batch later found eligible supply empty. */
+	unsigned long bulk_refill_selected_extent_largest_run_sum;
+	/* #45 rollup: selected buddy-block pages as largest-run approximation. */
+	unsigned long bulk_refill_selected_extent_free_pages_sum;
+	/* #45 rollup: selected buddy-block pages as free-pages approximation. */
+	unsigned long allocated_from_existing_madoki_supply;
+	/* #46: allocations served from already eligible in-window supply. */
+	unsigned long allocated_after_bulk_refill;
+	/* #46: allocations served by the bulk-refill Madoki source. */
+	unsigned long bulk_refill_attempted_but_no_candidate;
+	/* #46: bulk refill attempts that found no usable candidate. */
+	unsigned long bulk_refill_attempted_but_alloc_failed;
+	/* #46: selected bulk refill candidates that failed actual allocation. */
+	unsigned long final_safe_fallback_after_madoki;
+	/* #46: safe fallbacks after a Madoki direct/bulk attempt. */
+	unsigned long final_safe_fallback_without_madoki_attempt;
+	/* #46: safe fallbacks not attributable to a Madoki attempt. */
+	unsigned long fallback_filter_checked;
+	/* #48: fallback/steal candidates inspected by the Madoki filter. */
+	unsigned long fallback_filter_applied;
+	/* #48: fallback decisions changed from the baseline candidate. */
+	unsigned long fallback_filter_bypassed_not_unmovable;
+	/* #48: fallback filter skipped because the request was not unmovable. */
+	unsigned long fallback_filter_bypassed_unmanaged_zone;
+	/* #48: fallback filter skipped because the zone was not Madoki-managed. */
+	unsigned long fallback_filter_bypassed_special_path;
+	/* #48: fallback filter skipped for allocator-special/emergency paths. */
+	unsigned long fallback_candidate_in_window_accepted;
+	/* #48: fallback candidates accepted because they were in-window. */
+	unsigned long fallback_candidate_existing_hybrid_accepted;
+	/* #48: fallback candidates accepted because pollution already existed. */
+	unsigned long fallback_candidate_offwindow_clean_rejected;
+	/* #48: off-window clean movable fallback candidates skipped. */
+	unsigned long fallback_candidate_special_rejected;
+	/* #48: fallback candidates rejected due to special pageblock state. */
+	unsigned long fallback_candidate_unknown_allowed;
+	/* #48: fallback candidates allowed when metadata was insufficient. */
+	unsigned long fallback_filter_no_alternative;
+	/* #48: no better fallback candidate was found by the bounded scan. */
+	unsigned long fallback_filter_safe_fallback_allowed;
+	/* #48: original fallback was allowed to preserve allocation success. */
+	unsigned long fallback_filter_allocation_success_after_filter;
+	/* #48: allocations that succeeded after fallback filtering was checked. */
+	unsigned long fallback_filter_allocation_still_fallback;
+	/* #48: allocations that still used the original fallback candidate. */
+	unsigned long fallback_filter_offwindow_pollution_allowed;
+	/* #48: off-window clean fallback pollution allowed for safety. */
+	unsigned long fallback_filter_offwindow_pollution_prevented;
+	/* #48: off-window clean fallback pollution avoided by filtering. */
+	unsigned long bulk_madoki_fail_window_empty;
+	/* Bulk refill candidate misses because the Madoki window was empty. */
+	unsigned long bulk_madoki_fail_no_extent;
+	/* Bulk refill candidate misses because no tracked extent existed. */
+	unsigned long bulk_madoki_fail_extent_empty;
+	/* Bulk refill candidate misses because tracked extents had no local free candidate. */
+	unsigned long bulk_madoki_fail_order_unsupported;
+	/* Bulk refill candidate misses because the order is unsupported. */
+	unsigned long bulk_madoki_fail_order_too_high;
+	/* Bulk refill candidate misses because the order is too high. */
+	unsigned long bulk_madoki_fail_zone_or_context_ineligible;
+	/* Bulk refill skipped after zone/context eligibility failed. */
+	unsigned long bulk_madoki_fail_cma_or_isolate;
+	/* Bulk refill candidate rejected due to CMA or isolated pageblock state. */
+	unsigned long bulk_madoki_fail_highatomic;
+	/* Bulk refill candidate rejected due to highatomic reservation state. */
+	unsigned long bulk_madoki_fail_watermark_or_rmqueue;
+	/* Bulk refill candidate selected but not allocated by the allocator. */
+	unsigned long bulk_madoki_fail_stale_extent;
+	/* Bulk refill miss attributed to stale extent metadata. */
+	unsigned long bulk_madoki_fail_lock_or_race;
+	/* Bulk refill miss attributed to a local race or invalid free-list entry. */
+	unsigned long bulk_madoki_fail_unknown;
+	/* Bulk refill miss without a more specific cheap attribution. */
+	unsigned long bulk_madoki_fail_extent_unsuitable;
+	/* Bulk refill miss because local in-window candidates were unsuitable. */
+	unsigned long bulk_madoki_success_from_existing_extent;
+	/* Bulk refill successes from existing unmovable extent metadata. */
+	unsigned long bulk_madoki_success_from_hybrid;
+	/* Bulk refill successes from hybrid pageblock state. */
+	unsigned long bulk_madoki_success_from_unmovable;
+	/* Bulk refill successes from unmovable pageblock state. */
+	unsigned long bulk_madoki_success_from_window_free;
+	/* Bulk refill successes from in-window free-list candidates. */
+	unsigned long bulk_madoki_extent_depleted;
+	/* Previously selected bulk refill extent later had no local candidate. */
+	unsigned long bulk_madoki_candidate_reuse;
+	/* Bulk refill reused the previous candidate extent/range. */
+	unsigned long bulk_madoki_refill_batch_partial;
+	/* Bulk refill batches partly served by the Madoki-aware source preference. */
+	unsigned long bulk_madoki_refill_batch_full;
+	/* Bulk refill batches fully served by the Madoki-aware source preference. */
+	unsigned long bulk_extent_select_attempt;
+	/* Bulk refill candidate selection attempts using local free-list hints. */
+	unsigned long bulk_extent_select_success;
+	/* Bulk refill candidate selections that found a usable local candidate. */
+	unsigned long bulk_extent_select_none;
+	/* Bulk refill candidate selections that found no usable local candidate. */
+	unsigned long bulk_extent_select_same_as_last;
+	/* Bulk refill candidate selections matching the previous selected range. */
+	unsigned long bulk_extent_select_after_empty;
+	/* Bulk refill candidate selections attempted after a depletion miss. */
+	unsigned long bulk_extent_reused_after_depleted;
+	/* Bulk refill candidate selections reusing a previously depleted range. */
+	unsigned long bulk_extent_selected_has_free_hint;
+	/* Selected bulk candidates backed by a local free-list hint. */
+	unsigned long bulk_extent_selected_no_free_hint;
+	/* Bulk misses where no local free-list hint was visible. */
+	unsigned long bulk_extent_selected_largest_run_zero;
+	/* Bulk misses where the local free-list hint was empty/zero. */
+	unsigned long bulk_extent_selected_largest_run_lt_order;
+	/* Bulk selections/misses where the hinted run was smaller than requested. */
+	unsigned long bulk_extent_selected_largest_run_ge_order;
+	/* Bulk selections where the hinted run satisfied the requested order. */
+	unsigned long bulk_extent_selected_order0_only;
+	/* Bulk selections from order-0 free-list hints. */
+	unsigned long bulk_extent_selected_order_gt0_available;
+	/* Bulk selections from higher-order free-list hints. */
+	unsigned long bulk_extent_depleted_during_batch;
+	/* Bulk batches that hit an extent-empty miss after serving pages. */
+	unsigned long bulk_extent_depleted_before_batch;
+	/* Bulk batches that began with a known depleted extent marker. */
+	unsigned long bulk_extent_partial_batch_then_empty;
+	/* Bulk batches that partially succeeded before an extent-empty miss. */
+	unsigned long bulk_extent_full_batch_success;
+	/* Bulk batches fully served by Madoki-aware refill diagnostics. */
+	unsigned long bulk_extent_partial_batch_fallback;
+	/* Bulk batches that partially succeeded then fell back to Linux. */
+	unsigned long bulk_extent_stale_detected;
+	/* Bulk misses where stale extent/window metadata was detected. */
+	unsigned long bulk_extent_stale_after_success;
+	/* Bulk successes that occurred while extent metadata was dirty. */
+	unsigned long bulk_extent_stale_after_free_hint;
+	/* Bulk stale misses that still observed a local free-list hint. */
+	unsigned long bulk_extent_stale_removed;
+	/* Stale extent metadata removals observed by diagnostics. */
+	unsigned long bulk_extent_stale_left_in_tree;
+	/* Stale extent metadata left in the passive tree. */
+	unsigned long bulk_extent_empty_left_in_tree;
+	/* Empty extent metadata left in the passive tree. */
+	unsigned long bulk_extent_empty_removed;
+	/* Empty extent metadata removals observed by diagnostics. */
+	unsigned long bulk_extent_refresh_needed;
+	/* Bulk diagnostics observed stale/empty metadata needing refresh. */
+	unsigned long bulk_fail_empty_true_no_free;
+	/* Extent-empty misses with no local free hint in the scanned range. */
+	unsigned long bulk_fail_empty_largest_run_zero;
+	/* Extent-empty misses attributed to zero local run. */
+	unsigned long bulk_fail_empty_order_mismatch;
+	/* Extent-empty misses attributed to requested-order mismatch. */
+	unsigned long bulk_fail_empty_wrong_migratetype;
+	/* Extent-empty misses attributed to unsuitable migratetype metadata. */
+	unsigned long bulk_fail_empty_batch_depleted;
+	/* Extent-empty misses after the current/previous batch depleted a range. */
+	unsigned long bulk_fail_empty_reused_depleted_extent;
+	/* Extent-empty misses that reused a previously depleted range. */
+	unsigned long bulk_fail_stale_metadata;
+	/* Stale-extent misses attributed to dirty passive metadata. */
+	unsigned long bulk_fail_stale_race;
+	/* Stale-extent misses attributed to a local race/invalid free hint. */
+	unsigned long bulk_fail_stale_wrong_migratetype;
+	/* Stale-extent misses attributed to stale migratetype metadata. */
+	unsigned long bulk_fail_stale_rmqueue_failed;
+	/* Stale-extent misses after allocator/rmqueue failure. */
+	unsigned long bulk_fail_unknown;
+	/* Bulk extent-empty/stale misses without a more specific attribution. */
+	unsigned long bulk_batch_requested_pages;
+	/* Base pages requested by Madoki-aware bulk refill batches. */
+	unsigned long bulk_batch_served_pages;
+	/* Base pages served by Madoki-aware bulk refill batches. */
+	unsigned long bulk_batch_unserved_pages;
+	/* Base pages not served by Madoki-aware bulk refill batches. */
+	unsigned long bulk_batch_full_success;
+	/* Madoki-aware bulk batches with all requested pages served. */
+	unsigned long bulk_batch_partial_success;
+	/* Madoki-aware bulk batches with partial Madoki service. */
+	unsigned long bulk_batch_zero_success;
+	/* Madoki-aware bulk batches with zero Madoki service. */
+	unsigned long bulk_extent_empty_invalidated;
+	/* Confirmed empty bulk extents marked temporarily unusable. */
+	unsigned long bulk_extent_stale_invalidated;
+	/* Confirmed stale bulk extents marked temporarily unusable. */
+	unsigned long bulk_extent_invalidate_failed;
+	/* Bulk extent invalidation attempts that could not update metadata. */
+	unsigned long bulk_extent_invalidate_skipped_no_lock;
+	/* Bulk extent invalidation skipped because the required lock was absent. */
+	unsigned long bulk_extent_invalidate_skipped_not_tracked;
+	/* Bulk extent invalidation skipped because no tracked interval covered it. */
+	unsigned long bulk_extent_invalidate_skipped_race;
+	/* Bulk extent invalidation skipped because metadata already changed. */
+	unsigned long bulk_extent_invalidate_removed;
+	/* Bulk extent invalidations that removed an interval node. */
+	unsigned long bulk_extent_invalidate_marked_unusable;
+	/* Bulk extent invalidations that marked an interval temporarily unusable. */
+	unsigned long bulk_extent_invalidate_shrunk;
+	/* Bulk extent invalidations that shrank an interval. */
+	unsigned long bulk_extent_invalidate_split;
+	/* Bulk extent invalidations that split an interval. */
+	unsigned long bulk_extent_reselect_after_invalidate;
+	/* Bulk candidates selected despite matching a previously invalidated extent. */
+	unsigned long bulk_extent_selected_invalidated;
+	/* Bulk candidates selected despite invalidated extent metadata. */
+	unsigned long bulk_extent_selected_unusable;
+	/* Bulk candidates selected despite unusable extent metadata. */
+	unsigned long bulk_extent_selected_stale;
+	/* Bulk candidates selected despite stale extent metadata. */
+	unsigned long bulk_extent_selected_empty;
+	/* Bulk candidates selected despite empty extent metadata. */
+	unsigned long bulk_extent_candidate_skipped_invalidated;
+	/* Bulk candidates skipped because they matched invalidated metadata. */
+	unsigned long bulk_extent_candidate_skipped_unusable;
+	/* Bulk candidates skipped because they matched unusable metadata. */
+	unsigned long bulk_extent_candidate_skipped_stale;
+	/* Bulk candidates skipped because they matched stale metadata. */
+	unsigned long bulk_extent_candidate_skipped_empty;
+	/* Bulk candidates skipped because they matched empty metadata. */
+	unsigned long bulk_extent_stale_invalidate_attempt;
+	/* Stale extent invalidation attempts from bulk refill diagnostics. */
+	unsigned long bulk_extent_stale_invalidate_success;
+	/* Stale extent invalidation attempts that made metadata unselectable. */
+	unsigned long bulk_extent_stale_invalidate_skipped;
+	/* Stale extent invalidation attempts skipped without a metadata update. */
+	unsigned long bulk_extent_empty_invalidate_attempt;
+	/* Empty extent invalidation attempts from bulk refill diagnostics. */
+	unsigned long bulk_extent_empty_invalidate_success;
+	/* Empty extent invalidation attempts that made metadata unselectable. */
+	unsigned long bulk_extent_tree_remove_success;
+	/* Bulk extent invalidations that unlinked an interval from addr_tree. */
+	unsigned long bulk_extent_tree_remove_failed;
+	/* Bulk extent invalidations that failed to unlink an interval. */
+	unsigned long bulk_extent_unusable_still_linked;
+	/* Bulk-unusable intervals intentionally left linked but unselectable. */
+	unsigned long bulk_extent_invalidated_still_selectable;
+	/* Bulk candidates selected after matching invalidated/unusable metadata. */
+	bool bulk_madoki_last_candidate_valid;
+	/* True when the previous bulk refill candidate range is cached. */
+	u32 bulk_madoki_last_candidate_start_pb;
+	/* Cached start pageblock for cheap candidate reuse/depletion attribution. */
+	u32 bulk_madoki_last_candidate_end_pb;
+	/* Cached end pageblock for cheap candidate reuse/depletion attribution. */
+	bool bulk_madoki_last_depleted_valid;
+	/* True when diagnostics remember the last depleted candidate range. */
+	u32 bulk_madoki_last_depleted_start_pb;
+	/* Cached start pageblock for the last depleted candidate range. */
+	u32 bulk_madoki_last_depleted_end_pb;
+	/* Cached end pageblock for the last depleted candidate range. */
+	bool bulk_madoki_last_invalidated_valid;
+	/* True when diagnostics remember the last invalidated bulk extent. */
+	u32 bulk_madoki_last_invalidated_start_pb;
+	/* Cached start pageblock for the last invalidated bulk extent. */
+	u32 bulk_madoki_last_invalidated_end_pb;
+	/* Cached end pageblock for the last invalidated bulk extent. */
 	unsigned long alloc_unmovable_window_hits;
 	/* Dry-run placements whose simulated range was inside the window. */
 	unsigned long alloc_unmovable_extent_hits;
@@ -239,14 +571,32 @@ struct madoki_zone {
 	/* Number of debug rb-tree consistency checks that failed. */
 	unsigned long window_resize_events;
 	/* Number of effective window boundary changes observed by metadata. */
+	unsigned long window_expand_attempted;
+	/* #47: conservative boundary expansion attempts before safe fallback. */
 	unsigned long window_expand_attempts;
 	/* Number of bounded window expansion attempts on real alloc paths. */
 	unsigned long window_expand_success;
 	/* Number of window expansions that updated the mirrored bounds. */
+	unsigned long window_expand_failed;
+	/* #47: conservative boundary expansion attempts that found no page. */
 	unsigned long window_expand_fail_no_candidate;
 	/* Expansion attempts that found no safe adjacent candidate block. */
 	unsigned long window_expand_fail_unsafe;
 	/* Expansion attempts rejected because the boundary path was unsafe. */
+	unsigned long window_expand_left_success;
+	/* #47: successful expansions at the left boundary. */
+	unsigned long window_expand_right_success;
+	/* #47: successful expansions at the right boundary. */
+	unsigned long window_expand_no_left_candidate;
+	/* #47: attempts with no safe left boundary candidate. */
+	unsigned long window_expand_no_right_candidate;
+	/* #47: attempts with no safe right boundary candidate. */
+	unsigned long window_expand_candidate_not_clean;
+	/* #47: expansion candidates rejected because pageblock was not clean. */
+	unsigned long window_expand_candidate_special_block;
+	/* #47: expansion candidates rejected due to CMA/isolate/highatomic/etc. */
+	unsigned long window_expand_candidate_zone_boundary;
+	/* #47: expansion candidates rejected by zone/pageblock boundaries. */
 	unsigned long window_shrink_attempts;
 	/* Number of opportunistic window shrink attempts. */
 	unsigned long window_shrink_success;
@@ -255,12 +605,26 @@ struct madoki_zone {
 	/* Shrink attempts blocked by hybrid/unmovable boundary state. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
+	unsigned long allocated_after_window_expand;
+	/* #47: allocations served after conservative window expansion. */
 	unsigned long safe_fallback_after_expand_fail;
 	/* Real unmovable allocations that fell back after expansion failed. */
+	unsigned long final_safe_fallback_after_expand_attempt;
+	/* #47: safe fallbacks after a conservative expansion attempt failed. */
 	unsigned long off_window_unmovable_violations;
-	/* Current unmovable pageblocks outside the mirrored Madoki window. */
+	/* ABI-compatible current unmovable pageblocks outside the window. */
 	unsigned long off_window_hybrid_violations;
+	/* ABI-compatible current hybrid pageblocks outside the window. */
+	unsigned long off_window_unmovable_current;
+	/* Current unmovable pageblocks outside the mirrored Madoki window. */
+	unsigned long off_window_hybrid_current;
 	/* Current hybrid pageblocks outside the mirrored Madoki window. */
+	unsigned long off_window_unmovable_events_total;
+	/* Monotonic total of observed off-window unmovable increases. */
+	unsigned long off_window_hybrid_events_total;
+	/* Monotonic total of observed off-window hybrid increases. */
+	bool off_window_events_baselined;
+	/* True after the current-state gauge has an initial event baseline. */
 	unsigned long boundary_evac_attempt;
 	/* Number of bounded boundary-evacuation attempts. */
 	unsigned long boundary_evac_candidate_found;
@@ -344,6 +708,29 @@ struct madoki_zone {
 	gfp_t last_dryrun_gfp;
 	/* GFP mask associated with last_dryrun_placement. */
 };
+
+static inline void madoki_record_offwindow_current(struct madoki_zone *mz,
+						   unsigned long unmovable,
+						   unsigned long hybrid)
+{
+	if (!mz->off_window_events_baselined) {
+		mz->off_window_events_baselined = true;
+		goto update_current;
+	}
+
+	if (unmovable > mz->off_window_unmovable_current)
+		mz->off_window_unmovable_events_total +=
+			unmovable - mz->off_window_unmovable_current;
+	if (hybrid > mz->off_window_hybrid_current)
+		mz->off_window_hybrid_events_total +=
+			hybrid - mz->off_window_hybrid_current;
+
+update_current:
+	mz->off_window_unmovable_current = unmovable;
+	mz->off_window_hybrid_current = hybrid;
+	mz->off_window_unmovable_violations = unmovable;
+	mz->off_window_hybrid_violations = hybrid;
+}
 
 /*
  * Per-zone metadata for tracking the distribution of pageblocks whose

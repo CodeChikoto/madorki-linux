@@ -1684,6 +1684,8 @@ struct madoki_debug_state_counts {
 
 struct madoki_debug_tree_check {
 	u32 nodes;
+	u32 selectable_nodes;
+	u32 bulk_unusable_nodes;
 	u32 blocks_covered;
 	u32 largest_extent;
 	u32 overlap_errors;
@@ -1693,6 +1695,7 @@ struct madoki_debug_tree_check {
 	u32 length_errors;
 	u32 zone_boundary_errors;
 	u32 counter_errors;
+	u32 bulk_unusable_selectable_errors;
 	bool rb_ok;
 	bool stale_state_available;
 	bool window_bounds_ok;
@@ -1702,6 +1705,7 @@ struct madoki_debug_tree_check {
 struct madoki_debug_counter_totals {
 	unsigned long dma_zone_skips;
 	unsigned long dma32_zone_skips;
+	unsigned long fallback_filter_bypassed_unmanaged_zone;
 };
 
 static bool madoki_debug_dma_zone(struct zone *zone)
@@ -1832,6 +1836,14 @@ static void madoki_debug_check_tree_locked(struct zone *zone,
 
 		mi = rb_entry(node, struct madoki_interval, rb);
 		check->nodes++;
+		if (mi->flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK)
+			check->bulk_unusable_nodes++;
+		else
+			check->selectable_nodes++;
+
+		if ((mi->flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK) &&
+		    !(mi->flags & MADOKI_INTERVAL_F_BULK_UNUSABLE))
+			check->bulk_unusable_selectable_errors++;
 
 		if (mi->start_pb > mi->end_pb) {
 			check->order_errors++;
@@ -1921,6 +1933,7 @@ static bool madoki_debug_check_passed(struct madoki_debug_tree_check *check)
 	       !check->order_errors &&
 	       !check->length_errors &&
 	       !check->zone_boundary_errors &&
+	       !check->bulk_unusable_selectable_errors &&
 	       !check->counter_errors &&
 	       (!check->stale_state_available || !check->stale_state_errors);
 }
@@ -2016,8 +2029,8 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	spin_lock_irqsave(mz->lock, flags);
 	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
 	madoki_debug_check_tree_locked(zone, mz, &check);
-	mz->off_window_unmovable_violations = counts.off_window.unmovable;
-	mz->off_window_hybrid_violations = counts.off_window.hybrid;
+	madoki_record_offwindow_current(mz, counts.off_window.unmovable,
+					counts.off_window.hybrid);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  managed: yes\n");
@@ -2056,11 +2069,18 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	madoki_debug_print_block_counts(m, "off_window", &counts.off_window, false);
 	seq_puts(m, "  violations:\n");
 	seq_printf(m, "    off_window_unmovable: %lu\n",
-		   mz->off_window_unmovable_violations);
+		   mz->off_window_unmovable_current);
 	seq_printf(m, "    off_window_hybrid: %lu\n",
-		   mz->off_window_hybrid_violations);
+		   mz->off_window_hybrid_current);
+	seq_printf(m, "    off_window_unmovable_events_total: %lu\n",
+		   mz->off_window_unmovable_events_total);
+	seq_printf(m, "    off_window_hybrid_events_total: %lu\n",
+		   mz->off_window_hybrid_events_total);
 	seq_puts(m, "  addr_tree:\n");
 	seq_printf(m, "    nodes: %u\n", check.nodes);
+	seq_printf(m, "    selectable_nodes: %u\n", check.selectable_nodes);
+	seq_printf(m, "    bulk_unusable_nodes: %u\n",
+		   check.bulk_unusable_nodes);
 	seq_printf(m, "    blocks_covered: %u\n", check.blocks_covered);
 	seq_printf(m, "    largest_extent: %u\n", check.largest_extent);
 	seq_printf(m, "    rb_ok: %d\n", check.rb_ok ? 1 : 0);
@@ -2105,9 +2125,13 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
-	seq_printf(m, "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d phase=4B\n",
+	seq_printf(m,
+		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
-		   READ_ONCE(madoki_pre_fallback_evac_enabled));
+		   READ_ONCE(madoki_pre_fallback_evac_enabled),
+		   READ_ONCE(madoki_bulk_refill_enabled),
+		   READ_ONCE(madoki_window_expand_enabled),
+		   READ_ONCE(madoki_fallback_filter_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2126,8 +2150,8 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 	spin_lock_irqsave(mz->lock, flags);
 	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
-	mz->off_window_unmovable_violations = counts.off_window.unmovable;
-	mz->off_window_hybrid_violations = counts.off_window.hybrid;
+	madoki_record_offwindow_current(mz, counts.off_window.unmovable,
+					counts.off_window.hybrid);
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  alloc:\n");
 	seq_printf(m, "    unmovable_attempts: %lu\n",
@@ -2144,6 +2168,308 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->rmqueue_bulk_unmovable_pages);
 	seq_printf(m, "    rmqueue_bulk_unmovable_success: %lu\n",
 		   mz->rmqueue_bulk_unmovable_success);
+	seq_printf(m, "    bulk_unmovable_enter: %lu\n",
+		   mz->bulk_unmovable_enter);
+	seq_printf(m, "    bulk_unmovable_calls___rmqueue: %lu\n",
+		   mz->bulk_unmovable_calls___rmqueue);
+	seq_printf(m, "    bulk_unmovable___rmqueue_success: %lu\n",
+		   mz->bulk_unmovable___rmqueue_success);
+	seq_printf(m, "    bulk_unmovable___rmqueue_fail: %lu\n",
+		   mz->bulk_unmovable___rmqueue_fail);
+	seq_printf(m, "    bulk_unmovable_madoki_zone_eligible: %lu\n",
+		   mz->bulk_unmovable_madoki_zone_eligible);
+	seq_printf(m, "    bulk_unmovable_madoki_zone_ineligible: %lu\n",
+		   mz->bulk_unmovable_madoki_zone_ineligible);
+	seq_printf(m, "    bulk_unmovable_safe_fallback: %lu\n",
+		   mz->bulk_unmovable_safe_fallback);
+	seq_printf(m, "    bulk_unmovable_offwindow_allowed: %lu\n",
+		   mz->bulk_unmovable_offwindow_allowed);
+	seq_printf(m, "    direct_unmovable_safe_fallback: %lu\n",
+		   mz->direct_unmovable_safe_fallback);
+	seq_printf(m, "    direct_unmovable_offwindow_allowed: %lu\n",
+		   mz->direct_unmovable_offwindow_allowed);
+	seq_printf(m, "    bulk_unmovable_order0: %lu\n",
+		   mz->bulk_unmovable_order0);
+	seq_printf(m, "    bulk_unmovable_order_gt0: %lu\n",
+		   mz->bulk_unmovable_order_gt0);
+	seq_printf(m, "    bulk_unmovable_batch_pages: %lu\n",
+		   mz->bulk_unmovable_batch_pages);
+	seq_printf(m, "    bulk_unmovable_from_normal: %lu\n",
+		   mz->bulk_unmovable_from_normal);
+	seq_printf(m, "    bulk_unmovable_from_dma_or_dma32: %lu\n",
+		   mz->bulk_unmovable_from_dma_or_dma32);
+	seq_printf(m, "    bulk_madoki_refill_attempt: %lu\n",
+		   mz->bulk_madoki_refill_attempt);
+	seq_printf(m, "    bulk_madoki_refill_success: %lu\n",
+		   mz->bulk_madoki_refill_success);
+	seq_printf(m, "    bulk_madoki_refill_pages: %lu\n",
+		   mz->bulk_madoki_refill_pages);
+	seq_printf(m, "    bulk_madoki_refill_fail_no_candidate: %lu\n",
+		   mz->bulk_madoki_refill_fail_no_candidate);
+	seq_printf(m, "    bulk_madoki_refill_fallback_to_linux: %lu\n",
+		   mz->bulk_madoki_refill_fallback_to_linux);
+	seq_printf(m, "    bulk_madoki_refill_skipped_disabled: %lu\n",
+		   mz->bulk_madoki_refill_skipped_disabled);
+	seq_printf(m, "    bulk_madoki_refill_skipped_ineligible_zone: %lu\n",
+		   mz->bulk_madoki_refill_skipped_ineligible_zone);
+	seq_printf(m, "    bulk_madoki_refill_skipped_non_unmovable: %lu\n",
+		   mz->bulk_madoki_refill_skipped_non_unmovable);
+	seq_printf(m, "    bulk_madoki_refill_skipped_order: %lu\n",
+		   mz->bulk_madoki_refill_skipped_order);
+	seq_printf(m, "    bulk_madoki_refill_offwindow_prevented: %lu\n",
+		   mz->bulk_madoki_refill_offwindow_prevented);
+	seq_printf(m, "    bulk_madoki_refill_gate_disabled: %lu\n",
+		   mz->bulk_madoki_refill_gate_disabled);
+	seq_printf(m, "    bulk_madoki_refill_gate_enabled: %lu\n",
+		   mz->bulk_madoki_refill_gate_enabled);
+	seq_printf(m, "    bulk_refill_attempted: %lu\n",
+		   mz->bulk_refill_attempted);
+	seq_printf(m, "    bulk_refill_success: %lu\n",
+		   mz->bulk_refill_success);
+	seq_printf(m, "    bulk_refill_failed: %lu\n",
+		   mz->bulk_refill_failed);
+	seq_printf(m, "    bulk_refill_pages_added: %lu\n",
+		   mz->bulk_refill_pages_added);
+	seq_printf(m, "    bulk_refill_extents_selected: %lu\n",
+		   mz->bulk_refill_extents_selected);
+	seq_printf(m, "    bulk_refill_alloc_satisfied_after_refill: %lu\n",
+		   mz->bulk_refill_alloc_satisfied_after_refill);
+	seq_printf(m, "    bulk_refill_alloc_still_fallback_after_refill: %lu\n",
+		   mz->bulk_refill_alloc_still_fallback_after_refill);
+	seq_printf(m, "    bulk_refill_empty_after_refill: %lu\n",
+		   mz->bulk_refill_empty_after_refill);
+	seq_printf(m, "    bulk_refill_selected_extent_largest_run_sum: %lu\n",
+		   mz->bulk_refill_selected_extent_largest_run_sum);
+	seq_printf(m, "    bulk_refill_selected_extent_free_pages_sum: %lu\n",
+		   mz->bulk_refill_selected_extent_free_pages_sum);
+	seq_printf(m, "    allocated_from_existing_madoki_supply: %lu\n",
+		   mz->allocated_from_existing_madoki_supply);
+	seq_printf(m, "    allocated_after_bulk_refill: %lu\n",
+		   mz->allocated_after_bulk_refill);
+	seq_printf(m, "    bulk_refill_attempted_but_no_candidate: %lu\n",
+		   mz->bulk_refill_attempted_but_no_candidate);
+	seq_printf(m, "    bulk_refill_attempted_but_alloc_failed: %lu\n",
+		   mz->bulk_refill_attempted_but_alloc_failed);
+	seq_printf(m, "    final_safe_fallback_after_madoki: %lu\n",
+		   mz->final_safe_fallback_after_madoki);
+	seq_printf(m, "    final_safe_fallback_without_madoki_attempt: %lu\n",
+		   mz->final_safe_fallback_without_madoki_attempt);
+	seq_printf(m, "    fallback_filter_checked: %lu\n",
+		   mz->fallback_filter_checked);
+	seq_printf(m, "    fallback_filter_applied: %lu\n",
+		   mz->fallback_filter_applied);
+	seq_printf(m, "    fallback_filter_bypassed_not_unmovable: %lu\n",
+		   mz->fallback_filter_bypassed_not_unmovable);
+	seq_printf(m, "    fallback_filter_bypassed_unmanaged_zone: %lu\n",
+		   mz->fallback_filter_bypassed_unmanaged_zone);
+	seq_printf(m, "    fallback_filter_bypassed_special_path: %lu\n",
+		   mz->fallback_filter_bypassed_special_path);
+	seq_printf(m, "    fallback_candidate_in_window_accepted: %lu\n",
+		   mz->fallback_candidate_in_window_accepted);
+	seq_printf(m, "    fallback_candidate_existing_hybrid_accepted: %lu\n",
+		   mz->fallback_candidate_existing_hybrid_accepted);
+	seq_printf(m, "    fallback_candidate_offwindow_clean_rejected: %lu\n",
+		   mz->fallback_candidate_offwindow_clean_rejected);
+	seq_printf(m, "    fallback_candidate_special_rejected: %lu\n",
+		   mz->fallback_candidate_special_rejected);
+	seq_printf(m, "    fallback_candidate_unknown_allowed: %lu\n",
+		   mz->fallback_candidate_unknown_allowed);
+	seq_printf(m, "    fallback_filter_no_alternative: %lu\n",
+		   mz->fallback_filter_no_alternative);
+	seq_printf(m, "    fallback_filter_safe_fallback_allowed: %lu\n",
+		   mz->fallback_filter_safe_fallback_allowed);
+	seq_printf(m, "    fallback_filter_allocation_success_after_filter: %lu\n",
+		   mz->fallback_filter_allocation_success_after_filter);
+	seq_printf(m, "    fallback_filter_allocation_still_fallback: %lu\n",
+		   mz->fallback_filter_allocation_still_fallback);
+	seq_printf(m, "    fallback_filter_offwindow_pollution_allowed: %lu\n",
+		   mz->fallback_filter_offwindow_pollution_allowed);
+	seq_printf(m, "    fallback_filter_offwindow_pollution_prevented: %lu\n",
+		   mz->fallback_filter_offwindow_pollution_prevented);
+	seq_printf(m, "    bulk_madoki_fail_window_empty: %lu\n",
+		   mz->bulk_madoki_fail_window_empty);
+	seq_printf(m, "    bulk_madoki_fail_no_extent: %lu\n",
+		   mz->bulk_madoki_fail_no_extent);
+	seq_printf(m, "    bulk_madoki_fail_extent_empty: %lu\n",
+		   mz->bulk_madoki_fail_extent_empty);
+	seq_printf(m, "    bulk_madoki_fail_order_unsupported: %lu\n",
+		   mz->bulk_madoki_fail_order_unsupported);
+	seq_printf(m, "    bulk_madoki_fail_order_too_high: %lu\n",
+		   mz->bulk_madoki_fail_order_too_high);
+	seq_printf(m, "    bulk_madoki_fail_zone_or_context_ineligible: %lu\n",
+		   mz->bulk_madoki_fail_zone_or_context_ineligible);
+	seq_printf(m, "    bulk_madoki_fail_cma_or_isolate: %lu\n",
+		   mz->bulk_madoki_fail_cma_or_isolate);
+	seq_printf(m, "    bulk_madoki_fail_highatomic: %lu\n",
+		   mz->bulk_madoki_fail_highatomic);
+	seq_printf(m, "    bulk_madoki_fail_watermark_or_rmqueue: %lu\n",
+		   mz->bulk_madoki_fail_watermark_or_rmqueue);
+	seq_printf(m, "    bulk_madoki_fail_stale_extent: %lu\n",
+		   mz->bulk_madoki_fail_stale_extent);
+	seq_printf(m, "    bulk_madoki_fail_lock_or_race: %lu\n",
+		   mz->bulk_madoki_fail_lock_or_race);
+	seq_printf(m, "    bulk_madoki_fail_unknown: %lu\n",
+		   mz->bulk_madoki_fail_unknown);
+	seq_printf(m, "    bulk_madoki_fail_extent_unsuitable: %lu\n",
+		   mz->bulk_madoki_fail_extent_unsuitable);
+	seq_printf(m, "    bulk_madoki_success_from_existing_extent: %lu\n",
+		   mz->bulk_madoki_success_from_existing_extent);
+	seq_printf(m, "    bulk_madoki_success_from_hybrid: %lu\n",
+		   mz->bulk_madoki_success_from_hybrid);
+	seq_printf(m, "    bulk_madoki_success_from_unmovable: %lu\n",
+		   mz->bulk_madoki_success_from_unmovable);
+	seq_printf(m, "    bulk_madoki_success_from_window_free: %lu\n",
+		   mz->bulk_madoki_success_from_window_free);
+	seq_printf(m, "    bulk_madoki_extent_depleted: %lu\n",
+		   mz->bulk_madoki_extent_depleted);
+	seq_printf(m, "    bulk_madoki_candidate_reuse: %lu\n",
+		   mz->bulk_madoki_candidate_reuse);
+	seq_printf(m, "    bulk_madoki_refill_batch_partial: %lu\n",
+		   mz->bulk_madoki_refill_batch_partial);
+	seq_printf(m, "    bulk_madoki_refill_batch_full: %lu\n",
+		   mz->bulk_madoki_refill_batch_full);
+	seq_printf(m, "    bulk_extent_select_attempt: %lu\n",
+		   mz->bulk_extent_select_attempt);
+	seq_printf(m, "    bulk_extent_select_success: %lu\n",
+		   mz->bulk_extent_select_success);
+	seq_printf(m, "    bulk_extent_select_none: %lu\n",
+		   mz->bulk_extent_select_none);
+	seq_printf(m, "    bulk_extent_select_same_as_last: %lu\n",
+		   mz->bulk_extent_select_same_as_last);
+	seq_printf(m, "    bulk_extent_select_after_empty: %lu\n",
+		   mz->bulk_extent_select_after_empty);
+	seq_printf(m, "    bulk_extent_reused_after_depleted: %lu\n",
+		   mz->bulk_extent_reused_after_depleted);
+	seq_printf(m, "    bulk_extent_selected_has_free_hint: %lu\n",
+		   mz->bulk_extent_selected_has_free_hint);
+	seq_printf(m, "    bulk_extent_selected_no_free_hint: %lu\n",
+		   mz->bulk_extent_selected_no_free_hint);
+	seq_printf(m, "    bulk_extent_selected_largest_run_zero: %lu\n",
+		   mz->bulk_extent_selected_largest_run_zero);
+	seq_printf(m, "    bulk_extent_selected_largest_run_lt_order: %lu\n",
+		   mz->bulk_extent_selected_largest_run_lt_order);
+	seq_printf(m, "    bulk_extent_selected_largest_run_ge_order: %lu\n",
+		   mz->bulk_extent_selected_largest_run_ge_order);
+	seq_printf(m, "    bulk_extent_selected_order0_only: %lu\n",
+		   mz->bulk_extent_selected_order0_only);
+	seq_printf(m, "    bulk_extent_selected_order_gt0_available: %lu\n",
+		   mz->bulk_extent_selected_order_gt0_available);
+	seq_printf(m, "    bulk_extent_depleted_during_batch: %lu\n",
+		   mz->bulk_extent_depleted_during_batch);
+	seq_printf(m, "    bulk_extent_depleted_before_batch: %lu\n",
+		   mz->bulk_extent_depleted_before_batch);
+	seq_printf(m, "    bulk_extent_partial_batch_then_empty: %lu\n",
+		   mz->bulk_extent_partial_batch_then_empty);
+	seq_printf(m, "    bulk_extent_full_batch_success: %lu\n",
+		   mz->bulk_extent_full_batch_success);
+	seq_printf(m, "    bulk_extent_partial_batch_fallback: %lu\n",
+		   mz->bulk_extent_partial_batch_fallback);
+	seq_printf(m, "    bulk_extent_stale_detected: %lu\n",
+		   mz->bulk_extent_stale_detected);
+	seq_printf(m, "    bulk_extent_stale_after_success: %lu\n",
+		   mz->bulk_extent_stale_after_success);
+	seq_printf(m, "    bulk_extent_stale_after_free_hint: %lu\n",
+		   mz->bulk_extent_stale_after_free_hint);
+	seq_printf(m, "    bulk_extent_stale_removed: %lu\n",
+		   mz->bulk_extent_stale_removed);
+	seq_printf(m, "    bulk_extent_stale_left_in_tree: %lu\n",
+		   mz->bulk_extent_stale_left_in_tree);
+	seq_printf(m, "    bulk_extent_empty_left_in_tree: %lu\n",
+		   mz->bulk_extent_empty_left_in_tree);
+	seq_printf(m, "    bulk_extent_empty_removed: %lu\n",
+		   mz->bulk_extent_empty_removed);
+	seq_printf(m, "    bulk_extent_refresh_needed: %lu\n",
+		   mz->bulk_extent_refresh_needed);
+	seq_printf(m, "    bulk_fail_empty_true_no_free: %lu\n",
+		   mz->bulk_fail_empty_true_no_free);
+	seq_printf(m, "    bulk_fail_empty_largest_run_zero: %lu\n",
+		   mz->bulk_fail_empty_largest_run_zero);
+	seq_printf(m, "    bulk_fail_empty_order_mismatch: %lu\n",
+		   mz->bulk_fail_empty_order_mismatch);
+	seq_printf(m, "    bulk_fail_empty_wrong_migratetype: %lu\n",
+		   mz->bulk_fail_empty_wrong_migratetype);
+	seq_printf(m, "    bulk_fail_empty_batch_depleted: %lu\n",
+		   mz->bulk_fail_empty_batch_depleted);
+	seq_printf(m, "    bulk_fail_empty_reused_depleted_extent: %lu\n",
+		   mz->bulk_fail_empty_reused_depleted_extent);
+	seq_printf(m, "    bulk_fail_stale_metadata: %lu\n",
+		   mz->bulk_fail_stale_metadata);
+	seq_printf(m, "    bulk_fail_stale_race: %lu\n",
+		   mz->bulk_fail_stale_race);
+	seq_printf(m, "    bulk_fail_stale_wrong_migratetype: %lu\n",
+		   mz->bulk_fail_stale_wrong_migratetype);
+	seq_printf(m, "    bulk_fail_stale_rmqueue_failed: %lu\n",
+		   mz->bulk_fail_stale_rmqueue_failed);
+	seq_printf(m, "    bulk_fail_unknown: %lu\n",
+		   mz->bulk_fail_unknown);
+	seq_printf(m, "    bulk_batch_requested_pages: %lu\n",
+		   mz->bulk_batch_requested_pages);
+	seq_printf(m, "    bulk_batch_served_pages: %lu\n",
+		   mz->bulk_batch_served_pages);
+	seq_printf(m, "    bulk_batch_unserved_pages: %lu\n",
+		   mz->bulk_batch_unserved_pages);
+	seq_printf(m, "    bulk_batch_full_success: %lu\n",
+		   mz->bulk_batch_full_success);
+	seq_printf(m, "    bulk_batch_partial_success: %lu\n",
+		   mz->bulk_batch_partial_success);
+	seq_printf(m, "    bulk_batch_zero_success: %lu\n",
+		   mz->bulk_batch_zero_success);
+	seq_printf(m, "    bulk_extent_empty_invalidated: %lu\n",
+		   mz->bulk_extent_empty_invalidated);
+	seq_printf(m, "    bulk_extent_stale_invalidated: %lu\n",
+		   mz->bulk_extent_stale_invalidated);
+	seq_printf(m, "    bulk_extent_invalidate_failed: %lu\n",
+		   mz->bulk_extent_invalidate_failed);
+	seq_printf(m, "    bulk_extent_invalidate_skipped_no_lock: %lu\n",
+		   mz->bulk_extent_invalidate_skipped_no_lock);
+	seq_printf(m, "    bulk_extent_invalidate_skipped_not_tracked: %lu\n",
+		   mz->bulk_extent_invalidate_skipped_not_tracked);
+	seq_printf(m, "    bulk_extent_invalidate_skipped_race: %lu\n",
+		   mz->bulk_extent_invalidate_skipped_race);
+	seq_printf(m, "    bulk_extent_invalidate_removed: %lu\n",
+		   mz->bulk_extent_invalidate_removed);
+	seq_printf(m, "    bulk_extent_invalidate_marked_unusable: %lu\n",
+		   mz->bulk_extent_invalidate_marked_unusable);
+	seq_printf(m, "    bulk_extent_invalidate_shrunk: %lu\n",
+		   mz->bulk_extent_invalidate_shrunk);
+	seq_printf(m, "    bulk_extent_invalidate_split: %lu\n",
+		   mz->bulk_extent_invalidate_split);
+	seq_printf(m, "    bulk_extent_reselect_after_invalidate: %lu\n",
+		   mz->bulk_extent_reselect_after_invalidate);
+	seq_printf(m, "    bulk_extent_selected_invalidated: %lu\n",
+		   mz->bulk_extent_selected_invalidated);
+	seq_printf(m, "    bulk_extent_selected_unusable: %lu\n",
+		   mz->bulk_extent_selected_unusable);
+	seq_printf(m, "    bulk_extent_selected_stale: %lu\n",
+		   mz->bulk_extent_selected_stale);
+	seq_printf(m, "    bulk_extent_selected_empty: %lu\n",
+		   mz->bulk_extent_selected_empty);
+	seq_printf(m, "    bulk_extent_candidate_skipped_invalidated: %lu\n",
+		   mz->bulk_extent_candidate_skipped_invalidated);
+	seq_printf(m, "    bulk_extent_candidate_skipped_unusable: %lu\n",
+		   mz->bulk_extent_candidate_skipped_unusable);
+	seq_printf(m, "    bulk_extent_candidate_skipped_stale: %lu\n",
+		   mz->bulk_extent_candidate_skipped_stale);
+	seq_printf(m, "    bulk_extent_candidate_skipped_empty: %lu\n",
+		   mz->bulk_extent_candidate_skipped_empty);
+	seq_printf(m, "    bulk_extent_stale_invalidate_attempt: %lu\n",
+		   mz->bulk_extent_stale_invalidate_attempt);
+	seq_printf(m, "    bulk_extent_stale_invalidate_success: %lu\n",
+		   mz->bulk_extent_stale_invalidate_success);
+	seq_printf(m, "    bulk_extent_stale_invalidate_skipped: %lu\n",
+		   mz->bulk_extent_stale_invalidate_skipped);
+	seq_printf(m, "    bulk_extent_empty_invalidate_attempt: %lu\n",
+		   mz->bulk_extent_empty_invalidate_attempt);
+	seq_printf(m, "    bulk_extent_empty_invalidate_success: %lu\n",
+		   mz->bulk_extent_empty_invalidate_success);
+	seq_printf(m, "    bulk_extent_tree_remove_success: %lu\n",
+		   mz->bulk_extent_tree_remove_success);
+	seq_printf(m, "    bulk_extent_tree_remove_failed: %lu\n",
+		   mz->bulk_extent_tree_remove_failed);
+	seq_printf(m, "    bulk_extent_unusable_still_linked: %lu\n",
+		   mz->bulk_extent_unusable_still_linked);
+	seq_printf(m, "    bulk_extent_invalidated_still_selectable: %lu\n",
+		   mz->bulk_extent_invalidated_still_selectable);
 	seq_printf(m, "    unmovable_window_hits: %lu\n",
 		   mz->alloc_unmovable_window_hits);
 	seq_printf(m, "    unmovable_extent_hits: %lu\n",
@@ -2154,10 +2480,14 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->alloc_unmovable_safe_fallbacks);
 	seq_printf(m, "    allocations_served_after_expand: %lu\n",
 		   mz->allocations_served_after_expand);
+	seq_printf(m, "    allocated_after_window_expand: %lu\n",
+		   mz->allocated_after_window_expand);
 	seq_printf(m, "    allocations_served_after_evac: %lu\n",
 		   mz->allocations_served_after_evac);
 	seq_printf(m, "    safe_fallback_after_expand_fail: %lu\n",
 		   mz->safe_fallback_after_expand_fail);
+	seq_printf(m, "    final_safe_fallback_after_expand_attempt: %lu\n",
+		   mz->final_safe_fallback_after_expand_attempt);
 	seq_printf(m, "    unmovable_offwindow_allowed: %lu\n",
 		   mz->alloc_unmovable_offwindow_allowed);
 	seq_printf(m, "    unmovable_offwindow_unexpected: %lu\n",
@@ -2166,6 +2496,14 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->off_window_unmovable_violations);
 	seq_printf(m, "    off_window_hybrid_violations: %lu\n",
 		   mz->off_window_hybrid_violations);
+	seq_printf(m, "    off_window_unmovable_current: %lu\n",
+		   mz->off_window_unmovable_current);
+	seq_printf(m, "    off_window_hybrid_current: %lu\n",
+		   mz->off_window_hybrid_current);
+	seq_printf(m, "    off_window_unmovable_events_total: %lu\n",
+		   mz->off_window_unmovable_events_total);
+	seq_printf(m, "    off_window_hybrid_events_total: %lu\n",
+		   mz->off_window_hybrid_events_total);
 	seq_puts(m, "  bypass:\n");
 	seq_printf(m, "    movable_bypass: %lu\n", mz->bypass_movable);
 	seq_printf(m, "    reclaimable_bypass: %lu\n", mz->bypass_reclaimable);
@@ -2192,14 +2530,32 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->last_expand_pageblocks);
 	seq_printf(m, "    last_shrink_pageblocks: %u\n",
 		   mz->last_shrink_pageblocks);
+	seq_printf(m, "    window_expand_attempted: %lu\n",
+		   mz->window_expand_attempted);
 	seq_printf(m, "    window_expand_attempts: %lu\n",
 		   mz->window_expand_attempts);
 	seq_printf(m, "    window_expand_success: %lu\n",
 		   mz->window_expand_success);
+	seq_printf(m, "    window_expand_failed: %lu\n",
+		   mz->window_expand_failed);
 	seq_printf(m, "    window_expand_fail_no_candidate: %lu\n",
 		   mz->window_expand_fail_no_candidate);
 	seq_printf(m, "    window_expand_fail_unsafe: %lu\n",
 		   mz->window_expand_fail_unsafe);
+	seq_printf(m, "    window_expand_left_success: %lu\n",
+		   mz->window_expand_left_success);
+	seq_printf(m, "    window_expand_right_success: %lu\n",
+		   mz->window_expand_right_success);
+	seq_printf(m, "    window_expand_no_left_candidate: %lu\n",
+		   mz->window_expand_no_left_candidate);
+	seq_printf(m, "    window_expand_no_right_candidate: %lu\n",
+		   mz->window_expand_no_right_candidate);
+	seq_printf(m, "    window_expand_candidate_not_clean: %lu\n",
+		   mz->window_expand_candidate_not_clean);
+	seq_printf(m, "    window_expand_candidate_special_block: %lu\n",
+		   mz->window_expand_candidate_special_block);
+	seq_printf(m, "    window_expand_candidate_zone_boundary: %lu\n",
+		   mz->window_expand_candidate_zone_boundary);
 	seq_printf(m, "    window_shrink_attempts: %lu\n",
 		   mz->window_shrink_attempts);
 	seq_printf(m, "    window_shrink_success: %lu\n",
@@ -2292,6 +2648,8 @@ static void madoki_debug_collect_unmanaged_totals(struct madoki_debug_counter_to
 			spin_lock_irqsave(mz->lock, flags);
 			totals->dma_zone_skips += mz->bypass_dma_zone_skips;
 			totals->dma32_zone_skips += mz->bypass_dma32_zone_skips;
+			totals->fallback_filter_bypassed_unmanaged_zone +=
+				mz->fallback_filter_bypassed_unmanaged_zone;
 			spin_unlock_irqrestore(mz->lock, flags);
 		}
 	}
@@ -2302,12 +2660,18 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	struct madoki_debug_counter_totals totals;
 
 	madoki_debug_collect_unmanaged_totals(&totals);
-	seq_printf(m, "Madoki counters: dryrun=%d pre_fallback_evac=%d phase=4B\n",
+	seq_printf(m,
+		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
-		   READ_ONCE(madoki_pre_fallback_evac_enabled));
+		   READ_ONCE(madoki_pre_fallback_evac_enabled),
+		   READ_ONCE(madoki_bulk_refill_enabled),
+		   READ_ONCE(madoki_window_expand_enabled),
+		   READ_ONCE(madoki_fallback_filter_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
+	seq_printf(m, "  fallback_filter_bypassed_unmanaged_zone: %lu\n",
+		   totals.fallback_filter_bypassed_unmanaged_zone);
 	madoki_debug_walk_zones(m, madoki_counters_show_zone);
 	return 0;
 }
@@ -2402,6 +2766,9 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "  zone_boundary: %s errors=%u\n",
 		   check.zone_boundary_errors ? "FAIL" : "PASS",
 		   check.zone_boundary_errors);
+	seq_printf(m, "  bulk_unusable_unselectable: %s errors=%u\n",
+		   check.bulk_unusable_selectable_errors ? "FAIL" : "PASS",
+		   check.bulk_unusable_selectable_errors);
 	seq_printf(m, "  managed_zone_not_dma: %s\n", no_dma ? "PASS" : "FAIL");
 	seq_printf(m, "  rb_ok: %s\n", check.rb_ok ? "PASS" : "FAIL");
 	if (check.stale_state_available)
@@ -2436,6 +2803,12 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_dryrun_enabled);
 	debugfs_create_bool("pre_fallback_evac_enabled", 0644, madoki_debug_root,
 			    &madoki_pre_fallback_evac_enabled);
+	debugfs_create_bool("bulk_refill_enabled", 0644, madoki_debug_root,
+			    &madoki_bulk_refill_enabled);
+	debugfs_create_bool("window_expand_enabled", 0644, madoki_debug_root,
+			    &madoki_window_expand_enabled);
+	debugfs_create_bool("fallback_filter_enabled", 0644, madoki_debug_root,
+			    &madoki_fallback_filter_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
