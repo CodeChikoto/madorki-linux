@@ -298,37 +298,87 @@ struct madoki_zone {
 	unsigned long final_safe_fallback_without_madoki_attempt;
 	/* #46: safe fallbacks not attributable to a Madoki attempt. */
 	unsigned long fallback_filter_checked;
-	/* #48: fallback/steal candidates inspected by the Madoki filter. */
+	/* #49: fallback/steal candidates inspected by the Madoki filter. */
 	unsigned long fallback_filter_applied;
-	/* #48: fallback decisions changed from the baseline candidate. */
+	/* #49: fallback decisions changed from the baseline candidate. */
 	unsigned long fallback_filter_bypassed_not_unmovable;
-	/* #48: fallback filter skipped because the request was not unmovable. */
+	/* #49: fallback filter skipped because the request was not unmovable. */
 	unsigned long fallback_filter_bypassed_unmanaged_zone;
-	/* #48: fallback filter skipped because the zone was not Madoki-managed. */
+	/* #49: fallback filter skipped because the zone was not Madoki-managed. */
 	unsigned long fallback_filter_bypassed_special_path;
-	/* #48: fallback filter skipped for allocator-special/emergency paths. */
+	/* #49: fallback filter skipped for allocator-special/emergency paths. */
 	unsigned long fallback_candidate_in_window_accepted;
-	/* #48: fallback candidates accepted because they were in-window. */
+	/* #49: fallback candidates accepted because they were in-window. */
 	unsigned long fallback_candidate_existing_hybrid_accepted;
-	/* #48: fallback candidates accepted because pollution already existed. */
+	/* #49: fallback candidates accepted because pollution already existed. */
 	unsigned long fallback_candidate_offwindow_clean_rejected;
-	/* #48: off-window clean movable fallback candidates skipped. */
+	/* #49: off-window clean movable fallback candidates skipped. */
 	unsigned long fallback_candidate_special_rejected;
-	/* #48: fallback candidates rejected due to special pageblock state. */
+	/* #49: fallback candidates rejected due to special pageblock state. */
 	unsigned long fallback_candidate_unknown_allowed;
-	/* #48: fallback candidates allowed when metadata was insufficient. */
+	/* #49: fallback candidates allowed when metadata was insufficient. */
 	unsigned long fallback_filter_no_alternative;
-	/* #48: no better fallback candidate was found by the bounded scan. */
+	/* #49: no better fallback candidate was found by the bounded scan. */
 	unsigned long fallback_filter_safe_fallback_allowed;
-	/* #48: original fallback was allowed to preserve allocation success. */
+	/* #49: original fallback was allowed to preserve allocation success. */
 	unsigned long fallback_filter_allocation_success_after_filter;
-	/* #48: allocations that succeeded after fallback filtering was checked. */
+	/* #49: allocations that succeeded after fallback filtering was checked. */
 	unsigned long fallback_filter_allocation_still_fallback;
-	/* #48: allocations that still used the original fallback candidate. */
+	/* #49: allocations that still used the original fallback candidate. */
 	unsigned long fallback_filter_offwindow_pollution_allowed;
-	/* #48: off-window clean fallback pollution allowed for safety. */
+	/* #49: off-window clean fallback pollution allowed for safety. */
 	unsigned long fallback_filter_offwindow_pollution_prevented;
-	/* #48: off-window clean fallback pollution avoided by filtering. */
+	/* #49: off-window clean fallback pollution avoided by filtering. */
+	unsigned long rmqueue_fallback_entered;
+	/* #50: allocator fallback path entries before Madoki policy. */
+	unsigned long rmqueue_fallback_unmovable_entered;
+	/* #50: fallback entries for MIGRATE_UNMOVABLE requests. */
+	unsigned long rmqueue_fallback_movable_entered;
+	/* #50: fallback entries for MIGRATE_MOVABLE requests. */
+	unsigned long rmqueue_fallback_reclaimable_entered;
+	/* #50: fallback entries for MIGRATE_RECLAIMABLE requests. */
+	unsigned long rmqueue_fallback_other_migratetype_entered;
+	/* #50: fallback entries for other migratetypes. */
+	unsigned long rmqueue_fallback_managed_zone;
+	/* #50: fallback entries in Madoki-managed zones. */
+	unsigned long rmqueue_fallback_unmanaged_zone;
+	/* #50: fallback entries outside Madoki-managed zones. */
+	unsigned long rmqueue_fallback_dma_skipped;
+	/* #50: fallback entries/candidates in DMA zones skipped by Madoki. */
+	unsigned long rmqueue_fallback_dma32_skipped;
+	/* #50: fallback entries/candidates in DMA32 zones skipped by Madoki. */
+	unsigned long fallback_filter_gate_enabled_at_fallback;
+	/* #50: fallback entries while fallback_filter_enabled=Y. */
+	unsigned long fallback_filter_gate_disabled_at_fallback;
+	/* #50: fallback entries while fallback_filter_enabled=N. */
+	unsigned long fallback_candidate_seen_before_policy;
+	/* #50: baseline fallback candidates seen before Madoki policy. */
+	unsigned long fallback_candidate_unmovable_seen_before_policy;
+	/* #50: candidates seen for unmovable fallback requests. */
+	unsigned long fallback_candidate_managed_zone_seen;
+	/* #50: candidates observed in Madoki-managed zones. */
+	unsigned long fallback_candidate_unmanaged_zone_seen;
+	/* #50: candidates observed outside Madoki-managed zones. */
+	unsigned long fallback_candidate_special_seen;
+	/* #50: candidates with special pageblock migratetype. */
+	unsigned long fallback_candidate_cma_seen;
+	/* #50: candidates from CMA pageblocks. */
+	unsigned long fallback_candidate_isolate_seen;
+	/* #50: candidates from isolated pageblocks. */
+	unsigned long fallback_candidate_highatomic_seen;
+	/* #50: candidates from highatomic pageblocks. */
+	unsigned long fallback_filter_eligibility_passed;
+	/* #50: baseline candidates that satisfy filter preconditions. */
+	unsigned long fallback_filter_eligibility_failed_not_unmovable;
+	/* #50: filter precondition failed because request was not unmovable. */
+	unsigned long fallback_filter_eligibility_failed_unmanaged_zone;
+	/* #50: filter precondition failed because zone was unmanaged. */
+	unsigned long fallback_filter_eligibility_failed_special_candidate;
+	/* #50: filter precondition failed due to candidate/context special state. */
+	unsigned long fallback_filter_eligibility_failed_gate_disabled;
+	/* #50: filter precondition failed because gate was disabled. */
+	unsigned long fallback_filter_hook_called;
+	/* #50: existing fallback filter hook was invoked. */
 	unsigned long bulk_madoki_fail_window_empty;
 	/* Bulk refill candidate misses because the Madoki window was empty. */
 	unsigned long bulk_madoki_fail_no_extent;

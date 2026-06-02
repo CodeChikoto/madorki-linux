@@ -939,6 +939,31 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->fallback_filter_allocation_still_fallback = 0;
 	mz->fallback_filter_offwindow_pollution_allowed = 0;
 	mz->fallback_filter_offwindow_pollution_prevented = 0;
+	mz->rmqueue_fallback_entered = 0;
+	mz->rmqueue_fallback_unmovable_entered = 0;
+	mz->rmqueue_fallback_movable_entered = 0;
+	mz->rmqueue_fallback_reclaimable_entered = 0;
+	mz->rmqueue_fallback_other_migratetype_entered = 0;
+	mz->rmqueue_fallback_managed_zone = 0;
+	mz->rmqueue_fallback_unmanaged_zone = 0;
+	mz->rmqueue_fallback_dma_skipped = 0;
+	mz->rmqueue_fallback_dma32_skipped = 0;
+	mz->fallback_filter_gate_enabled_at_fallback = 0;
+	mz->fallback_filter_gate_disabled_at_fallback = 0;
+	mz->fallback_candidate_seen_before_policy = 0;
+	mz->fallback_candidate_unmovable_seen_before_policy = 0;
+	mz->fallback_candidate_managed_zone_seen = 0;
+	mz->fallback_candidate_unmanaged_zone_seen = 0;
+	mz->fallback_candidate_special_seen = 0;
+	mz->fallback_candidate_cma_seen = 0;
+	mz->fallback_candidate_isolate_seen = 0;
+	mz->fallback_candidate_highatomic_seen = 0;
+	mz->fallback_filter_eligibility_passed = 0;
+	mz->fallback_filter_eligibility_failed_not_unmovable = 0;
+	mz->fallback_filter_eligibility_failed_unmanaged_zone = 0;
+	mz->fallback_filter_eligibility_failed_special_candidate = 0;
+	mz->fallback_filter_eligibility_failed_gate_disabled = 0;
+	mz->fallback_filter_hook_called = 0;
 	mz->bulk_madoki_fail_window_empty = 0;
 	mz->bulk_madoki_fail_no_extent = 0;
 	mz->bulk_madoki_fail_extent_empty = 0;
@@ -2285,6 +2310,133 @@ static bool madoki_pageblock_is_shrinkable_locked(struct zone *zone,
 	return state == MADOKI_PAGEBLOCK_MOVABLE_CLEAN;
 }
 
+static void madoki_note_rmqueue_fallback_entry(struct zone *zone,
+					       int migratetype)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+
+	lockdep_assert_held(&zone->lock);
+
+	spin_lock(mz->lock);
+	mz->rmqueue_fallback_entered++;
+	switch (migratetype) {
+	case MIGRATE_UNMOVABLE:
+		mz->rmqueue_fallback_unmovable_entered++;
+		break;
+	case MIGRATE_MOVABLE:
+		mz->rmqueue_fallback_movable_entered++;
+		break;
+	case MIGRATE_RECLAIMABLE:
+		mz->rmqueue_fallback_reclaimable_entered++;
+		break;
+	default:
+		mz->rmqueue_fallback_other_migratetype_entered++;
+		break;
+	}
+	if (madoki_managed_zone(zone))
+		mz->rmqueue_fallback_managed_zone++;
+	else
+		mz->rmqueue_fallback_unmanaged_zone++;
+#ifdef CONFIG_ZONE_DMA
+	if (zone_idx(zone) == ZONE_DMA)
+		mz->rmqueue_fallback_dma_skipped++;
+#endif
+#ifdef CONFIG_ZONE_DMA32
+	if (zone_idx(zone) == ZONE_DMA32)
+		mz->rmqueue_fallback_dma32_skipped++;
+#endif
+	if (READ_ONCE(madoki_fallback_filter_enabled))
+		mz->fallback_filter_gate_enabled_at_fallback++;
+	else
+		mz->fallback_filter_gate_disabled_at_fallback++;
+	spin_unlock(mz->lock);
+}
+
+static int madoki_fallback_candidate_mt(struct page *page)
+{
+	if (!page)
+		return MIGRATE_TYPES;
+
+	return get_pageblock_migratetype(page);
+}
+
+static bool madoki_fallback_candidate_special_mt(int mt)
+{
+	if (mt >= MIGRATE_TYPES)
+		return true;
+
+	return madoki_pageblock_mt_special(mt);
+}
+
+static void madoki_note_fallback_candidate_before_policy(struct zone *zone,
+							 struct page *page,
+							 int start_migratetype)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct zone *candidate_zone = page ? page_zone(page) : zone;
+	int mt = madoki_fallback_candidate_mt(page);
+
+	lockdep_assert_held(&zone->lock);
+
+	spin_lock(mz->lock);
+	mz->fallback_candidate_seen_before_policy++;
+	if (start_migratetype == MIGRATE_UNMOVABLE)
+		mz->fallback_candidate_unmovable_seen_before_policy++;
+	if (candidate_zone && madoki_managed_zone(candidate_zone))
+		mz->fallback_candidate_managed_zone_seen++;
+	else
+		mz->fallback_candidate_unmanaged_zone_seen++;
+#ifdef CONFIG_ZONE_DMA
+	if (candidate_zone && zone_idx(candidate_zone) == ZONE_DMA)
+		mz->rmqueue_fallback_dma_skipped++;
+#endif
+#ifdef CONFIG_ZONE_DMA32
+	if (candidate_zone && zone_idx(candidate_zone) == ZONE_DMA32)
+		mz->rmqueue_fallback_dma32_skipped++;
+#endif
+	if (madoki_fallback_candidate_special_mt(mt)) {
+		mz->fallback_candidate_special_seen++;
+#ifdef CONFIG_CMA
+		if (is_migrate_cma(mt))
+			mz->fallback_candidate_cma_seen++;
+#endif
+		if (is_migrate_isolate(mt))
+			mz->fallback_candidate_isolate_seen++;
+		if (is_migrate_highatomic(mt))
+			mz->fallback_candidate_highatomic_seen++;
+	}
+	spin_unlock(mz->lock);
+}
+
+static void madoki_note_fallback_filter_eligibility(struct zone *zone,
+						    struct page *page,
+						    int start_migratetype,
+						    unsigned int alloc_flags)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	bool special = alloc_flags & (ALLOC_CMA | ALLOC_RESERVES);
+	int mt = madoki_fallback_candidate_mt(page);
+
+	lockdep_assert_held(&zone->lock);
+
+	if (!special)
+		special = madoki_fallback_candidate_special_mt(mt);
+
+	spin_lock(mz->lock);
+	if (!READ_ONCE(madoki_fallback_filter_enabled))
+		mz->fallback_filter_eligibility_failed_gate_disabled++;
+	else if (start_migratetype != MIGRATE_UNMOVABLE)
+		mz->fallback_filter_eligibility_failed_not_unmovable++;
+	else if (!madoki_managed_zone(zone) || !mz->initialized ||
+		 !mz->nr_pageblocks)
+		mz->fallback_filter_eligibility_failed_unmanaged_zone++;
+	else if (!page || special)
+		mz->fallback_filter_eligibility_failed_special_candidate++;
+	else
+		mz->fallback_filter_eligibility_passed++;
+	spin_unlock(mz->lock);
+}
+
 static void madoki_note_fallback_filter_bypass(struct zone *zone,
 					       bool not_unmovable,
 					       bool special_path)
@@ -2420,7 +2572,7 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 			      struct madoki_fallback_filter_pick *pick)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
-	struct page *page, *candidate = NULL;
+	struct page *page, *candidate = NULL, *unknown_candidate = NULL;
 	enum madoki_fallback_candidate_class baseline_class, candidate_class =
 		MADOKI_FALLBACK_CAND_UNKNOWN;
 	unsigned int scanned = 0;
@@ -2453,6 +2605,7 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 		return NULL;
 
 	spin_lock(mz->lock);
+	mz->fallback_filter_hook_called++;
 	baseline_class = madoki_fallback_classify_candidate_locked(zone, mz,
 						baseline_page, order);
 	madoki_fallback_count_checked_locked(mz);
@@ -2507,9 +2660,19 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 			candidate_class = class;
 		}
 
+		if (class == MADOKI_FALLBACK_CAND_UNKNOWN &&
+		    baseline_class == MADOKI_FALLBACK_CAND_SPECIAL_REJECT &&
+		    !unknown_candidate)
+			unknown_candidate = page;
+
 next:
 		if (++scanned >= MADOKI_FALLBACK_FILTER_SCAN_LIMIT)
 			break;
+	}
+
+	if (!candidate && unknown_candidate) {
+		candidate = unknown_candidate;
+		candidate_class = MADOKI_FALLBACK_CAND_UNKNOWN;
 	}
 
 	if (candidate) {
@@ -7101,12 +7264,20 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 		if (fallback_mt == -1)
 			continue;
 
+#ifdef CONFIG_MADOKI
+		madoki_note_rmqueue_fallback_entry(zone, start_migratetype);
+#endif
 		if (!can_steal)
 			break;
 
 		fallback_page = get_page_from_free_area(area, fallback_mt);
 		preferred_page = NULL;
 #ifdef CONFIG_MADOKI
+		madoki_note_fallback_candidate_before_policy(zone, fallback_page,
+							     start_migratetype);
+		madoki_note_fallback_filter_eligibility(zone, fallback_page,
+							start_migratetype,
+							alloc_flags);
 		if (start_migratetype == MIGRATE_UNMOVABLE) {
 			preferred_page =
 				get_page_from_free_area_prefer_madoki_source(zone,
@@ -7229,9 +7400,17 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 		if (fallback_mt == -1)
 			continue;
 
+#ifdef CONFIG_MADOKI
+		madoki_note_rmqueue_fallback_entry(zone, start_migratetype);
+#endif
 		page = NULL;
 #ifdef CONFIG_MADOKI
 		fallback_page = get_page_from_free_area(area, fallback_mt);
+		madoki_note_fallback_candidate_before_policy(zone, fallback_page,
+							     start_migratetype);
+		madoki_note_fallback_filter_eligibility(zone, fallback_page,
+							start_migratetype,
+							alloc_flags);
 #endif
 #ifdef CONFIG_MADOKI
 		if (start_migratetype == MIGRATE_UNMOVABLE) {

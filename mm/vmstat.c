@@ -1706,6 +1706,10 @@ struct madoki_debug_counter_totals {
 	unsigned long dma_zone_skips;
 	unsigned long dma32_zone_skips;
 	unsigned long fallback_filter_bypassed_unmanaged_zone;
+	unsigned long rmqueue_fallback_unmanaged_zone;
+	unsigned long rmqueue_fallback_dma_skipped;
+	unsigned long rmqueue_fallback_dma32_skipped;
+	unsigned long fallback_candidate_unmanaged_zone_seen;
 };
 
 static bool madoki_debug_dma_zone(struct zone *zone)
@@ -2286,6 +2290,56 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->fallback_filter_offwindow_pollution_allowed);
 	seq_printf(m, "    fallback_filter_offwindow_pollution_prevented: %lu\n",
 		   mz->fallback_filter_offwindow_pollution_prevented);
+	seq_printf(m, "    rmqueue_fallback_entered: %lu\n",
+		   mz->rmqueue_fallback_entered);
+	seq_printf(m, "    rmqueue_fallback_unmovable_entered: %lu\n",
+		   mz->rmqueue_fallback_unmovable_entered);
+	seq_printf(m, "    rmqueue_fallback_movable_entered: %lu\n",
+		   mz->rmqueue_fallback_movable_entered);
+	seq_printf(m, "    rmqueue_fallback_reclaimable_entered: %lu\n",
+		   mz->rmqueue_fallback_reclaimable_entered);
+	seq_printf(m, "    rmqueue_fallback_other_migratetype_entered: %lu\n",
+		   mz->rmqueue_fallback_other_migratetype_entered);
+	seq_printf(m, "    rmqueue_fallback_managed_zone: %lu\n",
+		   mz->rmqueue_fallback_managed_zone);
+	seq_printf(m, "    rmqueue_fallback_unmanaged_zone: %lu\n",
+		   mz->rmqueue_fallback_unmanaged_zone);
+	seq_printf(m, "    rmqueue_fallback_dma_skipped: %lu\n",
+		   mz->rmqueue_fallback_dma_skipped);
+	seq_printf(m, "    rmqueue_fallback_dma32_skipped: %lu\n",
+		   mz->rmqueue_fallback_dma32_skipped);
+	seq_printf(m, "    fallback_filter_gate_enabled_at_fallback: %lu\n",
+		   mz->fallback_filter_gate_enabled_at_fallback);
+	seq_printf(m, "    fallback_filter_gate_disabled_at_fallback: %lu\n",
+		   mz->fallback_filter_gate_disabled_at_fallback);
+	seq_printf(m, "    fallback_candidate_seen_before_policy: %lu\n",
+		   mz->fallback_candidate_seen_before_policy);
+	seq_printf(m, "    fallback_candidate_unmovable_seen_before_policy: %lu\n",
+		   mz->fallback_candidate_unmovable_seen_before_policy);
+	seq_printf(m, "    fallback_candidate_managed_zone_seen: %lu\n",
+		   mz->fallback_candidate_managed_zone_seen);
+	seq_printf(m, "    fallback_candidate_unmanaged_zone_seen: %lu\n",
+		   mz->fallback_candidate_unmanaged_zone_seen);
+	seq_printf(m, "    fallback_candidate_special_seen: %lu\n",
+		   mz->fallback_candidate_special_seen);
+	seq_printf(m, "    fallback_candidate_cma_seen: %lu\n",
+		   mz->fallback_candidate_cma_seen);
+	seq_printf(m, "    fallback_candidate_isolate_seen: %lu\n",
+		   mz->fallback_candidate_isolate_seen);
+	seq_printf(m, "    fallback_candidate_highatomic_seen: %lu\n",
+		   mz->fallback_candidate_highatomic_seen);
+	seq_printf(m, "    fallback_filter_eligibility_passed: %lu\n",
+		   mz->fallback_filter_eligibility_passed);
+	seq_printf(m, "    fallback_filter_eligibility_failed_not_unmovable: %lu\n",
+		   mz->fallback_filter_eligibility_failed_not_unmovable);
+	seq_printf(m, "    fallback_filter_eligibility_failed_unmanaged_zone: %lu\n",
+		   mz->fallback_filter_eligibility_failed_unmanaged_zone);
+	seq_printf(m, "    fallback_filter_eligibility_failed_special_candidate: %lu\n",
+		   mz->fallback_filter_eligibility_failed_special_candidate);
+	seq_printf(m, "    fallback_filter_eligibility_failed_gate_disabled: %lu\n",
+		   mz->fallback_filter_eligibility_failed_gate_disabled);
+	seq_printf(m, "    fallback_filter_hook_called: %lu\n",
+		   mz->fallback_filter_hook_called);
 	seq_printf(m, "    bulk_madoki_fail_window_empty: %lu\n",
 		   mz->bulk_madoki_fail_window_empty);
 	seq_printf(m, "    bulk_madoki_fail_no_extent: %lu\n",
@@ -2650,6 +2704,14 @@ static void madoki_debug_collect_unmanaged_totals(struct madoki_debug_counter_to
 			totals->dma32_zone_skips += mz->bypass_dma32_zone_skips;
 			totals->fallback_filter_bypassed_unmanaged_zone +=
 				mz->fallback_filter_bypassed_unmanaged_zone;
+			totals->rmqueue_fallback_unmanaged_zone +=
+				mz->rmqueue_fallback_unmanaged_zone;
+			totals->rmqueue_fallback_dma_skipped +=
+				mz->rmqueue_fallback_dma_skipped;
+			totals->rmqueue_fallback_dma32_skipped +=
+				mz->rmqueue_fallback_dma32_skipped;
+			totals->fallback_candidate_unmanaged_zone_seen +=
+				mz->fallback_candidate_unmanaged_zone_seen;
 			spin_unlock_irqrestore(mz->lock, flags);
 		}
 	}
@@ -2672,6 +2734,14 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
 	seq_printf(m, "  fallback_filter_bypassed_unmanaged_zone: %lu\n",
 		   totals.fallback_filter_bypassed_unmanaged_zone);
+	seq_printf(m, "  rmqueue_fallback_unmanaged_zone: %lu\n",
+		   totals.rmqueue_fallback_unmanaged_zone);
+	seq_printf(m, "  rmqueue_fallback_dma_skipped: %lu\n",
+		   totals.rmqueue_fallback_dma_skipped);
+	seq_printf(m, "  rmqueue_fallback_dma32_skipped: %lu\n",
+		   totals.rmqueue_fallback_dma32_skipped);
+	seq_printf(m, "  fallback_candidate_unmanaged_zone_seen: %lu\n",
+		   totals.fallback_candidate_unmanaged_zone_seen);
 	madoki_debug_walk_zones(m, madoki_counters_show_zone);
 	return 0;
 }
