@@ -460,6 +460,7 @@ bool madoki_pre_fallback_evac_enabled __read_mostly;
 bool madoki_bulk_refill_enabled __read_mostly;
 bool madoki_window_expand_enabled __read_mostly;
 bool madoki_fallback_filter_enabled __read_mostly;
+bool madoki_fallback_filter_validate_first_enabled __read_mostly;
 
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 {
@@ -964,6 +965,17 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->fallback_filter_eligibility_failed_special_candidate = 0;
 	mz->fallback_filter_eligibility_failed_gate_disabled = 0;
 	mz->fallback_filter_hook_called = 0;
+	mz->fallback_filter_no_candidate = 0;
+	mz->fallback_filter_candidate_seen = 0;
+	mz->fallback_filter_candidate_rejected_outside_window = 0;
+	mz->fallback_filter_candidate_rejected_cma_or_isolate = 0;
+	mz->fallback_filter_candidate_rejected_highatomic = 0;
+	mz->fallback_filter_candidate_rejected_zone = 0;
+	mz->fallback_filter_candidate_rejected_watermark_or_order = 0;
+	mz->fallback_filter_candidate_inside_window = 0;
+	mz->fallback_filter_would_apply = 0;
+	mz->fallback_filter_apply_success = 0;
+	mz->fallback_filter_apply_fallback_original = 0;
 	mz->bulk_madoki_fail_window_empty = 0;
 	mz->bulk_madoki_fail_no_extent = 0;
 	mz->bulk_madoki_fail_extent_empty = 0;
@@ -2061,6 +2073,15 @@ enum madoki_fallback_candidate_class {
 	MADOKI_FALLBACK_CAND_UNKNOWN,
 };
 
+enum madoki_fallback_reject_reason {
+	MADOKI_FALLBACK_REJECT_NONE = 0,
+	MADOKI_FALLBACK_REJECT_NO_CANDIDATE,
+	MADOKI_FALLBACK_REJECT_ZONE,
+	MADOKI_FALLBACK_REJECT_WATERMARK_OR_ORDER,
+	MADOKI_FALLBACK_REJECT_CMA_OR_ISOLATE,
+	MADOKI_FALLBACK_REJECT_HIGHATOMIC,
+};
+
 struct madoki_fallback_filter_pick {
 	struct page *baseline_page;
 	struct page *chosen_page;
@@ -2469,7 +2490,8 @@ static enum madoki_fallback_candidate_class
 madoki_fallback_classify_candidate_locked(struct zone *zone,
 					  struct madoki_zone *mz,
 					  struct page *page,
-					  unsigned int order)
+					  unsigned int order,
+					  enum madoki_fallback_reject_reason *reject)
 {
 	enum madoki_fallback_candidate_class class =
 		MADOKI_FALLBACK_CAND_EXISTING_HYBRID_OR_UNMOVABLE;
@@ -2479,11 +2501,26 @@ madoki_fallback_classify_candidate_locked(struct zone *zone,
 
 	lockdep_assert_held(mz->lock);
 
-	if (!page || page_zone(page) != zone)
-		return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+	if (reject)
+		*reject = MADOKI_FALLBACK_REJECT_NONE;
 
-	if (!madoki_page_order_pb_range(mz, page, order, &start_pb, &end_pb))
+	if (!page) {
+		if (reject)
+			*reject = MADOKI_FALLBACK_REJECT_NO_CANDIDATE;
 		return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+	}
+
+	if (page_zone(page) != zone) {
+		if (reject)
+			*reject = MADOKI_FALLBACK_REJECT_ZONE;
+		return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+	}
+
+	if (!madoki_page_order_pb_range(mz, page, order, &start_pb, &end_pb)) {
+		if (reject)
+			*reject = MADOKI_FALLBACK_REJECT_WATERMARK_OR_ORDER;
+		return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+	}
 
 	if (madoki_pageblock_range_in_window_locked(mz, start_pb, end_pb))
 		return MADOKI_FALLBACK_CAND_IN_WINDOW;
@@ -2494,12 +2531,24 @@ madoki_fallback_classify_candidate_locked(struct zone *zone,
 		bool in_window;
 		int mt;
 
-		if (!madoki_pageblock_valid_locked(zone, mz, pb, &block_page))
+		if (!madoki_pageblock_valid_locked(zone, mz, pb, &block_page)) {
+			if (reject)
+				*reject = MADOKI_FALLBACK_REJECT_ZONE;
 			return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+		}
 
 		mt = get_pageblock_migratetype(block_page);
-		if (madoki_pageblock_mt_special(mt))
+		if (madoki_pageblock_mt_special(mt)) {
+			if (reject) {
+				if (is_migrate_highatomic(mt))
+					*reject =
+						MADOKI_FALLBACK_REJECT_HIGHATOMIC;
+				else
+					*reject =
+						MADOKI_FALLBACK_REJECT_CMA_OR_ISOLATE;
+			}
 			return MADOKI_FALLBACK_CAND_SPECIAL_REJECT;
+		}
 
 		in_window = !mz->window_empty &&
 			    pb >= mz->window_left_pb &&
@@ -2544,6 +2593,49 @@ static void madoki_fallback_count_checked_locked(struct madoki_zone *mz)
 	mz->fallback_filter_checked++;
 }
 
+static void madoki_fallback_count_candidate_locked(struct madoki_zone *mz,
+						   enum madoki_fallback_candidate_class class,
+						   enum madoki_fallback_reject_reason reject)
+{
+	lockdep_assert_held(mz->lock);
+
+	if (reject == MADOKI_FALLBACK_REJECT_NO_CANDIDATE) {
+		mz->fallback_filter_no_candidate++;
+		return;
+	}
+
+	mz->fallback_filter_candidate_seen++;
+
+	switch (class) {
+	case MADOKI_FALLBACK_CAND_IN_WINDOW:
+		mz->fallback_filter_candidate_inside_window++;
+		break;
+	case MADOKI_FALLBACK_CAND_OFFWINDOW_MOVABLE_CLEAN:
+		mz->fallback_filter_candidate_rejected_outside_window++;
+		break;
+	case MADOKI_FALLBACK_CAND_SPECIAL_REJECT:
+		switch (reject) {
+		case MADOKI_FALLBACK_REJECT_ZONE:
+			mz->fallback_filter_candidate_rejected_zone++;
+			break;
+		case MADOKI_FALLBACK_REJECT_WATERMARK_OR_ORDER:
+			mz->fallback_filter_candidate_rejected_watermark_or_order++;
+			break;
+		case MADOKI_FALLBACK_REJECT_CMA_OR_ISOLATE:
+			mz->fallback_filter_candidate_rejected_cma_or_isolate++;
+			break;
+		case MADOKI_FALLBACK_REJECT_HIGHATOMIC:
+			mz->fallback_filter_candidate_rejected_highatomic++;
+			break;
+		default:
+			break;
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 static void madoki_fallback_count_accept_locked(struct madoki_zone *mz,
 		enum madoki_fallback_candidate_class class)
 {
@@ -2575,6 +2667,8 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 	struct page *page, *candidate = NULL, *unknown_candidate = NULL;
 	enum madoki_fallback_candidate_class baseline_class, candidate_class =
 		MADOKI_FALLBACK_CAND_UNKNOWN;
+	enum madoki_fallback_reject_reason reject =
+		MADOKI_FALLBACK_REJECT_NONE;
 	unsigned int scanned = 0;
 
 	lockdep_assert_held(&zone->lock);
@@ -2601,13 +2695,19 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 		return NULL;
 	}
 
-	if (!baseline_page)
+	if (!baseline_page) {
+		spin_lock(mz->lock);
+		mz->fallback_filter_no_candidate++;
+		spin_unlock(mz->lock);
 		return NULL;
+	}
 
 	spin_lock(mz->lock);
 	mz->fallback_filter_hook_called++;
 	baseline_class = madoki_fallback_classify_candidate_locked(zone, mz,
-						baseline_page, order);
+						baseline_page, order,
+						&reject);
+	madoki_fallback_count_candidate_locked(mz, baseline_class, reject);
 	madoki_fallback_count_checked_locked(mz);
 	if (pick) {
 		pick->baseline_page = baseline_page;
@@ -2635,12 +2735,17 @@ madoki_fallback_filter_select(struct zone *zone, struct free_area *area,
 
 	list_for_each_entry(page, &area->free_list[fallback_mt], buddy_list) {
 		enum madoki_fallback_candidate_class class;
+		enum madoki_fallback_reject_reason candidate_reject =
+			MADOKI_FALLBACK_REJECT_NONE;
 
 		if (page == baseline_page)
 			continue;
 
 		class = madoki_fallback_classify_candidate_locked(zone, mz,
-								 page, order);
+								 page, order,
+								 &candidate_reject);
+		madoki_fallback_count_candidate_locked(mz, class,
+						       candidate_reject);
 		madoki_fallback_count_checked_locked(mz);
 
 		if (class == MADOKI_FALLBACK_CAND_SPECIAL_REJECT) {
@@ -2678,6 +2783,7 @@ next:
 	if (candidate) {
 		if (baseline_class == MADOKI_FALLBACK_CAND_OFFWINDOW_MOVABLE_CLEAN) {
 			mz->fallback_candidate_offwindow_clean_rejected++;
+			mz->fallback_filter_would_apply++;
 			if (pick)
 				pick->rejected_offwindow_clean = true;
 		}
@@ -2705,6 +2811,37 @@ next:
 
 	spin_unlock(mz->lock);
 	return NULL;
+}
+
+static struct page *madoki_filter_first(struct zone *zone,
+					struct free_area *area,
+					int start_migratetype, int fallback_mt,
+					unsigned int order,
+					unsigned int alloc_flags,
+					struct page *baseline_page,
+					struct madoki_fallback_filter_pick *pick)
+{
+	struct madoki_fallback_filter_pick first_pick = {};
+	struct page *page;
+
+	if (!READ_ONCE(madoki_fallback_filter_validate_first_enabled))
+		return NULL;
+
+	if (!READ_ONCE(madoki_fallback_filter_enabled))
+		return NULL;
+
+	if (start_migratetype != MIGRATE_UNMOVABLE)
+		return NULL;
+
+	page = madoki_fallback_filter_select(zone, area, start_migratetype,
+					     fallback_mt, order, alloc_flags,
+					     baseline_page, &first_pick);
+	if (!page || !first_pick.applied)
+		return NULL;
+
+	if (pick)
+		*pick = first_pick;
+	return page;
 }
 
 static void madoki_note_fallback_filter_retry_baseline(struct zone *zone,
@@ -2737,11 +2874,16 @@ static void madoki_note_fallback_filter_allocation(struct zone *zone,
 		mz->fallback_filter_allocation_success_after_filter++;
 		if (used_baseline) {
 			mz->fallback_filter_allocation_still_fallback++;
+			if (pick->applied)
+				mz->fallback_filter_apply_fallback_original++;
 			if (pick->baseline_class ==
 			    MADOKI_FALLBACK_CAND_OFFWINDOW_MOVABLE_CLEAN)
 				mz->fallback_filter_offwindow_pollution_allowed++;
-		} else if (pick->rejected_offwindow_clean) {
-			mz->fallback_filter_offwindow_pollution_prevented++;
+		} else {
+			if (pick->applied)
+				mz->fallback_filter_apply_success++;
+			if (pick->rejected_offwindow_clean)
+				mz->fallback_filter_offwindow_pollution_prevented++;
 		}
 	}
 	spin_unlock_irqrestore(mz->lock, flags);
@@ -3893,12 +4035,10 @@ next:
 }
 
 static struct page *
-get_page_from_free_area_prefer_madoki_source(struct zone *zone,
-					     struct free_area *area,
-					     int migratetype,
-					     unsigned int order,
-					     struct madoki_free_page_pick *pick,
-					     enum madoki_alloc_source source)
+get_page_from_madoki_source(struct zone *zone, struct free_area *area,
+			    int migratetype, unsigned int order,
+			    struct madoki_free_page_pick *pick,
+			    enum madoki_alloc_source source)
 {
 	struct page *page;
 
@@ -6562,10 +6702,11 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 		page = NULL;
 #ifdef CONFIG_MADOKI
 		if (migratetype == MIGRATE_UNMOVABLE) {
-			page = get_page_from_free_area_prefer_madoki_source(zone,
-							area, migratetype,
-							current_order, &pick,
-							madoki_source);
+			page = get_page_from_madoki_source(zone, area,
+							   migratetype,
+							   current_order,
+							   &pick,
+							   madoki_source);
 		}
 		if (!page && pick.madoki_preferred_failed &&
 		    madoki_allow_pre_fallback_evac &&
@@ -7278,11 +7419,19 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 		madoki_note_fallback_filter_eligibility(zone, fallback_page,
 							start_migratetype,
 							alloc_flags);
+		preferred_page = madoki_filter_first(zone,
+						     area, start_migratetype,
+						     fallback_mt, current_order,
+						     alloc_flags, fallback_page,
+						     &filter_pick);
 		if (start_migratetype == MIGRATE_UNMOVABLE) {
-			preferred_page =
-				get_page_from_free_area_prefer_madoki_source(zone,
-						area, fallback_mt, current_order,
-						&pick, madoki_source);
+			if (!preferred_page)
+				preferred_page =
+					get_page_from_madoki_source(zone, area,
+								    fallback_mt,
+								    current_order,
+								    &pick,
+								    madoki_source);
 		}
 		if (!preferred_page && pick.madoki_preferred_failed &&
 		    madoki_allow_pre_fallback_evac &&
@@ -7413,11 +7562,19 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 							alloc_flags);
 #endif
 #ifdef CONFIG_MADOKI
+		page = madoki_filter_first(zone,
+					   area, start_migratetype,
+					   fallback_mt, current_order,
+					   alloc_flags, fallback_page,
+					   &filter_pick);
 		if (start_migratetype == MIGRATE_UNMOVABLE) {
-			page = get_page_from_free_area_prefer_madoki_source(zone,
-							area, fallback_mt,
-							current_order, &pick,
-							madoki_source);
+			if (!page)
+				page =
+					get_page_from_madoki_source(zone, area,
+								    fallback_mt,
+								    current_order,
+								    &pick,
+								    madoki_source);
 		}
 		if (!page && pick.madoki_preferred_failed &&
 		    madoki_allow_pre_fallback_evac &&

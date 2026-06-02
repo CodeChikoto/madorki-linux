@@ -2130,12 +2130,13 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
 	seq_printf(m,
-		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d phase=4B\n",
+		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
 		   READ_ONCE(madoki_pre_fallback_evac_enabled),
 		   READ_ONCE(madoki_bulk_refill_enabled),
 		   READ_ONCE(madoki_window_expand_enabled),
-		   READ_ONCE(madoki_fallback_filter_enabled));
+		   READ_ONCE(madoki_fallback_filter_enabled),
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2340,6 +2341,28 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->fallback_filter_eligibility_failed_gate_disabled);
 	seq_printf(m, "    fallback_filter_hook_called: %lu\n",
 		   mz->fallback_filter_hook_called);
+	seq_printf(m, "    fallback_filter_no_candidate: %lu\n",
+		   mz->fallback_filter_no_candidate);
+	seq_printf(m, "    fallback_filter_candidate_seen: %lu\n",
+		   mz->fallback_filter_candidate_seen);
+	seq_printf(m, "    fallback_filter_candidate_rejected_outside_window: %lu\n",
+		   mz->fallback_filter_candidate_rejected_outside_window);
+	seq_printf(m, "    fallback_filter_candidate_rejected_cma_or_isolate: %lu\n",
+		   mz->fallback_filter_candidate_rejected_cma_or_isolate);
+	seq_printf(m, "    fallback_filter_candidate_rejected_highatomic: %lu\n",
+		   mz->fallback_filter_candidate_rejected_highatomic);
+	seq_printf(m, "    fallback_filter_candidate_rejected_zone: %lu\n",
+		   mz->fallback_filter_candidate_rejected_zone);
+	seq_printf(m, "    fallback_filter_candidate_rejected_watermark_or_order: %lu\n",
+		   mz->fallback_filter_candidate_rejected_watermark_or_order);
+	seq_printf(m, "    fallback_filter_candidate_inside_window: %lu\n",
+		   mz->fallback_filter_candidate_inside_window);
+	seq_printf(m, "    fallback_filter_would_apply: %lu\n",
+		   mz->fallback_filter_would_apply);
+	seq_printf(m, "    fallback_filter_apply_success: %lu\n",
+		   mz->fallback_filter_apply_success);
+	seq_printf(m, "    fallback_filter_apply_fallback_original: %lu\n",
+		   mz->fallback_filter_apply_fallback_original);
 	seq_printf(m, "    bulk_madoki_fail_window_empty: %lu\n",
 		   mz->bulk_madoki_fail_window_empty);
 	seq_printf(m, "    bulk_madoki_fail_no_extent: %lu\n",
@@ -2723,12 +2746,13 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 
 	madoki_debug_collect_unmanaged_totals(&totals);
 	seq_printf(m,
-		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d phase=4B\n",
+		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
 		   READ_ONCE(madoki_pre_fallback_evac_enabled),
 		   READ_ONCE(madoki_bulk_refill_enabled),
 		   READ_ONCE(madoki_window_expand_enabled),
-		   READ_ONCE(madoki_fallback_filter_enabled));
+		   READ_ONCE(madoki_fallback_filter_enabled),
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
@@ -2879,6 +2903,9 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_window_expand_enabled);
 	debugfs_create_bool("fallback_filter_enabled", 0644, madoki_debug_root,
 			    &madoki_fallback_filter_enabled);
+	debugfs_create_bool("fallback_filter_validate_first_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_fallback_filter_validate_first_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

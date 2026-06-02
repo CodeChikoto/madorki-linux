@@ -379,6 +379,28 @@ struct madoki_zone {
 	/* #50: filter precondition failed because gate was disabled. */
 	unsigned long fallback_filter_hook_called;
 	/* #50: existing fallback filter hook was invoked. */
+	unsigned long fallback_filter_no_candidate;
+	/* #52: fallback filter found no baseline candidate to inspect. */
+	unsigned long fallback_filter_candidate_seen;
+	/* #52: fallback filter candidates inspected by classifier. */
+	unsigned long fallback_filter_candidate_rejected_outside_window;
+	/* #52: filter candidates rejected as off-window clean movable blocks. */
+	unsigned long fallback_filter_candidate_rejected_cma_or_isolate;
+	/* #52: filter candidates rejected due to CMA or isolate state. */
+	unsigned long fallback_filter_candidate_rejected_highatomic;
+	/* #52: filter candidates rejected due to highatomic state. */
+	unsigned long fallback_filter_candidate_rejected_zone;
+	/* #52: filter candidates rejected because they were outside the zone. */
+	unsigned long fallback_filter_candidate_rejected_watermark_or_order;
+	/* #52: filter candidates rejected due to range/order mismatch. */
+	unsigned long fallback_filter_candidate_inside_window;
+	/* #52: filter candidates classified inside the Madoki window. */
+	unsigned long fallback_filter_would_apply;
+	/* #52: filter found an alternative to an off-window clean baseline. */
+	unsigned long fallback_filter_apply_success;
+	/* #52: applied filter choices that successfully allocated. */
+	unsigned long fallback_filter_apply_fallback_original;
+	/* #52: applied filter choices that safely retried the original page. */
 	unsigned long bulk_madoki_fail_window_empty;
 	/* Bulk refill candidate misses because the Madoki window was empty. */
 	unsigned long bulk_madoki_fail_no_extent;
