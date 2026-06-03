@@ -1932,6 +1932,9 @@ static bool madoki_pre_fallback_signal_eligible(struct zone *zone,
 	if (migratetype != MIGRATE_UNMOVABLE)
 		return false;
 
+	if (madoki_zone_dma_or_dma32(zone))
+		return false;
+
 	if (!madoki_managed_zone(zone))
 		return false;
 
@@ -8423,10 +8426,9 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 		bool madoki_allow_pre_fallback_evac = false;
 #ifdef CONFIG_MADOKI
 		madoki_allow_pre_fallback_evac =
-			migratetype == MIGRATE_UNMOVABLE &&
 			!madoki_evac_retried &&
 			READ_ONCE(madoki_pre_fallback_evac_enabled) &&
-			READ_ONCE(system_state) == SYSTEM_RUNNING;
+			madoki_pre_fallback_signal_eligible(zone, migratetype);
 #endif
 		spin_lock_irqsave(&zone->lock, flags);
 		if (alloc_flags & ALLOC_HIGHATOMIC)
@@ -8458,7 +8460,7 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 				spin_unlock_irqrestore(&zone->lock, flags);
 #ifdef CONFIG_MADOKI
 				if (!madoki_evac_retried &&
-				    migratetype == MIGRATE_UNMOVABLE &&
+				    madoki_allow_pre_fallback_evac &&
 				    madoki_need_pre_fallback_evac) {
 					madoki_note_boundary_evac_dispatch(zone, true);
 					madoki_evac_retried = true;
@@ -8469,7 +8471,7 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 					continue;
 				}
 				if (!madoki_evac_retried &&
-				    migratetype == MIGRATE_UNMOVABLE) {
+				    madoki_allow_pre_fallback_evac) {
 					madoki_note_boundary_evac_dispatch(zone, false);
 					madoki_evac_retried = true;
 					madoki_evac_attempted = true;
