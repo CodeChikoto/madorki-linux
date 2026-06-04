@@ -1710,6 +1710,8 @@ struct madoki_debug_counter_totals {
 	unsigned long rmqueue_fallback_dma_skipped;
 	unsigned long rmqueue_fallback_dma32_skipped;
 	unsigned long fallback_candidate_unmanaged_zone_seen;
+	unsigned long window_bestfit_skipped_unmanaged_zone;
+	unsigned long window_bestfit_pre_reject_invalid_zone;
 };
 
 static bool madoki_debug_dma_zone(struct zone *zone)
@@ -2130,13 +2132,14 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
 	seq_printf(m,
-		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d phase=4B\n",
+		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d window_bestfit=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
 		   READ_ONCE(madoki_pre_fallback_evac_enabled),
 		   READ_ONCE(madoki_bulk_refill_enabled),
 		   READ_ONCE(madoki_window_expand_enabled),
 		   READ_ONCE(madoki_fallback_filter_enabled),
-		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled),
+		   READ_ONCE(madoki_window_bestfit_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2363,6 +2366,64 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->fallback_filter_apply_success);
 	seq_printf(m, "    fallback_filter_apply_fallback_original: %lu\n",
 		   mz->fallback_filter_apply_fallback_original);
+	seq_printf(m, "    window_bestfit_gate_enabled: %lu\n",
+		   mz->window_bestfit_gate_enabled);
+	seq_printf(m, "    window_bestfit_attempted: %lu\n",
+		   mz->window_bestfit_attempted);
+	seq_printf(m, "    window_bestfit_skipped_gate_off: %lu\n",
+		   mz->window_bestfit_skipped_gate_off);
+	seq_printf(m, "    window_bestfit_skipped_not_unmovable: %lu\n",
+		   mz->window_bestfit_skipped_not_unmovable);
+	seq_printf(m, "    window_bestfit_skipped_unmanaged_zone: %lu\n",
+		   mz->window_bestfit_skipped_unmanaged_zone);
+	seq_printf(m, "    window_bestfit_skipped_no_window: %lu\n",
+		   mz->window_bestfit_skipped_no_window);
+	seq_printf(m, "    window_bestfit_candidate_seen: %lu\n",
+		   mz->window_bestfit_candidate_seen);
+	seq_printf(m, "    window_bestfit_candidate_rejected_outside_window: %lu\n",
+		   mz->window_bestfit_candidate_rejected_outside_window);
+	seq_printf(m, "    window_bestfit_candidate_rejected_cma_or_isolate: %lu\n",
+		   mz->window_bestfit_candidate_rejected_cma_or_isolate);
+	seq_printf(m, "    window_bestfit_candidate_rejected_highatomic: %lu\n",
+		   mz->window_bestfit_candidate_rejected_highatomic);
+	seq_printf(m, "    window_bestfit_candidate_rejected_order: %lu\n",
+		   mz->window_bestfit_candidate_rejected_order);
+	seq_printf(m, "    window_bestfit_candidate_rejected_no_free_run: %lu\n",
+		   mz->window_bestfit_candidate_rejected_no_free_run);
+	seq_printf(m, "    window_bestfit_candidate_selected: %lu\n",
+		   mz->window_bestfit_candidate_selected);
+	seq_printf(m, "    window_bestfit_alloc_success: %lu\n",
+		   mz->window_bestfit_alloc_success);
+	seq_printf(m, "    window_bestfit_alloc_failed: %lu\n",
+		   mz->window_bestfit_alloc_failed);
+	seq_printf(m, "    window_bestfit_fallback_original: %lu\n",
+		   mz->window_bestfit_fallback_original);
+	seq_printf(m, "    window_bestfit_pre_attempted: %lu\n",
+		   mz->window_bestfit_pre_attempted);
+	seq_printf(m, "    window_bestfit_pre_candidate_seen: %lu\n",
+		   mz->window_bestfit_pre_candidate_seen);
+	seq_printf(m, "    window_bestfit_pre_candidate_selected: %lu\n",
+		   mz->window_bestfit_pre_candidate_selected);
+	seq_printf(m, "    window_bestfit_pre_alloc_success: %lu\n",
+		   mz->window_bestfit_pre_alloc_success);
+	seq_printf(m, "    window_bestfit_pre_alloc_failed: %lu\n",
+		   mz->window_bestfit_pre_alloc_failed);
+	seq_printf(m, "    window_bestfit_pre_fallback_original: %lu\n",
+		   mz->window_bestfit_pre_fallback_original);
+	seq_printf(m, "    window_bestfit_pre_reject_no_window: %lu\n",
+		   mz->window_bestfit_pre_reject_no_window);
+	seq_printf(m, "    window_bestfit_pre_reject_no_candidate: %lu\n",
+		   mz->window_bestfit_pre_reject_no_candidate);
+	seq_printf(m, "    window_bestfit_pre_reject_invalid_zone: %lu\n",
+		   mz->window_bestfit_pre_reject_invalid_zone);
+	seq_printf(m, "    window_bestfit_pre_reject_cma_or_isolate: %lu\n",
+		   mz->window_bestfit_pre_reject_cma_or_isolate);
+	seq_printf(m, "    window_bestfit_pre_reject_highatomic: %lu\n",
+		   mz->window_bestfit_pre_reject_highatomic);
+	seq_printf(m, "    window_bestfit_pre_reject_order: %lu\n",
+		   mz->window_bestfit_pre_reject_order);
+	seq_printf(m, "    window_bestfit_pre_reject_no_free_run: %lu\n",
+		   mz->window_bestfit_pre_reject_no_free_run);
 	seq_printf(m, "    bulk_madoki_fail_window_empty: %lu\n",
 		   mz->bulk_madoki_fail_window_empty);
 	seq_printf(m, "    bulk_madoki_fail_no_extent: %lu\n",
@@ -2735,9 +2796,13 @@ static void madoki_debug_collect_unmanaged_totals(struct madoki_debug_counter_to
 				mz->rmqueue_fallback_dma32_skipped;
 			totals->fallback_candidate_unmanaged_zone_seen +=
 				mz->fallback_candidate_unmanaged_zone_seen;
-			spin_unlock_irqrestore(mz->lock, flags);
+				totals->window_bestfit_skipped_unmanaged_zone +=
+					mz->window_bestfit_skipped_unmanaged_zone;
+				totals->window_bestfit_pre_reject_invalid_zone +=
+					mz->window_bestfit_pre_reject_invalid_zone;
+				spin_unlock_irqrestore(mz->lock, flags);
+			}
 		}
-	}
 }
 
 static int madoki_counters_show(struct seq_file *m, void *unused)
@@ -2746,13 +2811,14 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 
 	madoki_debug_collect_unmanaged_totals(&totals);
 	seq_printf(m,
-		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d phase=4B\n",
+		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d window_bestfit=%d phase=4B\n",
 		   READ_ONCE(madoki_dryrun_enabled),
 		   READ_ONCE(madoki_pre_fallback_evac_enabled),
 		   READ_ONCE(madoki_bulk_refill_enabled),
 		   READ_ONCE(madoki_window_expand_enabled),
 		   READ_ONCE(madoki_fallback_filter_enabled),
-		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled),
+		   READ_ONCE(madoki_window_bestfit_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
@@ -2766,6 +2832,10 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   totals.rmqueue_fallback_dma32_skipped);
 	seq_printf(m, "  fallback_candidate_unmanaged_zone_seen: %lu\n",
 		   totals.fallback_candidate_unmanaged_zone_seen);
+	seq_printf(m, "  window_bestfit_skipped_unmanaged_zone: %lu\n",
+		   totals.window_bestfit_skipped_unmanaged_zone);
+	seq_printf(m, "  window_bestfit_pre_reject_invalid_zone: %lu\n",
+		   totals.window_bestfit_pre_reject_invalid_zone);
 	madoki_debug_walk_zones(m, madoki_counters_show_zone);
 	return 0;
 }
@@ -2906,6 +2976,8 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("fallback_filter_validate_first_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_fallback_filter_validate_first_enabled);
+	debugfs_create_bool("window_bestfit_enabled", 0644, madoki_debug_root,
+			    &madoki_window_bestfit_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

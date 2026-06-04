@@ -91,6 +91,7 @@ extern bool madoki_bulk_refill_enabled;
 extern bool madoki_window_expand_enabled;
 extern bool madoki_fallback_filter_enabled;
 extern bool madoki_fallback_filter_validate_first_enabled;
+extern bool madoki_window_bestfit_enabled;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);

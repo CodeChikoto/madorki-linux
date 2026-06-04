@@ -401,6 +401,64 @@ struct madoki_zone {
 	/* #52: applied filter choices that successfully allocated. */
 	unsigned long fallback_filter_apply_fallback_original;
 	/* #52: applied filter choices that safely retried the original page. */
+	unsigned long window_bestfit_gate_enabled;
+	/* #55: fallback entries while window_bestfit_enabled=Y. */
+	unsigned long window_bestfit_attempted;
+	/* #55: eligible fallback entries that scanned for a window candidate. */
+	unsigned long window_bestfit_skipped_gate_off;
+	/* #55: otherwise reachable entries skipped because the gate was off. */
+	unsigned long window_bestfit_skipped_not_unmovable;
+	/* #55: entries skipped because the request was not unmovable. */
+	unsigned long window_bestfit_skipped_unmanaged_zone;
+	/* #55: entries skipped because the zone is not eligible for best-fit. */
+	unsigned long window_bestfit_skipped_no_window;
+	/* #55: entries skipped because no initialized window was available. */
+	unsigned long window_bestfit_candidate_seen;
+	/* #55: free-list candidates inspected by window best-fit. */
+	unsigned long window_bestfit_candidate_rejected_outside_window;
+	/* #55: candidates rejected because the free run was outside the window. */
+	unsigned long window_bestfit_candidate_rejected_cma_or_isolate;
+	/* #55: candidates rejected due to CMA or isolate pageblock state. */
+	unsigned long window_bestfit_candidate_rejected_highatomic;
+	/* #55: candidates rejected due to highatomic pageblock state. */
+	unsigned long window_bestfit_candidate_rejected_order;
+	/* #55: candidates rejected due to unsupported order/range metadata. */
+	unsigned long window_bestfit_candidate_rejected_no_free_run;
+	/* #55: candidates rejected because no sufficient local free run existed. */
+	unsigned long window_bestfit_candidate_selected;
+	/* #55: best-fit scans that selected a candidate. */
+	unsigned long window_bestfit_alloc_success;
+	/* #55: allocations whose result was changed by window best-fit. */
+	unsigned long window_bestfit_alloc_failed;
+	/* #55: selected candidates that failed the existing allocator primitive. */
+	unsigned long window_bestfit_fallback_original;
+	/* #55: best-fit attempts that safely returned to original allocation. */
+	unsigned long window_bestfit_pre_attempted;
+	/* #57: eligible direct rmqueue entries that scanned the window. */
+	unsigned long window_bestfit_pre_candidate_seen;
+	/* #57: in-window direct rmqueue candidates inspected. */
+	unsigned long window_bestfit_pre_candidate_selected;
+	/* #57: direct rmqueue scans that selected an in-window candidate. */
+	unsigned long window_bestfit_pre_alloc_success;
+	/* #57: direct rmqueue allocations served by in-window best-fit. */
+	unsigned long window_bestfit_pre_alloc_failed;
+	/* #57: selected direct rmqueue candidates that became unusable. */
+	unsigned long window_bestfit_pre_fallback_original;
+	/* #57: direct best-fit attempts that safely returned to Linux rmqueue. */
+	unsigned long window_bestfit_pre_reject_no_window;
+	/* #57: direct best-fit rejected because the window was unavailable. */
+	unsigned long window_bestfit_pre_reject_no_candidate;
+	/* #57: direct best-fit found no usable in-window free candidate. */
+	unsigned long window_bestfit_pre_reject_invalid_zone;
+	/* #57: direct best-fit rejected because the zone was ineligible. */
+	unsigned long window_bestfit_pre_reject_cma_or_isolate;
+	/* #57: direct best-fit rejected due to CMA or isolate state. */
+	unsigned long window_bestfit_pre_reject_highatomic;
+	/* #57: direct best-fit rejected due to highatomic/reserve context. */
+	unsigned long window_bestfit_pre_reject_order;
+	/* #57: direct best-fit rejected due to unsupported order/range. */
+	unsigned long window_bestfit_pre_reject_no_free_run;
+	/* #57: direct best-fit rejected because no safe free run remained. */
 	unsigned long bulk_madoki_fail_window_empty;
 	/* Bulk refill candidate misses because the Madoki window was empty. */
 	unsigned long bulk_madoki_fail_no_extent;
