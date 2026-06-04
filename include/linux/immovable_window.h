@@ -459,6 +459,38 @@ struct madoki_zone {
 	/* #57: direct best-fit rejected due to unsupported order/range. */
 	unsigned long window_bestfit_pre_reject_no_free_run;
 	/* #57: direct best-fit rejected because no safe free run remained. */
+	unsigned long window_bestfit_pre_success_in_window;
+	/* #59: successful pre-rmqueue allocations validated inside the window. */
+	unsigned long window_bestfit_pre_success_outside_window;
+	/* #59: selected pre-rmqueue pages rejected for being outside the window. */
+	unsigned long window_bestfit_pre_success_managed_zone;
+	/* #59: successful pre-rmqueue allocations validated in a managed zone. */
+	unsigned long window_bestfit_pre_success_unmanaged_zone;
+	/* #59: selected pre-rmqueue pages rejected for unmanaged placement. */
+	unsigned long window_bestfit_pre_success_dma_zone;
+	/* #59: selected pre-rmqueue pages rejected for DMA/DMA32 placement. */
+	unsigned long window_bestfit_pre_success_cma_or_isolate;
+	/* #59: selected pre-rmqueue pages rejected due to CMA/isolate state. */
+	unsigned long window_bestfit_pre_success_highatomic;
+	/* #59: selected pre-rmqueue pages rejected due to highatomic state. */
+	unsigned long window_bestfit_pre_success_bad_pageblock;
+	/* #59: selected pre-rmqueue pages rejected due to pageblock metadata. */
+	unsigned long window_bestfit_pre_success_pfn_invalid;
+	/* #59: selected pre-rmqueue pages rejected due to invalid PFN/range. */
+	unsigned long window_bestfit_pre_success_check_failed;
+	/* #59: selected pre-rmqueue pages rejected by final placement proof. */
+	bool window_bestfit_pre_last_success_valid;
+	/* #59: true when last pre-rmqueue success state is populated. */
+	bool window_bestfit_pre_last_success_in_window;
+	/* #59: final in-window proof bit for the last pre-rmqueue success. */
+	unsigned long window_bestfit_pre_last_success_pfn;
+	/* #59: PFN returned by the last successful pre-rmqueue best-fit. */
+	u32 window_bestfit_pre_last_success_start_pb;
+	/* #59: first pageblock covered by the last pre-rmqueue success. */
+	u32 window_bestfit_pre_last_success_end_pb;
+	/* #59: last pageblock covered by the last pre-rmqueue success. */
+	unsigned int window_bestfit_pre_last_success_order;
+	/* #59: allocation order of the last pre-rmqueue best-fit success. */
 	unsigned long bulk_madoki_fail_window_empty;
 	/* Bulk refill candidate misses because the Madoki window was empty. */
 	unsigned long bulk_madoki_fail_no_extent;

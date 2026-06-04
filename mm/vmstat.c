@@ -2069,6 +2069,17 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	} else {
 		seq_puts(m, "    valid: no\n");
 	}
+	if (mz->window_bestfit_pre_last_success_valid)
+		seq_printf(m,
+			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
+			   pgdat->node_id, zone->name,
+			   mz->window_bestfit_pre_last_success_pfn,
+			   mz->window_bestfit_pre_last_success_start_pb,
+			   mz->window_bestfit_pre_last_success_end_pb,
+			   mz->window_bestfit_pre_last_success_order,
+			   mz->window_bestfit_pre_last_success_in_window ? 1 : 0);
+	else
+		seq_puts(m, "  last_bestfit_success: none\n");
 	seq_puts(m, "  block_state:\n");
 	madoki_debug_print_block_counts(m, "all", &counts.all, true);
 	madoki_debug_print_block_counts(m, "in_window", &counts.in_window, false);
@@ -2424,6 +2435,26 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_bestfit_pre_reject_order);
 	seq_printf(m, "    window_bestfit_pre_reject_no_free_run: %lu\n",
 		   mz->window_bestfit_pre_reject_no_free_run);
+	seq_printf(m, "    window_bestfit_pre_success_in_window: %lu\n",
+		   mz->window_bestfit_pre_success_in_window);
+	seq_printf(m, "    window_bestfit_pre_success_outside_window: %lu\n",
+		   mz->window_bestfit_pre_success_outside_window);
+	seq_printf(m, "    window_bestfit_pre_success_managed_zone: %lu\n",
+		   mz->window_bestfit_pre_success_managed_zone);
+	seq_printf(m, "    window_bestfit_pre_success_unmanaged_zone: %lu\n",
+		   mz->window_bestfit_pre_success_unmanaged_zone);
+	seq_printf(m, "    window_bestfit_pre_success_dma_zone: %lu\n",
+		   mz->window_bestfit_pre_success_dma_zone);
+	seq_printf(m, "    window_bestfit_pre_success_cma_or_isolate: %lu\n",
+		   mz->window_bestfit_pre_success_cma_or_isolate);
+	seq_printf(m, "    window_bestfit_pre_success_highatomic: %lu\n",
+		   mz->window_bestfit_pre_success_highatomic);
+	seq_printf(m, "    window_bestfit_pre_success_bad_pageblock: %lu\n",
+		   mz->window_bestfit_pre_success_bad_pageblock);
+	seq_printf(m, "    window_bestfit_pre_success_pfn_invalid: %lu\n",
+		   mz->window_bestfit_pre_success_pfn_invalid);
+	seq_printf(m, "    window_bestfit_pre_success_check_failed: %lu\n",
+		   mz->window_bestfit_pre_success_check_failed);
 	seq_printf(m, "    bulk_madoki_fail_window_empty: %lu\n",
 		   mz->bulk_madoki_fail_window_empty);
 	seq_printf(m, "    bulk_madoki_fail_no_extent: %lu\n",
