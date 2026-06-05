@@ -231,6 +231,72 @@ struct madoki_zone {
 	/* Safe fallbacks attributed to direct buddy unmovable allocation. */
 	unsigned long direct_unmovable_offwindow_allowed;
 	/* Off-window allowances attributed to direct buddy unmovable allocation. */
+	unsigned long window_bestfit_reach_unmovable_before_pcp;
+	/* #61: unmovable rmqueue() requests observed before PCP lookup. */
+	unsigned long window_bestfit_reach_pcp_allowed;
+	/* #61: unmovable requests eligible to try PCP before buddy rmqueue. */
+	unsigned long window_bestfit_reach_pcp_existing_hit;
+	/* #61: unmovable requests served from an already populated PCP list. */
+	unsigned long window_bestfit_reach_pcp_refill_hit;
+	/* #61: unmovable requests served after PCP bulk refill. */
+	unsigned long window_bestfit_reach_pcp_miss;
+	/* #61: unmovable PCP attempts that reached buddy rmqueue after miss. */
+	unsigned long window_bestfit_reach_direct_buddy;
+	/* #61: unmovable requests entering direct buddy rmqueue. */
+	unsigned long window_bestfit_reach_bulk_refill;
+	/* #61: unmovable rmqueue_bulk()/PCP refill entries. */
+	unsigned long window_bestfit_reach_bulk_refill_pages;
+	/* #61: base pages requested by unmovable bulk refill entries. */
+	unsigned long window_bestfit_reach_skip_gate_off;
+	/* #61: direct best-fit hook entries skipped because the gate was off. */
+	unsigned long window_bestfit_reach_skip_not_unmovable;
+	/* #61: managed-zone rmqueue() requests skipped as not unmovable. */
+	unsigned long window_bestfit_reach_skip_unmanaged_zone;
+	/* #61: requests/candidates skipped because the zone was unmanaged. */
+	unsigned long window_bestfit_reach_skip_order;
+	/* #61: unmovable requests skipped due to unsupported order. */
+	unsigned long window_bestfit_reach_skip_gfp_constraints;
+	/* #61: unmovable requests skipped due to reserve/special GFP context. */
+	unsigned long window_bestfit_reach_skip_cma_or_isolate;
+	/* #61: unmovable requests/candidates skipped due to CMA/isolate state. */
+	unsigned long window_bestfit_reach_skip_highatomic;
+	/* #61: unmovable requests/candidates skipped due to highatomic state. */
+	unsigned long window_bestfit_reach_skip_no_window;
+	/* #61: unmovable requests skipped because no Madoki window was usable. */
+	unsigned long window_bestfit_reach_candidate_lookup_empty;
+	/* #61: best-fit scans that found no usable in-window candidate. */
+	unsigned long window_bestfit_reach_candidate_rejected_outside_window;
+	/* #61: candidate buddy pages rejected because they were outside window. */
+	unsigned long window_bestfit_reach_interval_dirty_seen;
+	/* #61: in-window candidates examined while interval metadata was dirty. */
+	unsigned long window_bestfit_reach_interval_reuse_seen;
+	/* #61: in-window candidates covered by existing interval metadata. */
+	unsigned long window_bestfit_pcp_refill_attempted;
+	/* #62A: gated order-0 PCP refill entries observed. */
+	unsigned long window_bestfit_pcp_refill_eligible;
+	/* #62A: PCP refills passing gate/zone/order/migratetype checks. */
+	unsigned long window_bestfit_pcp_refill_candidate_seen;
+	/* #62A: in-window PCP refill candidate scan visits. */
+	unsigned long window_bestfit_pcp_refill_candidate_selected;
+	/* #62A: PCP refill candidate pages selected for final validation. */
+	unsigned long window_bestfit_pcp_refill_alloc_success;
+	/* #62A: PCP refill pages supplied by Madoki. */
+	unsigned long window_bestfit_pcp_refill_success_in_window;
+	/* #62A: supplied PCP refill pages validated inside the window. */
+	unsigned long window_bestfit_pcp_refill_success_outside_window;
+	/* #62A: selected PCP refill pages rejected outside the window. */
+	unsigned long window_bestfit_pcp_refill_fallback_to_linux;
+	/* #62A: PCP refills safely handed back to Linux for remaining pages. */
+	unsigned long window_bestfit_pcp_refill_partial;
+	/* #62A: PCP refills partially supplied by Madoki then Linux fallback. */
+	unsigned long window_bestfit_pcp_refill_reject_zone;
+	/* #62A: PCP refill rejected because zone/scope was invalid. */
+	unsigned long window_bestfit_pcp_refill_reject_order;
+	/* #62A: PCP refill rejected because order was unsupported. */
+	unsigned long window_bestfit_pcp_refill_reject_migratetype;
+	/* #62A: PCP refill rejected because migratetype was not unmovable. */
+	unsigned long window_bestfit_pcp_refill_reject_candidate_invalid;
+	/* #62A: PCP refill candidate failed final safety validation. */
 	unsigned long bulk_unmovable_order0;
 	/* Unmovable bulk refill entries for order-0 requests. */
 	unsigned long bulk_unmovable_order_gt0;
