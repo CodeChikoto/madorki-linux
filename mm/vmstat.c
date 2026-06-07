@@ -1682,6 +1682,20 @@ struct madoki_debug_state_counts {
 	struct madoki_debug_block_counts off_window;
 };
 
+#define MADOKI_DEBUG_DENSITY_BUCKETS	6
+
+struct madoki_debug_density_counts {
+	unsigned long uh_pageblocks;
+	unsigned long unmovable_pages;
+	unsigned long zero;
+	unsigned long buckets[MADOKI_DEBUG_DENSITY_BUCKETS];
+};
+
+struct madoki_debug_density {
+	struct madoki_debug_density_counts in_window;
+	struct madoki_debug_density_counts off_window;
+};
+
 struct madoki_debug_tree_check {
 	u32 nodes;
 	u32 selectable_nodes;
@@ -1763,6 +1777,143 @@ static bool madoki_debug_pb_in_window(struct madoki_zone *mz, u32 pb)
 {
 	return !mz->window_empty &&
 	       pb >= mz->window_left_pb && pb <= mz->window_right_pb;
+}
+
+static int madoki_debug_density_bucket(unsigned long pages)
+{
+	if (pages <= 1)
+		return 0;
+	if (pages <= 15)
+		return 1;
+	if (pages <= 63)
+		return 2;
+	if (pages <= 255)
+		return 3;
+	if (pages <= 511)
+		return 4;
+	return 5;
+}
+
+static const char *madoki_debug_density_bucket_name(int bucket)
+{
+	static const char * const names[MADOKI_DEBUG_DENSITY_BUCKETS] = {
+		"1", "2-15", "16-63", "64-255", "256-511", "512",
+	};
+
+	return names[bucket];
+}
+
+static void
+madoki_debug_density_count_one(struct madoki_debug_density_counts *counts,
+			       unsigned long pages)
+{
+	counts->uh_pageblocks++;
+	counts->unmovable_pages += pages;
+	if (!pages)
+		counts->zero++;
+	else
+		counts->buckets[madoki_debug_density_bucket(pages)]++;
+}
+
+static bool madoki_debug_pageblock_snapshot(struct zone *zone,
+					    struct madoki_zone *mz, u32 pb,
+					    enum madoki_pageblock_state *state,
+					    bool *in_window,
+					    unsigned long *start_pfn,
+					    unsigned long *end_pfn)
+{
+	unsigned long flags;
+	bool ok = false;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized || pb >= mz->nr_pageblocks)
+		goto out;
+
+	madoki_debug_pageblock_pfn_range(mz, pb, start_pfn, end_pfn);
+	*in_window = madoki_debug_pb_in_window(mz, pb);
+	if (madoki_pageblock_state_locked(zone, pb, state))
+		goto out;
+
+	ok = true;
+out:
+	spin_unlock_irqrestore(mz->lock, flags);
+	return ok;
+}
+
+static unsigned long
+madoki_debug_count_unmovable_pages(struct zone *zone,
+				   unsigned long start_pfn,
+				   unsigned long end_pfn)
+{
+	unsigned long pfn;
+	unsigned long count = 0;
+
+	for (pfn = start_pfn; pfn < end_pfn; ) {
+		struct page *page;
+		struct page *head;
+		unsigned long nr = 1;
+
+		page = pfn_to_online_page(pfn);
+		if (!page || page_zone(page) != zone)
+			goto next;
+
+		if (PageTail(page)) {
+			head = compound_head(page);
+			if (page_ref_count(head) &&
+			    !PageLRU(head) && !__PageMovable(head))
+				count++;
+			goto next;
+		}
+
+		if (!page_ref_count(page))
+			goto next;
+
+		if (PageHead(page))
+			nr = min_t(unsigned long, compound_nr(page),
+				   end_pfn - pfn);
+
+		if (!PageLRU(page) && !__PageMovable(page))
+			count += nr;
+		pfn += nr;
+		continue;
+next:
+		pfn++;
+	}
+
+	return count;
+}
+
+static void madoki_debug_collect_density(struct zone *zone,
+					 struct madoki_zone *mz,
+					 struct madoki_debug_density *density)
+{
+	u32 pb;
+
+	memset(density, 0, sizeof(*density));
+
+	for (pb = 0; pb < READ_ONCE(mz->nr_pageblocks); pb++) {
+		enum madoki_pageblock_state state;
+		struct madoki_debug_density_counts *counts;
+		unsigned long start_pfn, end_pfn;
+		unsigned long pages;
+		bool in_window;
+
+		if (!madoki_debug_pageblock_snapshot(zone, mz, pb, &state,
+						     &in_window, &start_pfn,
+						     &end_pfn))
+			continue;
+
+		if (state != MADOKI_PAGEBLOCK_HYBRID &&
+		    state != MADOKI_PAGEBLOCK_IMMOVABLE_TARGET)
+			goto resched;
+
+		pages = madoki_debug_count_unmovable_pages(zone, start_pfn,
+							   end_pfn);
+		counts = in_window ? &density->in_window : &density->off_window;
+		madoki_debug_density_count_one(counts, pages);
+resched:
+		cond_resched();
+	}
 }
 
 static void madoki_debug_collect_block_counts_locked(struct zone *zone,
@@ -2158,6 +2309,50 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 
 DEFINE_SHOW_ATTRIBUTE(madoki_state);
 
+static void madoki_debug_print_density_counts(struct seq_file *m,
+					      const char *name,
+					      struct madoki_debug_density_counts *counts)
+{
+	int bucket;
+
+	seq_printf(m, "    %s:\n", name);
+	seq_printf(m, "      uh_pageblocks: %lu\n", counts->uh_pageblocks);
+	seq_printf(m, "      unmovable_pages: %lu\n", counts->unmovable_pages);
+	seq_printf(m, "      zero: %lu\n", counts->zero);
+	seq_puts(m, "      buckets:\n");
+	for (bucket = 0; bucket < MADOKI_DEBUG_DENSITY_BUCKETS; bucket++)
+		seq_printf(m, "        %s: %lu\n",
+			   madoki_debug_density_bucket_name(bucket),
+			   counts->buckets[bucket]);
+}
+
+static void madoki_density_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				     struct zone *zone)
+{
+	struct madoki_debug_density density;
+	struct madoki_zone *mz = &zone->immobile.madoki;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	madoki_debug_collect_density(zone, mz, &density);
+
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_printf(m, "  pages_per_pageblock: %lu\n", pageblock_nr_pages);
+	seq_puts(m, "  unmovable_page_density:\n");
+	madoki_debug_print_density_counts(m, "in_window", &density.in_window);
+	madoki_debug_print_density_counts(m, "off_window", &density.off_window);
+}
+
+static int madoki_density_show(struct seq_file *m, void *unused)
+{
+	seq_puts(m, "Madoki U/H pageblock unmovable-page density\n");
+	madoki_debug_walk_zones(m, madoki_density_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_density);
+
 static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				      struct zone *zone)
 {
@@ -2274,6 +2469,28 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_bestfit_pcp_refill_reject_migratetype);
 	seq_printf(m, "    window_bestfit_pcp_refill_reject_candidate_invalid: %lu\n",
 		   mz->window_bestfit_pcp_refill_reject_candidate_invalid);
+	seq_printf(m, "    pcp_refill_selected_from_window_movable_clean_pb: %lu\n",
+		   mz->pcp_refill_selected_from_window_movable_clean_pb);
+	seq_printf(m, "    pcp_refill_selected_from_window_hybrid_pb: %lu\n",
+		   mz->pcp_refill_selected_from_window_hybrid_pb);
+	seq_printf(m, "    pcp_refill_selected_from_window_unmovable_pb: %lu\n",
+		   mz->pcp_refill_selected_from_window_unmovable_pb);
+	seq_printf(m, "    pcp_refill_selected_from_window_other_pb: %lu\n",
+		   mz->pcp_refill_selected_from_window_other_pb);
+	seq_printf(m, "    pcp_refill_selected_from_offwindow_pb: %lu\n",
+		   mz->pcp_refill_selected_from_offwindow_pb);
+	seq_printf(m, "    pcp_refill_selected_from_invalid_pb: %lu\n",
+		   mz->pcp_refill_selected_from_invalid_pb);
+	seq_printf(m, "    window_pb_movable_clean_to_hybrid: %lu\n",
+		   mz->window_pb_movable_clean_to_hybrid);
+	seq_printf(m, "    window_pb_hybrid_to_heavier: %lu\n",
+		   mz->window_pb_hybrid_to_heavier);
+	seq_printf(m, "    window_pb_unmovable_stable: %lu\n",
+		   mz->window_pb_unmovable_stable);
+	seq_printf(m, "    offwindow_pb_movable_clean_to_hybrid: %lu\n",
+		   mz->offwindow_pb_movable_clean_to_hybrid);
+	seq_printf(m, "    offwindow_pb_hybrid_to_heavier: %lu\n",
+		   mz->offwindow_pb_hybrid_to_heavier);
 	seq_printf(m, "    bulk_unmovable_order0: %lu\n",
 		   mz->bulk_unmovable_order0);
 	seq_printf(m, "    bulk_unmovable_order_gt0: %lu\n",
@@ -3088,6 +3305,8 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_extents_fops);
 	debugfs_create_file("check", 0444, madoki_debug_root, NULL,
 			    &madoki_check_fops);
+	debugfs_create_file("density", 0444, madoki_debug_root, NULL,
+			    &madoki_density_fops);
 	return 0;
 }
 

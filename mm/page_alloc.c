@@ -926,6 +926,17 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_bestfit_pcp_refill_reject_order = 0;
 	mz->window_bestfit_pcp_refill_reject_migratetype = 0;
 	mz->window_bestfit_pcp_refill_reject_candidate_invalid = 0;
+	mz->pcp_refill_selected_from_window_movable_clean_pb = 0;
+	mz->pcp_refill_selected_from_window_hybrid_pb = 0;
+	mz->pcp_refill_selected_from_window_unmovable_pb = 0;
+	mz->pcp_refill_selected_from_window_other_pb = 0;
+	mz->pcp_refill_selected_from_offwindow_pb = 0;
+	mz->pcp_refill_selected_from_invalid_pb = 0;
+	mz->window_pb_movable_clean_to_hybrid = 0;
+	mz->window_pb_hybrid_to_heavier = 0;
+	mz->window_pb_unmovable_stable = 0;
+	mz->offwindow_pb_movable_clean_to_hybrid = 0;
+	mz->offwindow_pb_hybrid_to_heavier = 0;
 	mz->bulk_unmovable_order0 = 0;
 	mz->bulk_unmovable_order_gt0 = 0;
 	mz->bulk_unmovable_batch_pages = 0;
@@ -5348,6 +5359,81 @@ static bool pageblock_hybrid_tracking_index(
 	return *idx < tracking->nr_pageblocks;
 }
 
+#ifdef CONFIG_MADOKI
+static void madoki_note_unmovable_alloc_pb_observation(struct page *page, unsigned int order)
+{
+	struct pageblock_hybrid_tracking *tracking;
+	unsigned long start_pfn, end_pfn, pfn;
+	struct madoki_zone *mz;
+	struct zone *zone;
+
+	if (unlikely(!page))
+		return;
+
+	zone = page_zone(page);
+	if (!madoki_managed_zone(zone))
+		return;
+
+	tracking = &zone->pageblock_hybrid;
+	if (!tracking->bitmap || !tracking->nr_unmovable)
+		return;
+
+	mz = &zone->immobile.madoki;
+	start_pfn = page_to_pfn(page);
+	end_pfn = start_pfn + (1UL << order);
+
+	for (pfn = start_pfn; pfn < end_pfn; ) {
+		unsigned long idx, next_pfn, block_pfn;
+		struct page *block_page;
+		unsigned long flags;
+		bool in_window;
+		int old;
+		int mt;
+
+		next_pfn = min(pageblock_end_pfn(pfn), end_pfn);
+		block_pfn = max(pageblock_start_pfn(pfn), zone->zone_start_pfn);
+		block_page = pfn_to_page(block_pfn);
+
+		if (!pageblock_hybrid_tracking_index(tracking, pfn, &idx))
+			goto next;
+
+		mt = get_pageblock_migratetype(block_page);
+		old = atomic_read(&tracking->nr_unmovable[idx]);
+
+		spin_lock_irqsave(mz->lock, flags);
+		if (!mz->initialized || idx >= mz->nr_pageblocks)
+			goto unlock;
+
+		in_window = madoki_pageblock_range_in_window_locked(mz, (u32)idx,
+								    (u32)idx);
+		if (mt == MIGRATE_UNMOVABLE) {
+			if (in_window)
+				mz->window_pb_unmovable_stable++;
+		} else if (pageblock_tracking_migratetype(mt)) {
+			if (old <= 0) {
+				if (in_window)
+					mz->window_pb_movable_clean_to_hybrid++;
+				else
+					mz->offwindow_pb_movable_clean_to_hybrid++;
+			} else {
+				if (in_window)
+					mz->window_pb_hybrid_to_heavier++;
+				else
+					mz->offwindow_pb_hybrid_to_heavier++;
+			}
+		}
+unlock:
+		spin_unlock_irqrestore(mz->lock, flags);
+next:
+		pfn = next_pfn;
+	}
+}
+#else
+static inline void madoki_note_unmovable_alloc_pb_observation(struct page *page, unsigned int order)
+{
+}
+#endif
+
 static bool alloc_pageblock_hybrid_tracking_runtime(
 		unsigned long nr_pageblocks, int nid,
 		struct pageblock_hybrid_tracking *tracking)
@@ -5639,6 +5725,10 @@ static inline bool pageblock_tracking_should_mark_alloc(gfp_t gfp_flags)
 {
 	(void)gfp_flags;
 	return false;
+}
+
+static inline void madoki_note_unmovable_alloc_pb_observation(struct page *page, unsigned int order)
+{
 }
 #endif
 
@@ -6808,8 +6898,10 @@ inline void post_alloc_hook(struct page *page, unsigned int order,
 	page_table_check_alloc(page, order);
 	pgalloc_tag_add(page, current, 1 << order);
 
-	if (pageblock_tracking_should_mark_alloc(gfp_flags))
+	if (pageblock_tracking_should_mark_alloc(gfp_flags)) {
+		madoki_note_unmovable_alloc_pb_observation(page, order);
 		pageblock_mark_unmovable_alloc(page, order);
+	}
 }
 
 static void prep_new_page(struct page *page, unsigned int order, gfp_t gfp_flags,
@@ -8437,6 +8529,41 @@ madoki_wbf_pcp_refill_allowed(struct zone *zone, unsigned int order,
 	return true;
 }
 
+static void
+madoki_wbf_pcp_refill_note_selected_source_locked(struct zone *zone,
+						  struct madoki_zone *mz,
+						  u32 pb)
+{
+	enum madoki_pageblock_state state;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!madoki_pageblock_range_in_window_locked(mz, pb, pb)) {
+		mz->pcp_refill_selected_from_offwindow_pb++;
+		return;
+	}
+
+	if (madoki_pageblock_state_locked(zone, pb, &state)) {
+		mz->pcp_refill_selected_from_invalid_pb++;
+		return;
+	}
+
+	switch (state) {
+	case MADOKI_PAGEBLOCK_MOVABLE_CLEAN:
+		mz->pcp_refill_selected_from_window_movable_clean_pb++;
+		break;
+	case MADOKI_PAGEBLOCK_HYBRID:
+		mz->pcp_refill_selected_from_window_hybrid_pb++;
+		break;
+	case MADOKI_PAGEBLOCK_IMMOVABLE_TARGET:
+		mz->pcp_refill_selected_from_window_unmovable_pb++;
+		break;
+	default:
+		mz->pcp_refill_selected_from_window_other_pb++;
+		break;
+	}
+}
+
 static bool
 madoki_wbf_pcp_refill_select(struct zone *zone, unsigned int order,
 			     struct madoki_window_bestfit_pick *best)
@@ -8486,6 +8613,8 @@ scan_done:
 	}
 
 	mz->window_bestfit_pcp_refill_candidate_selected++;
+	madoki_wbf_pcp_refill_note_selected_source_locked(zone, mz,
+							  best->start_pb);
 	spin_unlock(mz->lock);
 	return true;
 }

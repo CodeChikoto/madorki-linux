@@ -297,6 +297,28 @@ struct madoki_zone {
 	/* #62A: PCP refill rejected because migratetype was not unmovable. */
 	unsigned long window_bestfit_pcp_refill_reject_candidate_invalid;
 	/* #62A: PCP refill candidate failed final safety validation. */
+	unsigned long pcp_refill_selected_from_window_movable_clean_pb;
+	/* #65B: selected PCP refill source pageblocks that were movable-clean. */
+	unsigned long pcp_refill_selected_from_window_hybrid_pb;
+	/* #65B: selected PCP refill source pageblocks that were hybrid. */
+	unsigned long pcp_refill_selected_from_window_unmovable_pb;
+	/* #65B: selected PCP refill source pageblocks that were unmovable. */
+	unsigned long pcp_refill_selected_from_window_other_pb;
+	/* #65B: selected PCP refill source pageblocks with unclassified state. */
+	unsigned long pcp_refill_selected_from_offwindow_pb;
+	/* #65B: selected PCP refill source pageblocks outside the Madoki window. */
+	unsigned long pcp_refill_selected_from_invalid_pb;
+	/* #65B: selected PCP refill source pageblocks that could not be classified. */
+	unsigned long window_pb_movable_clean_to_hybrid;
+	/* #65B: unmovable alloc observations that first polluted window blocks. */
+	unsigned long window_pb_hybrid_to_heavier;
+	/* #65B: unmovable alloc observations that added to window hybrid blocks. */
+	unsigned long window_pb_unmovable_stable;
+	/* #65B: unmovable alloc observations served from window unmovable blocks. */
+	unsigned long offwindow_pb_movable_clean_to_hybrid;
+	/* #65B: unmovable alloc observations that first polluted off-window blocks. */
+	unsigned long offwindow_pb_hybrid_to_heavier;
+	/* #65B: unmovable alloc observations that added to off-window hybrid blocks. */
 	unsigned long bulk_unmovable_order0;
 	/* Unmovable bulk refill entries for order-0 requests. */
 	unsigned long bulk_unmovable_order_gt0;
