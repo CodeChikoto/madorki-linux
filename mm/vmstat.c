@@ -2293,16 +2293,23 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 
 static int madoki_state_show(struct seq_file *m, void *unused)
 {
-	seq_printf(m,
-		   "Madoki: enabled=1 dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d window_bestfit=%d window_bestfit_pcp_refill=%d phase=4B\n",
-		   READ_ONCE(madoki_dryrun_enabled),
-		   READ_ONCE(madoki_pre_fallback_evac_enabled),
-		   READ_ONCE(madoki_bulk_refill_enabled),
-		   READ_ONCE(madoki_window_expand_enabled),
-		   READ_ONCE(madoki_fallback_filter_enabled),
-		   READ_ONCE(madoki_fallback_filter_validate_first_enabled),
-		   READ_ONCE(madoki_window_bestfit_enabled),
+	seq_printf(m, "Madoki: enabled=1 dryrun=%d",
+		   READ_ONCE(madoki_dryrun_enabled));
+	seq_printf(m, " pre_fallback_evac=%d",
+		   READ_ONCE(madoki_pre_fallback_evac_enabled));
+	seq_printf(m, " bulk_refill=%d", READ_ONCE(madoki_bulk_refill_enabled));
+	seq_printf(m, " window_expand=%d",
+		   READ_ONCE(madoki_window_expand_enabled));
+	seq_printf(m, " fallback_filter=%d",
+		   READ_ONCE(madoki_fallback_filter_enabled));
+	seq_printf(m, " fallback_filter_validate_first=%d",
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
+	seq_printf(m, " window_bestfit=%d",
+		   READ_ONCE(madoki_window_bestfit_enabled));
+	seq_printf(m, " window_bestfit_pcp_refill=%d",
 		   READ_ONCE(madoki_window_bestfit_pcp_refill_enabled));
+	seq_printf(m, " window_unmovable_prefer=%d phase=4B\n",
+		   READ_ONCE(madoki_window_unmovable_prefer_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2403,6 +2410,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->direct_unmovable_safe_fallback);
 	seq_printf(m, "    direct_unmovable_offwindow_allowed: %lu\n",
 		   mz->direct_unmovable_offwindow_allowed);
+	seq_printf(m, "    window_unmovable_prefer_attempted: %lu\n",
+		   mz->window_unmovable_prefer_attempted);
+	seq_printf(m, "    window_unmovable_prefer_applied: %lu\n",
+		   mz->window_unmovable_prefer_applied);
+	seq_printf(m, "    window_unmovable_prefer_fallback: %lu\n",
+		   mz->window_unmovable_prefer_fallback);
+	seq_printf(m, "    window_unmovable_prefer_skipped_gate_off: %lu\n",
+		   mz->window_unmovable_prefer_skipped_gate_off);
+	seq_printf(m, "    window_unmovable_prefer_success_in_window: %lu\n",
+		   mz->window_unmovable_prefer_success_in_window);
+	seq_printf(m, "    window_unmovable_prefer_success_outside_window: %lu\n",
+		   mz->window_unmovable_prefer_success_outside_window);
 	seq_printf(m, "    window_bestfit_reach_unmovable_before_pcp: %lu\n",
 		   mz->window_bestfit_reach_unmovable_before_pcp);
 	seq_printf(m, "    window_bestfit_reach_pcp_allowed: %lu\n",
@@ -3125,16 +3144,23 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	struct madoki_debug_counter_totals totals;
 
 	madoki_debug_collect_unmanaged_totals(&totals);
-	seq_printf(m,
-		   "Madoki counters: dryrun=%d pre_fallback_evac=%d bulk_refill=%d window_expand=%d fallback_filter=%d fallback_filter_validate_first=%d window_bestfit=%d window_bestfit_pcp_refill=%d phase=4B\n",
-		   READ_ONCE(madoki_dryrun_enabled),
-		   READ_ONCE(madoki_pre_fallback_evac_enabled),
-		   READ_ONCE(madoki_bulk_refill_enabled),
-		   READ_ONCE(madoki_window_expand_enabled),
-		   READ_ONCE(madoki_fallback_filter_enabled),
-		   READ_ONCE(madoki_fallback_filter_validate_first_enabled),
-		   READ_ONCE(madoki_window_bestfit_enabled),
+	seq_printf(m, "Madoki counters: dryrun=%d",
+		   READ_ONCE(madoki_dryrun_enabled));
+	seq_printf(m, " pre_fallback_evac=%d",
+		   READ_ONCE(madoki_pre_fallback_evac_enabled));
+	seq_printf(m, " bulk_refill=%d", READ_ONCE(madoki_bulk_refill_enabled));
+	seq_printf(m, " window_expand=%d",
+		   READ_ONCE(madoki_window_expand_enabled));
+	seq_printf(m, " fallback_filter=%d",
+		   READ_ONCE(madoki_fallback_filter_enabled));
+	seq_printf(m, " fallback_filter_validate_first=%d",
+		   READ_ONCE(madoki_fallback_filter_validate_first_enabled));
+	seq_printf(m, " window_bestfit=%d",
+		   READ_ONCE(madoki_window_bestfit_enabled));
+	seq_printf(m, " window_bestfit_pcp_refill=%d",
 		   READ_ONCE(madoki_window_bestfit_pcp_refill_enabled));
+	seq_printf(m, " window_unmovable_prefer=%d phase=4B\n",
+		   READ_ONCE(madoki_window_unmovable_prefer_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
@@ -3297,6 +3323,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_bestfit_pcp_refill_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_bestfit_pcp_refill_enabled);
+	debugfs_create_bool("window_unmovable_prefer_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_window_unmovable_prefer_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

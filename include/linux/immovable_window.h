@@ -231,6 +231,18 @@ struct madoki_zone {
 	/* Safe fallbacks attributed to direct buddy unmovable allocation. */
 	unsigned long direct_unmovable_offwindow_allowed;
 	/* Off-window allowances attributed to direct buddy unmovable allocation. */
+	unsigned long window_unmovable_prefer_attempted;
+	/* #67B: gate-enabled legacy in-window unmovable preference attempts. */
+	unsigned long window_unmovable_prefer_applied;
+	/* #67B: legacy preference attempts that supplied a page. */
+	unsigned long window_unmovable_prefer_fallback;
+	/* #67B: legacy preference attempts that returned to Linux fallback. */
+	unsigned long window_unmovable_prefer_skipped_gate_off;
+	/* #67B: legacy preference entries skipped because its gate was off. */
+	unsigned long window_unmovable_prefer_success_in_window;
+	/* #67B: selected legacy-preference pages validated inside the window. */
+	unsigned long window_unmovable_prefer_success_outside_window;
+	/* #67B: selected legacy-preference pages found outside the window. */
 	unsigned long window_bestfit_reach_unmovable_before_pcp;
 	/* #61: unmovable rmqueue() requests observed before PCP lookup. */
 	unsigned long window_bestfit_reach_pcp_allowed;

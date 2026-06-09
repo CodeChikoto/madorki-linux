@@ -463,6 +463,7 @@ bool madoki_fallback_filter_enabled __read_mostly;
 bool madoki_fallback_filter_validate_first_enabled __read_mostly;
 bool madoki_window_bestfit_enabled __read_mostly;
 bool madoki_window_bestfit_pcp_refill_enabled __read_mostly;
+bool madoki_window_unmovable_prefer_enabled __read_mostly;
 
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 {
@@ -893,6 +894,12 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->bulk_unmovable_offwindow_allowed = 0;
 	mz->direct_unmovable_safe_fallback = 0;
 	mz->direct_unmovable_offwindow_allowed = 0;
+	mz->window_unmovable_prefer_attempted = 0;
+	mz->window_unmovable_prefer_applied = 0;
+	mz->window_unmovable_prefer_fallback = 0;
+	mz->window_unmovable_prefer_skipped_gate_off = 0;
+	mz->window_unmovable_prefer_success_in_window = 0;
+	mz->window_unmovable_prefer_success_outside_window = 0;
 	mz->window_bestfit_reach_unmovable_before_pcp = 0;
 	mz->window_bestfit_reach_pcp_allowed = 0;
 	mz->window_bestfit_reach_pcp_existing_hit = 0;
@@ -1429,6 +1436,34 @@ static void madoki_note_wbf_reach_direct_buddy(struct zone *zone)
 	spin_lock_irqsave(mz->lock, flags);
 	if (mz->initialized)
 		mz->window_bestfit_reach_direct_buddy++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_window_unmovable_prefer_gate_off(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->window_unmovable_prefer_skipped_gate_off++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_window_unmovable_prefer_attempt(struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->window_unmovable_prefer_attempted++;
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
@@ -2235,6 +2270,41 @@ struct madoki_free_page_pick {
 	bool bulk_refill;
 	bool bulk_offwindow_prevented;
 };
+
+static bool madoki_pageblock_range_in_window_locked(struct madoki_zone *mz,
+						    u32 start_pb, u32 end_pb);
+
+static void
+madoki_note_window_unmovable_prefer_result(struct zone *zone,
+					   struct madoki_free_page_pick *pick,
+					   bool success)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+
+	if (!success) {
+		mz->window_unmovable_prefer_fallback++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+
+	mz->window_unmovable_prefer_applied++;
+	if (pick && madoki_pageblock_range_in_window_locked(mz, pick->start_pb,
+							    pick->end_pb))
+		mz->window_unmovable_prefer_success_in_window++;
+	else
+		mz->window_unmovable_prefer_success_outside_window++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
 
 enum madoki_fallback_candidate_class {
 	MADOKI_FALLBACK_CAND_IN_WINDOW = 0,
@@ -4213,10 +4283,19 @@ get_page_from_madoki_source(struct zone *zone, struct free_area *area,
 {
 	struct page *page;
 
-	if (source != MADOKI_SRC_BULK)
-		return get_page_from_free_area_prefer_madoki(zone, area,
+	if (source != MADOKI_SRC_BULK) {
+		if (!READ_ONCE(madoki_window_unmovable_prefer_enabled)) {
+			madoki_note_window_unmovable_prefer_gate_off(zone);
+			return NULL;
+		}
+
+		madoki_note_window_unmovable_prefer_attempt(zone);
+		page = get_page_from_free_area_prefer_madoki(zone, area,
 							     migratetype, order,
 							     pick);
+		madoki_note_window_unmovable_prefer_result(zone, pick, !!page);
+		return page;
+	}
 
 	/*
 	 * #46 keeps the existing allocation policy but makes the decision
