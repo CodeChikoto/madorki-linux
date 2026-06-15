@@ -113,6 +113,34 @@ struct madoki_placement {
 	/* 0 on success, negative errno on failure for debug output only. */
 };
 
+#define MADOKI_LIFETIME_SAMPLE_SLOTS	256
+
+enum madoki_attribution_path {
+	MADOKI_ATTR_PATH_UNKNOWN = 0,
+	MADOKI_ATTR_PATH_PCP,
+	MADOKI_ATTR_PATH_DIRECT_BUDDY,
+	MADOKI_ATTR_PATH_PCP_REFILL,
+};
+
+enum madoki_pcp_source_class {
+	MADOKI_PCP_SOURCE_INVALID = 0,
+	MADOKI_PCP_SOURCE_WINDOW_MOVABLE_CLEAN,
+	MADOKI_PCP_SOURCE_WINDOW_HYBRID,
+	MADOKI_PCP_SOURCE_WINDOW_UNMOVABLE,
+	MADOKI_PCP_SOURCE_WINDOW_OTHER,
+	MADOKI_PCP_SOURCE_OFFWINDOW,
+};
+
+struct madoki_lifetime_sample {
+	unsigned long pfn;
+	unsigned long selected_jiffies;
+	unsigned long alloc_jiffies;
+	u32 pageblock;
+	u8 path;
+	u8 source_class;
+	bool active;
+};
+
 struct madoki_interval {
 	struct rb_node rb;
 	/* Embedded red-black-tree node ordered by start_pb address. */
@@ -321,6 +349,61 @@ struct madoki_zone {
 	/* #65B: selected PCP refill source pageblocks outside the Madoki window. */
 	unsigned long pcp_refill_selected_from_invalid_pb;
 	/* #65B: selected PCP refill source pageblocks that could not be classified. */
+	unsigned long pcp_attr_source_window_movable_clean_pb;
+	/* #69A: successful PCP source pageblocks that were movable-clean. */
+	unsigned long pcp_attr_source_window_hybrid_pb;
+	/* #69A: successful PCP source pageblocks that were hybrid. */
+	unsigned long pcp_attr_source_window_unmovable_pb;
+	/* #69A: successful PCP source pageblocks that were unmovable. */
+	unsigned long pcp_attr_source_window_free_dominant_pb;
+	/* #69A: successful PCP source pageblocks with at least half free pages. */
+	unsigned long pcp_attr_source_window_dense_unmovable_pb;
+	/* #69A: successful unmovable sources already at least half dense. */
+	unsigned long pcp_attr_source_window_sparse_unmovable_pb;
+	/* #69A: successful unmovable sources below half density. */
+	unsigned long pcp_attr_source_offwindow_pb;
+	/* #69A: successful PCP sources classified outside the window. */
+	unsigned long pcp_attr_source_invalid_or_unmanaged_pb;
+	/* #69A: successful PCP sources whose pageblock could not be classified. */
+	unsigned long pcp_attr_result_clean_to_hybrid;
+	/* #69A: inferred PCP results that first polluted a clean pageblock. */
+	unsigned long pcp_attr_result_hybrid_to_heavier;
+	/* #69A: inferred PCP results that added density to a hybrid pageblock. */
+	unsigned long pcp_attr_result_unmovable_stable;
+	/* #69A: inferred PCP results from already-unmovable pageblocks. */
+	unsigned long pcp_attr_result_new_unmovable_pb;
+	/* #69A: inferred PCP results crossing to a full unmovable pageblock. */
+	unsigned long pcp_attr_result_no_pageblock_class_change;
+	/* #69A: inferred PCP results with no class-level change. */
+	unsigned long pcp_attr_lifetime_sampled;
+	/* #69A: sampled Madoki-selected PCP pages. */
+	unsigned long pcp_attr_lifetime_sample_active;
+	/* #69A: sampled pages still active at the last accounting update. */
+	unsigned long pcp_attr_lifetime_pending_alloc;
+	/* #69A: active samples not yet seen by the allocation path. */
+	unsigned long pcp_attr_lifetime_alloc_seen;
+	/* #69A: sampled pages observed when returned to an allocation. */
+	unsigned long pcp_attr_lifetime_free_seen;
+	/* #69A: sampled pages observed on free. */
+	unsigned long pcp_attr_lifetime_slot_overwrite;
+	/* #69A: active samples overwritten by bounded ring reuse. */
+	unsigned long pcp_attr_lifetime_lt_100ms;
+	/* #69A: sampled allocation lifetime below 100 ms. */
+	unsigned long pcp_attr_lifetime_100ms_1s;
+	/* #69A: sampled allocation lifetime from 100 ms to 1 s. */
+	unsigned long pcp_attr_lifetime_1s_10s;
+	/* #69A: sampled allocation lifetime from 1 s to 10 s. */
+	unsigned long pcp_attr_lifetime_10s_60s;
+	/* #69A: sampled allocation lifetime from 10 s to 60 s. */
+	unsigned long pcp_attr_lifetime_gt_60s;
+	/* #69A: sampled allocation lifetime above 60 s. */
+	u32 pcp_attr_lifetime_next_slot;
+	/* #69A: next bounded lifetime sample slot. */
+	unsigned long pcp_attr_lifetime_sample_seq;
+	/* #69A: decimation sequence for lifetime sampling. */
+	struct madoki_lifetime_sample
+		pcp_attr_lifetime_samples[MADOKI_LIFETIME_SAMPLE_SLOTS];
+	/* #69A: bounded PCP-selected page lifetime samples. */
 	unsigned long window_pb_movable_clean_to_hybrid;
 	/* #65B: unmovable alloc observations that first polluted window blocks. */
 	unsigned long window_pb_hybrid_to_heavier;
@@ -331,6 +414,134 @@ struct madoki_zone {
 	/* #65B: unmovable alloc observations that first polluted off-window blocks. */
 	unsigned long offwindow_pb_hybrid_to_heavier;
 	/* #65B: unmovable alloc observations that added to off-window hybrid blocks. */
+	unsigned long window_pb_hybrid_to_unmovable;
+	/* #69A-r2: in-window hybrid allocation observations reaching full density. */
+	unsigned long offwindow_pb_hybrid_to_unmovable;
+	/* #69A-r2: off-window hybrid allocation observations reaching full density. */
+	unsigned long source_attr_transition_clean_to_hybrid;
+	/* #69A: attributed transitions from clean to hybrid pageblocks. */
+	unsigned long source_attr_transition_hybrid_to_heavier;
+	/* #69A: attributed transitions that increased hybrid density. */
+	unsigned long source_attr_transition_hybrid_to_unmovable;
+	/* #69A: attributed transitions crossing to a full unmovable pageblock. */
+	unsigned long source_attr_transition_in_window;
+	/* #69A: attributed transition observations inside the window. */
+	unsigned long source_attr_transition_off_window;
+	/* #69A: attributed transition observations outside the window. */
+	unsigned long source_attr_path_pcp;
+	/* #69A: attributed transition observations served from PCP. */
+	unsigned long source_attr_path_direct_buddy;
+	/* #69A: attributed transition observations served from direct buddy. */
+	unsigned long source_attr_path_unknown;
+	/* #69A: attributed transition observations with unknown allocator path. */
+	unsigned long source_attr_comm_page_table;
+	/* #69A: attributed transition observations from page-table-like tasks. */
+	unsigned long source_attr_comm_socket_network;
+	/* #69A: attributed transition observations from socket/network-like tasks. */
+	unsigned long source_attr_comm_stress_ng;
+	/* #69A: attributed transition observations from stress-ng-like tasks. */
+	unsigned long source_attr_comm_worker_reclaim;
+	/* #69A: attributed transition observations from worker/reclaim tasks. */
+	unsigned long source_attr_comm_unknown;
+	/* #69A: attributed transition observations without a recognized source. */
+	unsigned long source_attr_order0;
+	/* #69A: attributed transition observations from order-0 allocations. */
+	unsigned long source_attr_order_gt0;
+	/* #69A: attributed transition observations from higher-order allocations. */
+	unsigned long source_attr_migratetype_unmovable;
+	/* #69A: attributed transition observations for MIGRATE_UNMOVABLE. */
+	unsigned long source_attr_migratetype_reclaimable;
+	/* #69A: attributed transition observations for MIGRATE_RECLAIMABLE. */
+	unsigned long source_attr_migratetype_other;
+	/* #69A: attributed transition observations for other non-movable types. */
+	unsigned long offwindow_attr_gate_all_off;
+	/* #69A: off-window attributed transitions while placement gates were off. */
+	unsigned long offwindow_attr_gate_pcp_only;
+	/* #69A: off-window attributed transitions while only PCP policy was on. */
+	unsigned long offwindow_attr_gate_other_policy;
+	/* #69A: off-window attributed transitions under other policy gates. */
+	unsigned long offwindow_attr_path_pcp;
+	/* #69A: off-window attributed transitions served from PCP. */
+	unsigned long offwindow_attr_path_direct_buddy;
+	/* #69A: off-window attributed transitions served from direct buddy. */
+	unsigned long offwindow_attr_path_unknown;
+	/* #69A: off-window attributed transitions with unknown allocator path. */
+	unsigned long offwindow_attr_comm_page_table;
+	/* #69A: off-window attributed transitions from page-table-like tasks. */
+	unsigned long offwindow_attr_comm_socket_network;
+	/* #69A: off-window attributed transitions from socket/network-like tasks. */
+	unsigned long offwindow_attr_comm_stress_ng;
+	/* #69A: off-window attributed transitions from stress-ng-like tasks. */
+	unsigned long offwindow_attr_comm_worker_reclaim;
+	/* #69A: off-window attributed transitions from worker/reclaim tasks. */
+	unsigned long offwindow_attr_comm_unknown;
+	/* #69A: off-window attributed transitions without recognized source. */
+	unsigned long offwindow_attr_order0;
+	/* #69A: off-window attributed transitions from order-0 allocations. */
+	unsigned long offwindow_attr_order_gt0;
+	/* #69A: off-window attributed transitions from higher-order allocations. */
+	unsigned long offwindow_attr_migratetype_unmovable;
+	/* #69A: off-window attributed transitions for MIGRATE_UNMOVABLE. */
+	unsigned long offwindow_attr_migratetype_reclaimable;
+	/* #69A: off-window attributed transitions for MIGRATE_RECLAIMABLE. */
+	unsigned long offwindow_attr_migratetype_other;
+	/* #69A: off-window attributed transitions for other non-movable types. */
+	unsigned long free_attr_observed;
+	/* #69A-r2: attributed frees touching tracked unmovable pageblock state. */
+	unsigned long free_attr_in_window;
+	/* #69A-r2: attributed tracked frees inside the Madoki window. */
+	unsigned long free_attr_off_window;
+	/* #69A-r2: attributed tracked frees outside the Madoki window. */
+	unsigned long free_attr_pcp_sampled;
+	/* #69A-r2: attributed frees matching a sampled Madoki PCP selection. */
+	unsigned long free_attr_non_pcp_or_unsampled;
+	/* #69A-r2: attributed frees without sampled PCP provenance. */
+	unsigned long free_attr_pcp_source_window_movable_clean_pb;
+	/* #69A-r2: sampled PCP frees originally selected from clean window blocks. */
+	unsigned long free_attr_pcp_source_window_hybrid_pb;
+	/* #69A-r2: sampled PCP frees originally selected from hybrid window blocks. */
+	unsigned long free_attr_pcp_source_window_unmovable_pb;
+	/* #69A-r2: sampled PCP frees originally selected from unmovable window blocks. */
+	unsigned long free_attr_pcp_source_offwindow_pb;
+	/* #69A-r2: sampled PCP frees originally selected from off-window blocks. */
+	unsigned long free_attr_pcp_source_invalid_or_unmanaged_pb;
+	/* #69A-r2: sampled PCP frees without valid source classification. */
+	unsigned long free_attr_transition_hybrid_to_lighter;
+	/* #69A-r2: tracked frees reducing hybrid density but leaving blockers. */
+	unsigned long free_attr_transition_hybrid_to_clean;
+	/* #69A-r2: tracked frees cleaning formerly hybrid pageblocks. */
+	unsigned long free_attr_transition_unmovable_to_hybrid;
+	/* #69A-r2: tracked frees reducing full-density blocks to hybrid. */
+	unsigned long free_attr_transition_unmovable_or_hybrid_to_clean;
+	/* #69A-r2: tracked frees clearing all tracked unmovable blockers. */
+	unsigned long free_attr_blocked_by_remaining_unmovable;
+	/* #69A-r2: tracked frees that still left unmovable blockers behind. */
+	unsigned long free_attr_no_pageblock_class_change;
+	/* #69A-r2: tracked frees with no pageblock-class improvement. */
+	unsigned long offwindow_free_attr_observed;
+	/* #69A-r2: attributed tracked frees outside the Madoki window. */
+	unsigned long offwindow_free_attr_pcp_sampled;
+	/* #69A-r2: off-window frees matching a sampled Madoki PCP selection. */
+	unsigned long offwindow_free_attr_non_pcp_or_unsampled;
+	/* #69A-r2: off-window frees without sampled PCP provenance. */
+	unsigned long offwindow_free_attr_transition_hybrid_to_lighter;
+	/* #69A-r2: off-window tracked frees reducing hybrid density. */
+	unsigned long offwindow_free_attr_transition_hybrid_to_clean;
+	/* #69A-r2: off-window tracked frees cleaning hybrid pageblocks. */
+	unsigned long offwindow_free_attr_transition_unmovable_to_hybrid;
+	/* #69A-r2: off-window tracked frees reducing full-density blocks. */
+	unsigned long offwindow_free_attr_transition_unmovable_or_hybrid_to_clean;
+	/* #69A-r2: off-window tracked frees clearing all blockers. */
+	unsigned long offwindow_free_attr_blocked_by_remaining_unmovable;
+	/* #69A-r2: off-window tracked frees still blocked after cleanup. */
+	unsigned long offwindow_free_attr_no_pageblock_class_change;
+	/* #69A-r2: off-window tracked frees with no class-level improvement. */
+	unsigned long offwindow_free_attr_gate_all_off;
+	/* #69A-r2: off-window tracked frees while placement gates were off. */
+	unsigned long offwindow_free_attr_gate_pcp_only;
+	/* #69A-r2: off-window tracked frees while only PCP policy was on. */
+	unsigned long offwindow_free_attr_gate_other_policy;
+	/* #69A-r2: off-window tracked frees under other policy gates. */
 	unsigned long bulk_unmovable_order0;
 	/* Unmovable bulk refill entries for order-0 requests. */
 	unsigned long bulk_unmovable_order_gt0;

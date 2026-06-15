@@ -1688,6 +1688,9 @@ struct madoki_debug_density_counts {
 	unsigned long uh_pageblocks;
 	unsigned long unmovable_pages;
 	unsigned long zero;
+	unsigned long blocked_exactly_1;
+	unsigned long blocked_2_8;
+	unsigned long dense_unmovable;
 	unsigned long buckets[MADOKI_DEBUG_DENSITY_BUCKETS];
 };
 
@@ -1809,10 +1812,17 @@ madoki_debug_density_count_one(struct madoki_debug_density_counts *counts,
 {
 	counts->uh_pageblocks++;
 	counts->unmovable_pages += pages;
-	if (!pages)
+	if (!pages) {
 		counts->zero++;
-	else
+	} else {
+		if (pages == 1)
+			counts->blocked_exactly_1++;
+		else if (pages <= 8)
+			counts->blocked_2_8++;
+		if (pages >= (pageblock_nr_pages >> 1))
+			counts->dense_unmovable++;
 		counts->buckets[madoki_debug_density_bucket(pages)]++;
+	}
 }
 
 static bool madoki_debug_pageblock_snapshot(struct zone *zone,
@@ -2308,8 +2318,10 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_bestfit_enabled));
 	seq_printf(m, " window_bestfit_pcp_refill=%d",
 		   READ_ONCE(madoki_window_bestfit_pcp_refill_enabled));
-	seq_printf(m, " window_unmovable_prefer=%d phase=4B\n",
+	seq_printf(m, " window_unmovable_prefer=%d",
 		   READ_ONCE(madoki_window_unmovable_prefer_enabled));
+	seq_printf(m, " source_attribution=%d phase=4B\n",
+		   READ_ONCE(madoki_source_attribution_enabled));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
 }
@@ -2326,6 +2338,11 @@ static void madoki_debug_print_density_counts(struct seq_file *m,
 	seq_printf(m, "      uh_pageblocks: %lu\n", counts->uh_pageblocks);
 	seq_printf(m, "      unmovable_pages: %lu\n", counts->unmovable_pages);
 	seq_printf(m, "      zero: %lu\n", counts->zero);
+	seq_printf(m, "      blocked_exactly_1: %lu\n",
+		   counts->blocked_exactly_1);
+	seq_printf(m, "      blocked_2_8: %lu\n", counts->blocked_2_8);
+	seq_printf(m, "      dense_unmovable: %lu\n",
+		   counts->dense_unmovable);
 	seq_puts(m, "      buckets:\n");
 	for (bucket = 0; bucket < MADOKI_DEBUG_DENSITY_BUCKETS; bucket++)
 		seq_printf(m, "        %s: %lu\n",
@@ -2359,6 +2376,135 @@ static int madoki_density_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_density);
+
+static void madoki_quality_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				     struct zone *zone)
+{
+	struct madoki_debug_state_counts counts;
+	struct madoki_debug_density density;
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long largest_in_clean_run = 0;
+	unsigned long largest_off_clean_run = 0;
+	unsigned long current_in_clean_run = 0;
+	unsigned long current_off_clean_run = 0;
+	unsigned long pcp_success;
+	unsigned long new_polluted;
+	unsigned long dense_sources;
+	unsigned long active_samples;
+	unsigned long pending_samples;
+	unsigned long flags;
+	bool initialized;
+	bool window_empty;
+	u32 window_blocks;
+	u32 pb;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	madoki_debug_collect_density(zone, mz, &density);
+
+	spin_lock_irqsave(mz->lock, flags);
+	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
+	initialized = mz->initialized;
+	window_empty = mz->window_empty;
+	window_blocks = initialized && !window_empty ?
+		mz->window_right_pb - mz->window_left_pb + 1 : 0;
+
+	if (initialized) {
+		for (pb = 0; pb < mz->nr_pageblocks; pb++) {
+			enum madoki_pageblock_state state;
+			bool in_window;
+
+			in_window = madoki_debug_pb_in_window(mz, pb);
+			if (madoki_pageblock_state_locked(zone, pb, &state)) {
+				current_in_clean_run = 0;
+				current_off_clean_run = 0;
+				continue;
+			}
+
+			if (state != MADOKI_PAGEBLOCK_MOVABLE_CLEAN) {
+				if (in_window)
+					current_in_clean_run = 0;
+				else
+					current_off_clean_run = 0;
+				continue;
+			}
+
+			if (in_window) {
+				current_off_clean_run = 0;
+				current_in_clean_run++;
+				largest_in_clean_run = max(largest_in_clean_run,
+							   current_in_clean_run);
+			} else {
+				current_in_clean_run = 0;
+				current_off_clean_run++;
+				largest_off_clean_run = max(largest_off_clean_run,
+							    current_off_clean_run);
+			}
+		}
+	}
+
+	pcp_success = mz->window_bestfit_pcp_refill_alloc_success;
+	new_polluted = mz->window_pb_movable_clean_to_hybrid +
+		       mz->offwindow_pb_movable_clean_to_hybrid;
+	dense_sources = mz->pcp_attr_source_window_dense_unmovable_pb;
+	active_samples = mz->pcp_attr_lifetime_sample_active;
+	pending_samples = mz->pcp_attr_lifetime_pending_alloc;
+
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_printf(m, "  window_pageblocks: %u\n", window_blocks);
+	seq_printf(m, "  largest_movable_clean_run_in_window: %lu\n",
+		   largest_in_clean_run);
+	seq_printf(m, "  largest_movable_clean_run_off_window: %lu\n",
+		   largest_off_clean_run);
+	seq_puts(m, "  block_state:\n");
+	madoki_debug_print_block_counts(m, "in_window", &counts.in_window, false);
+	madoki_debug_print_block_counts(m, "off_window", &counts.off_window, false);
+	seq_puts(m, "  density:\n");
+	madoki_debug_print_density_counts(m, "in_window", &density.in_window);
+	madoki_debug_print_density_counts(m, "off_window", &density.off_window);
+	seq_puts(m, "  ratios:\n");
+	seq_printf(m, "    pcp_successes: %lu\n", pcp_success);
+	seq_printf(m, "    newly_polluted_pageblocks: %lu\n", new_polluted);
+	seq_printf(m, "    pcp_success_per_new_polluted_pb_x1000: %llu\n",
+		   new_polluted ? div64_ul((u64)pcp_success * 1000,
+					   new_polluted) : 0);
+	seq_printf(m, "    dense_unmovable_source_successes: %lu\n",
+		   dense_sources);
+	seq_printf(m, "    pcp_success_per_dense_source_x1000: %llu\n",
+		   dense_sources ? div64_ul((u64)pcp_success * 1000,
+					    dense_sources) : 0);
+	seq_puts(m, "  cleanup_attribution:\n");
+	seq_printf(m, "    free_attr_observed: %lu\n",
+		   mz->free_attr_observed);
+	seq_printf(m, "    free_attr_in_window: %lu\n",
+		   mz->free_attr_in_window);
+	seq_printf(m, "    free_attr_off_window: %lu\n",
+		   mz->free_attr_off_window);
+	seq_printf(m, "    offwindow_hybrid_to_lighter: %lu\n",
+		   mz->offwindow_free_attr_transition_hybrid_to_lighter);
+	seq_printf(m, "    offwindow_hybrid_to_clean: %lu\n",
+		   mz->offwindow_free_attr_transition_hybrid_to_clean);
+	seq_printf(m, "    offwindow_unmovable_to_hybrid: %lu\n",
+		   mz->offwindow_free_attr_transition_unmovable_to_hybrid);
+	seq_printf(m, "    offwindow_cleaned_all_blockers: %lu\n",
+		   mz->offwindow_free_attr_transition_unmovable_or_hybrid_to_clean);
+	seq_printf(m, "    offwindow_blocked_remaining: %lu\n",
+		   mz->offwindow_free_attr_blocked_by_remaining_unmovable);
+	seq_puts(m, "  lifetime_samples:\n");
+	seq_printf(m, "    active_or_still_alive: %lu\n", active_samples);
+	seq_printf(m, "    pending_allocation: %lu\n", pending_samples);
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_quality_show(struct seq_file *m, void *unused)
+{
+	seq_puts(m, "Madoki window quality and #69A attribution summary\n");
+	madoki_debug_walk_zones(m, madoki_quality_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_quality);
 
 static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				      struct zone *zone)
@@ -2500,6 +2646,54 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->pcp_refill_selected_from_offwindow_pb);
 	seq_printf(m, "    pcp_refill_selected_from_invalid_pb: %lu\n",
 		   mz->pcp_refill_selected_from_invalid_pb);
+	seq_printf(m, "    pcp_attr_source_window_movable_clean_pb: %lu\n",
+		   mz->pcp_attr_source_window_movable_clean_pb);
+	seq_printf(m, "    pcp_attr_source_window_hybrid_pb: %lu\n",
+		   mz->pcp_attr_source_window_hybrid_pb);
+	seq_printf(m, "    pcp_attr_source_window_unmovable_pb: %lu\n",
+		   mz->pcp_attr_source_window_unmovable_pb);
+	seq_printf(m, "    pcp_attr_source_window_free_dominant_pb: %lu\n",
+		   mz->pcp_attr_source_window_free_dominant_pb);
+	seq_printf(m, "    pcp_attr_source_window_dense_unmovable_pb: %lu\n",
+		   mz->pcp_attr_source_window_dense_unmovable_pb);
+	seq_printf(m, "    pcp_attr_source_window_sparse_unmovable_pb: %lu\n",
+		   mz->pcp_attr_source_window_sparse_unmovable_pb);
+	seq_printf(m, "    pcp_attr_source_offwindow_pb: %lu\n",
+		   mz->pcp_attr_source_offwindow_pb);
+	seq_printf(m, "    pcp_attr_source_invalid_or_unmanaged_pb: %lu\n",
+		   mz->pcp_attr_source_invalid_or_unmanaged_pb);
+	seq_printf(m, "    pcp_attr_result_clean_to_hybrid: %lu\n",
+		   mz->pcp_attr_result_clean_to_hybrid);
+	seq_printf(m, "    pcp_attr_result_hybrid_to_heavier: %lu\n",
+		   mz->pcp_attr_result_hybrid_to_heavier);
+	seq_printf(m, "    pcp_attr_result_unmovable_stable: %lu\n",
+		   mz->pcp_attr_result_unmovable_stable);
+	seq_printf(m, "    pcp_attr_result_new_unmovable_pb: %lu\n",
+		   mz->pcp_attr_result_new_unmovable_pb);
+	seq_printf(m, "    pcp_attr_result_no_pageblock_class_change: %lu\n",
+		   mz->pcp_attr_result_no_pageblock_class_change);
+	seq_printf(m, "    pcp_attr_lifetime_sampled: %lu\n",
+		   mz->pcp_attr_lifetime_sampled);
+	seq_printf(m, "    pcp_attr_lifetime_sample_active: %lu\n",
+		   mz->pcp_attr_lifetime_sample_active);
+	seq_printf(m, "    pcp_attr_lifetime_pending_alloc: %lu\n",
+		   mz->pcp_attr_lifetime_pending_alloc);
+	seq_printf(m, "    pcp_attr_lifetime_alloc_seen: %lu\n",
+		   mz->pcp_attr_lifetime_alloc_seen);
+	seq_printf(m, "    pcp_attr_lifetime_free_seen: %lu\n",
+		   mz->pcp_attr_lifetime_free_seen);
+	seq_printf(m, "    pcp_attr_lifetime_slot_overwrite: %lu\n",
+		   mz->pcp_attr_lifetime_slot_overwrite);
+	seq_printf(m, "    pcp_attr_lifetime_lt_100ms: %lu\n",
+		   mz->pcp_attr_lifetime_lt_100ms);
+	seq_printf(m, "    pcp_attr_lifetime_100ms_1s: %lu\n",
+		   mz->pcp_attr_lifetime_100ms_1s);
+	seq_printf(m, "    pcp_attr_lifetime_1s_10s: %lu\n",
+		   mz->pcp_attr_lifetime_1s_10s);
+	seq_printf(m, "    pcp_attr_lifetime_10s_60s: %lu\n",
+		   mz->pcp_attr_lifetime_10s_60s);
+	seq_printf(m, "    pcp_attr_lifetime_gt_60s: %lu\n",
+		   mz->pcp_attr_lifetime_gt_60s);
 	seq_printf(m, "    window_pb_movable_clean_to_hybrid: %lu\n",
 		   mz->window_pb_movable_clean_to_hybrid);
 	seq_printf(m, "    window_pb_hybrid_to_heavier: %lu\n",
@@ -2510,6 +2704,134 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->offwindow_pb_movable_clean_to_hybrid);
 	seq_printf(m, "    offwindow_pb_hybrid_to_heavier: %lu\n",
 		   mz->offwindow_pb_hybrid_to_heavier);
+	seq_printf(m, "    window_pb_hybrid_to_unmovable: %lu\n",
+		   mz->window_pb_hybrid_to_unmovable);
+	seq_printf(m, "    offwindow_pb_hybrid_to_unmovable: %lu\n",
+		   mz->offwindow_pb_hybrid_to_unmovable);
+	seq_printf(m, "    source_attr_transition_clean_to_hybrid: %lu\n",
+		   mz->source_attr_transition_clean_to_hybrid);
+	seq_printf(m, "    source_attr_transition_hybrid_to_heavier: %lu\n",
+		   mz->source_attr_transition_hybrid_to_heavier);
+	seq_printf(m, "    source_attr_transition_hybrid_to_unmovable: %lu\n",
+		   mz->source_attr_transition_hybrid_to_unmovable);
+	seq_printf(m, "    source_attr_transition_in_window: %lu\n",
+		   mz->source_attr_transition_in_window);
+	seq_printf(m, "    source_attr_transition_off_window: %lu\n",
+		   mz->source_attr_transition_off_window);
+	seq_printf(m, "    source_attr_path_pcp: %lu\n",
+		   mz->source_attr_path_pcp);
+	seq_printf(m, "    source_attr_path_direct_buddy: %lu\n",
+		   mz->source_attr_path_direct_buddy);
+	seq_printf(m, "    source_attr_path_unknown: %lu\n",
+		   mz->source_attr_path_unknown);
+	seq_printf(m, "    source_attr_comm_page_table: %lu\n",
+		   mz->source_attr_comm_page_table);
+	seq_printf(m, "    source_attr_comm_socket_network: %lu\n",
+		   mz->source_attr_comm_socket_network);
+	seq_printf(m, "    source_attr_comm_stress_ng: %lu\n",
+		   mz->source_attr_comm_stress_ng);
+	seq_printf(m, "    source_attr_comm_worker_reclaim: %lu\n",
+		   mz->source_attr_comm_worker_reclaim);
+	seq_printf(m, "    source_attr_comm_unknown: %lu\n",
+		   mz->source_attr_comm_unknown);
+	seq_printf(m, "    source_attr_order0: %lu\n",
+		   mz->source_attr_order0);
+	seq_printf(m, "    source_attr_order_gt0: %lu\n",
+		   mz->source_attr_order_gt0);
+	seq_printf(m, "    source_attr_migratetype_unmovable: %lu\n",
+		   mz->source_attr_migratetype_unmovable);
+	seq_printf(m, "    source_attr_migratetype_reclaimable: %lu\n",
+		   mz->source_attr_migratetype_reclaimable);
+	seq_printf(m, "    source_attr_migratetype_other: %lu\n",
+		   mz->source_attr_migratetype_other);
+	seq_printf(m, "    offwindow_attr_gate_all_off: %lu\n",
+		   mz->offwindow_attr_gate_all_off);
+	seq_printf(m, "    offwindow_attr_gate_pcp_only: %lu\n",
+		   mz->offwindow_attr_gate_pcp_only);
+	seq_printf(m, "    offwindow_attr_gate_other_policy: %lu\n",
+		   mz->offwindow_attr_gate_other_policy);
+	seq_printf(m, "    offwindow_attr_path_pcp: %lu\n",
+		   mz->offwindow_attr_path_pcp);
+	seq_printf(m, "    offwindow_attr_path_direct_buddy: %lu\n",
+		   mz->offwindow_attr_path_direct_buddy);
+	seq_printf(m, "    offwindow_attr_path_unknown: %lu\n",
+		   mz->offwindow_attr_path_unknown);
+	seq_printf(m, "    offwindow_attr_comm_page_table: %lu\n",
+		   mz->offwindow_attr_comm_page_table);
+	seq_printf(m, "    offwindow_attr_comm_socket_network: %lu\n",
+		   mz->offwindow_attr_comm_socket_network);
+	seq_printf(m, "    offwindow_attr_comm_stress_ng: %lu\n",
+		   mz->offwindow_attr_comm_stress_ng);
+	seq_printf(m, "    offwindow_attr_comm_worker_reclaim: %lu\n",
+		   mz->offwindow_attr_comm_worker_reclaim);
+	seq_printf(m, "    offwindow_attr_comm_unknown: %lu\n",
+		   mz->offwindow_attr_comm_unknown);
+	seq_printf(m, "    offwindow_attr_order0: %lu\n",
+		   mz->offwindow_attr_order0);
+	seq_printf(m, "    offwindow_attr_order_gt0: %lu\n",
+		   mz->offwindow_attr_order_gt0);
+	seq_printf(m, "    offwindow_attr_migratetype_unmovable: %lu\n",
+		   mz->offwindow_attr_migratetype_unmovable);
+	seq_printf(m, "    offwindow_attr_migratetype_reclaimable: %lu\n",
+		   mz->offwindow_attr_migratetype_reclaimable);
+	seq_printf(m, "    offwindow_attr_migratetype_other: %lu\n",
+		   mz->offwindow_attr_migratetype_other);
+	seq_printf(m, "    free_attr_observed: %lu\n",
+		   mz->free_attr_observed);
+	seq_printf(m, "    free_attr_in_window: %lu\n",
+		   mz->free_attr_in_window);
+	seq_printf(m, "    free_attr_off_window: %lu\n",
+		   mz->free_attr_off_window);
+	seq_printf(m, "    free_attr_pcp_sampled: %lu\n",
+		   mz->free_attr_pcp_sampled);
+	seq_printf(m, "    free_attr_non_pcp_or_unsampled: %lu\n",
+		   mz->free_attr_non_pcp_or_unsampled);
+	seq_printf(m, "    free_attr_pcp_source_window_movable_clean_pb: %lu\n",
+		   mz->free_attr_pcp_source_window_movable_clean_pb);
+	seq_printf(m, "    free_attr_pcp_source_window_hybrid_pb: %lu\n",
+		   mz->free_attr_pcp_source_window_hybrid_pb);
+	seq_printf(m, "    free_attr_pcp_source_window_unmovable_pb: %lu\n",
+		   mz->free_attr_pcp_source_window_unmovable_pb);
+	seq_printf(m, "    free_attr_pcp_source_offwindow_pb: %lu\n",
+		   mz->free_attr_pcp_source_offwindow_pb);
+	seq_printf(m, "    free_attr_pcp_source_invalid_or_unmanaged_pb: %lu\n",
+		   mz->free_attr_pcp_source_invalid_or_unmanaged_pb);
+	seq_printf(m, "    free_attr_transition_hybrid_to_lighter: %lu\n",
+		   mz->free_attr_transition_hybrid_to_lighter);
+	seq_printf(m, "    free_attr_transition_hybrid_to_clean: %lu\n",
+		   mz->free_attr_transition_hybrid_to_clean);
+	seq_printf(m, "    free_attr_transition_unmovable_to_hybrid: %lu\n",
+		   mz->free_attr_transition_unmovable_to_hybrid);
+	seq_printf(m, "    free_attr_transition_unmovable_or_hybrid_to_clean: %lu\n",
+		   mz->free_attr_transition_unmovable_or_hybrid_to_clean);
+	seq_printf(m, "    free_attr_blocked_by_remaining_unmovable: %lu\n",
+		   mz->free_attr_blocked_by_remaining_unmovable);
+	seq_printf(m, "    free_attr_no_pageblock_class_change: %lu\n",
+		   mz->free_attr_no_pageblock_class_change);
+	seq_printf(m, "    offwindow_free_attr_observed: %lu\n",
+		   mz->offwindow_free_attr_observed);
+	seq_printf(m, "    offwindow_free_attr_pcp_sampled: %lu\n",
+		   mz->offwindow_free_attr_pcp_sampled);
+	seq_printf(m, "    offwindow_free_attr_non_pcp_or_unsampled: %lu\n",
+		   mz->offwindow_free_attr_non_pcp_or_unsampled);
+	seq_printf(m, "    offwindow_free_attr_transition_hybrid_to_lighter: %lu\n",
+		   mz->offwindow_free_attr_transition_hybrid_to_lighter);
+	seq_printf(m, "    offwindow_free_attr_transition_hybrid_to_clean: %lu\n",
+		   mz->offwindow_free_attr_transition_hybrid_to_clean);
+	seq_printf(m, "    offwindow_free_attr_transition_unmovable_to_hybrid: %lu\n",
+		   mz->offwindow_free_attr_transition_unmovable_to_hybrid);
+	seq_printf(m, "    offwindow_free_attr_transition_unmovable_or_hybrid_to_clean: %lu\n",
+		   mz->offwindow_free_attr_transition_unmovable_or_hybrid_to_clean);
+	seq_printf(m, "    offwindow_free_attr_blocked_by_remaining_unmovable: %lu\n",
+		   mz->offwindow_free_attr_blocked_by_remaining_unmovable);
+	seq_printf(m, "    offwindow_free_attr_no_pageblock_class_change: %lu\n",
+		   mz->offwindow_free_attr_no_pageblock_class_change);
+	seq_printf(m, "    offwindow_free_attr_gate_all_off: %lu\n",
+		   mz->offwindow_free_attr_gate_all_off);
+	seq_printf(m, "    offwindow_free_attr_gate_pcp_only: %lu\n",
+		   mz->offwindow_free_attr_gate_pcp_only);
+	seq_printf(m, "    offwindow_free_attr_gate_other_policy: %lu\n",
+		   mz->offwindow_free_attr_gate_other_policy);
 	seq_printf(m, "    bulk_unmovable_order0: %lu\n",
 		   mz->bulk_unmovable_order0);
 	seq_printf(m, "    bulk_unmovable_order_gt0: %lu\n",
@@ -3159,8 +3481,10 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_bestfit_enabled));
 	seq_printf(m, " window_bestfit_pcp_refill=%d",
 		   READ_ONCE(madoki_window_bestfit_pcp_refill_enabled));
-	seq_printf(m, " window_unmovable_prefer=%d phase=4B\n",
+	seq_printf(m, " window_unmovable_prefer=%d",
 		   READ_ONCE(madoki_window_unmovable_prefer_enabled));
+	seq_printf(m, " source_attribution=%d phase=4B\n",
+		   READ_ONCE(madoki_source_attribution_enabled));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
 	seq_printf(m, "  dma32_zone_skips: %lu\n", totals.dma32_zone_skips);
@@ -3326,6 +3650,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_unmovable_prefer_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_unmovable_prefer_enabled);
+	debugfs_create_bool("source_attribution_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_source_attribution_enabled);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
@@ -3336,6 +3663,8 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_check_fops);
 	debugfs_create_file("density", 0444, madoki_debug_root, NULL,
 			    &madoki_density_fops);
+	debugfs_create_file("quality", 0444, madoki_debug_root, NULL,
+			    &madoki_quality_fops);
 	return 0;
 }
 
