@@ -2298,6 +2298,8 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    last_result: %s\n",
 		   madoki_debug_boundary_evac_result(
 			   mz->last_boundary_evac_result));
+	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
+		   mz->window_movable_scan_cursor_pfn);
 	seq_putc(m, '\n');
 	spin_unlock_irqrestore(mz->lock, flags);
 }
@@ -2329,7 +2331,7 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_movable_evict_dryrun));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
-	seq_printf(m, " window_movable_evict_batch_pages=%u phase=4B+70\n",
+	seq_printf(m, " window_movable_evict_batch_pages=%u phase=4B+70B-r2\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -3418,8 +3420,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_scan_attempted);
 	seq_printf(m, "    window_movable_scan_pages_seen: %lu\n",
 		   mz->window_movable_scan_pages_seen);
+	seq_printf(m, "    window_movable_source_candidate_lru_base: %lu\n",
+		   mz->window_movable_source_candidate_lru_base);
 	seq_printf(m, "    window_movable_source_isolated: %lu\n",
 		   mz->window_movable_source_isolated);
+	seq_printf(m, "    window_movable_source_isolate_failed: %lu\n",
+		   mz->window_movable_source_isolate_failed);
 	seq_printf(m, "    window_movable_target_isolated: %lu\n",
 		   mz->window_movable_target_isolated);
 	seq_printf(m, "    window_movable_migrate_success: %lu\n",
@@ -3438,14 +3444,30 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_aborted_contended);
 	seq_printf(m, "    window_movable_skipped_thp: %lu\n",
 		   mz->window_movable_skipped_thp);
+	seq_printf(m, "    window_movable_skipped_compound: %lu\n",
+		   mz->window_movable_skipped_compound);
 	seq_printf(m, "    window_movable_skipped_pinned: %lu\n",
 		   mz->window_movable_skipped_pinned);
+	seq_printf(m, "    window_movable_skipped_unevictable: %lu\n",
+		   mz->window_movable_skipped_unevictable);
+	seq_printf(m, "    window_movable_skipped_non_lru: %lu\n",
+		   mz->window_movable_skipped_non_lru);
+	seq_printf(m, "    window_movable_skipped_not_movable_pageblock: %lu\n",
+		   mz->window_movable_skipped_not_movable_pageblock);
+	seq_printf(m, "    window_movable_skipped_free: %lu\n",
+		   mz->window_movable_skipped_free);
+	seq_printf(m, "    window_movable_skipped_reserved: %lu\n",
+		   mz->window_movable_skipped_reserved);
+	seq_printf(m, "    window_movable_skipped_offline: %lu\n",
+		   mz->window_movable_skipped_offline);
 	seq_printf(m, "    window_movable_skipped_dirty_writeback: %lu\n",
 		   mz->window_movable_skipped_dirty_writeback);
 	seq_printf(m, "    window_movable_skipped_unmovable: %lu\n",
 		   mz->window_movable_skipped_unmovable);
 	seq_printf(m, "    window_movable_target_inside_window_rejected: %lu\n",
 		   mz->window_movable_target_inside_window_rejected);
+	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
+		   mz->window_movable_scan_cursor_pfn);
 	seq_puts(m, "  dryrun:\n");
 	seq_printf(m, "    enabled: %d\n", READ_ONCE(madoki_dryrun_enabled));
 	seq_printf(m, "    requests: %lu\n", mz->dryrun_requests);
@@ -3532,7 +3554,7 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_movable_evict_dryrun));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
-	seq_printf(m, " window_movable_evict_batch_pages=%u phase=4B+70\n",
+	seq_printf(m, " window_movable_evict_batch_pages=%u phase=4B+70B-r2\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);

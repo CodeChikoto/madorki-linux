@@ -56,6 +56,7 @@
 #include <linux/lockdep.h>
 #include <linux/psi.h>
 #include <linux/khugepaged.h>
+#include <linux/huge_mm.h>
 #include <linux/delayacct.h>
 #include <linux/cacheinfo.h>
 #include <linux/pgalloc_tag.h>
@@ -1347,7 +1348,9 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->allocations_served_after_evac = 0;
 	mz->window_movable_scan_attempted = 0;
 	mz->window_movable_scan_pages_seen = 0;
+	mz->window_movable_source_candidate_lru_base = 0;
 	mz->window_movable_source_isolated = 0;
+	mz->window_movable_source_isolate_failed = 0;
 	mz->window_movable_target_isolated = 0;
 	mz->window_movable_migrate_success = 0;
 	mz->window_movable_migrate_failed = 0;
@@ -1357,10 +1360,18 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_movable_budget_exhausted = 0;
 	mz->window_movable_aborted_contended = 0;
 	mz->window_movable_skipped_thp = 0;
+	mz->window_movable_skipped_compound = 0;
 	mz->window_movable_skipped_pinned = 0;
+	mz->window_movable_skipped_unevictable = 0;
+	mz->window_movable_skipped_non_lru = 0;
+	mz->window_movable_skipped_not_movable_pageblock = 0;
+	mz->window_movable_skipped_free = 0;
+	mz->window_movable_skipped_reserved = 0;
+	mz->window_movable_skipped_offline = 0;
 	mz->window_movable_skipped_dirty_writeback = 0;
 	mz->window_movable_skipped_unmovable = 0;
 	mz->window_movable_target_inside_window_rejected = 0;
+	mz->window_movable_scan_cursor_pfn = 0;
 	mz->last_expand_pageblocks = 0;
 	mz->last_shrink_pageblocks = 0;
 	__madoki_clear_last_boundary_evac(mz);
@@ -9712,7 +9723,9 @@ static int madoki_wbf_pcp_refill_bulk(struct zone *zone, unsigned int order,
 struct madoki_window_movable_evict_stats {
 	unsigned long scan_attempted;
 	unsigned long scan_pages_seen;
+	unsigned long source_candidate_lru_base;
 	unsigned long source_isolated;
+	unsigned long source_isolate_failed;
 	unsigned long target_isolated;
 	unsigned long migrate_success;
 	unsigned long migrate_failed;
@@ -9722,7 +9735,14 @@ struct madoki_window_movable_evict_stats {
 	unsigned long budget_exhausted;
 	unsigned long aborted_contended;
 	unsigned long skipped_thp;
+	unsigned long skipped_compound;
 	unsigned long skipped_pinned;
+	unsigned long skipped_unevictable;
+	unsigned long skipped_non_lru;
+	unsigned long skipped_not_movable_pageblock;
+	unsigned long skipped_free;
+	unsigned long skipped_reserved;
+	unsigned long skipped_offline;
 	unsigned long skipped_dirty_writeback;
 	unsigned long skipped_unmovable;
 	unsigned long target_inside_window_rejected;
@@ -9744,7 +9764,11 @@ static void madoki_evict_add_stats(struct madoki_zone *mz,
 	spin_lock_irqsave(mz->lock, flags);
 	mz->window_movable_scan_attempted += stats->scan_attempted;
 	mz->window_movable_scan_pages_seen += stats->scan_pages_seen;
+	mz->window_movable_source_candidate_lru_base +=
+		stats->source_candidate_lru_base;
 	mz->window_movable_source_isolated += stats->source_isolated;
+	mz->window_movable_source_isolate_failed +=
+		stats->source_isolate_failed;
 	mz->window_movable_target_isolated += stats->target_isolated;
 	mz->window_movable_migrate_success += stats->migrate_success;
 	mz->window_movable_migrate_failed += stats->migrate_failed;
@@ -9754,7 +9778,15 @@ static void madoki_evict_add_stats(struct madoki_zone *mz,
 	mz->window_movable_budget_exhausted += stats->budget_exhausted;
 	mz->window_movable_aborted_contended += stats->aborted_contended;
 	mz->window_movable_skipped_thp += stats->skipped_thp;
+	mz->window_movable_skipped_compound += stats->skipped_compound;
 	mz->window_movable_skipped_pinned += stats->skipped_pinned;
+	mz->window_movable_skipped_unevictable += stats->skipped_unevictable;
+	mz->window_movable_skipped_non_lru += stats->skipped_non_lru;
+	mz->window_movable_skipped_not_movable_pageblock +=
+		stats->skipped_not_movable_pageblock;
+	mz->window_movable_skipped_free += stats->skipped_free;
+	mz->window_movable_skipped_reserved += stats->skipped_reserved;
+	mz->window_movable_skipped_offline += stats->skipped_offline;
 	mz->window_movable_skipped_dirty_writeback +=
 		stats->skipped_dirty_writeback;
 	mz->window_movable_skipped_unmovable += stats->skipped_unmovable;
@@ -9976,6 +10008,33 @@ madoki_evict_count_seen(struct madoki_window_movable_evict_stats *stats,
 	return seen;
 }
 
+static bool madoki_evict_source_pageblock_movable(struct page *page,
+						  unsigned long pfn)
+{
+	return is_migrate_movable(get_pfnblock_migratetype(page, pfn));
+}
+
+static unsigned long madoki_evict_clamp_cursor(unsigned long cursor,
+					       unsigned long start_pfn,
+					       unsigned long end_pfn)
+{
+	if (cursor < start_pfn || cursor >= end_pfn)
+		return start_pfn;
+
+	return cursor;
+}
+
+static void madoki_evict_advance_cursor_locked(struct madoki_zone *mz,
+					       unsigned long start_pfn,
+					       unsigned long end_pfn,
+					       unsigned long scan_pfn)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->window_movable_scan_cursor_pfn =
+		madoki_evict_clamp_cursor(scan_pfn, start_pfn, end_pfn);
+}
+
 static int
 madoki_evict_collect_sources(struct zone *zone, unsigned long end_pfn,
 			     bool dryrun, unsigned long batch_pages,
@@ -9993,99 +10052,130 @@ madoki_evict_collect_sources(struct zone *zone, unsigned long end_pfn,
 		struct page *page;
 		unsigned long nr_pages = 1;
 		unsigned long next_pfn;
+		unsigned long seen;
 		bool isolated;
+		bool movable_pageblock;
 
 		page = pfn_to_online_page(pfn);
 		if (!page || page_zone(page) != zone) {
-			madoki_evict_count_seen(stats, 1, remaining_budget);
+			seen = madoki_evict_count_seen(stats, 1,
+						       remaining_budget);
+			stats->skipped_offline += seen;
 			pfn++;
 			continue;
 		}
 
-			if (PageBuddy(page)) {
-				unsigned int order = buddy_order_unsafe(page);
+		if (PageBuddy(page)) {
+			unsigned int order = buddy_order_unsafe(page);
 
-				if (order <= MAX_PAGE_ORDER)
-					nr_pages = min(1UL << order, end_pfn - pfn);
-				madoki_evict_count_seen(stats, nr_pages,
-							remaining_budget);
-				pfn += nr_pages;
-				continue;
-			}
-
-		if (PageTail(page)) {
-			struct page *head = compound_head(page);
-			unsigned long head_pfn = page_to_pfn(head);
-
-			nr_pages = min(compound_nr(head) - (pfn - head_pfn),
-				       end_pfn - pfn);
-			nr_pages = madoki_evict_count_seen(stats, nr_pages,
-							   remaining_budget);
-			stats->skipped_thp += nr_pages;
+			if (order <= MAX_PAGE_ORDER)
+				nr_pages = min(1UL << order, end_pfn - pfn);
+			seen = madoki_evict_count_seen(stats, nr_pages,
+						       remaining_budget);
+			stats->skipped_free += seen;
 			pfn += nr_pages;
 			continue;
 		}
 
-			folio = folio_get_nontail_page(page);
-			if (!folio) {
-				madoki_evict_count_seen(stats, 1, remaining_budget);
-				stats->skipped_unmovable++;
-				pfn++;
-				continue;
+		folio = page_folio(page);
+		if (!folio_try_get(folio)) {
+			seen = madoki_evict_count_seen(stats, 1,
+						       remaining_budget);
+			stats->skipped_unmovable += seen;
+			pfn++;
+			continue;
+		}
+		if (unlikely(page_folio(page) != folio)) {
+			seen = madoki_evict_count_seen(stats, 1,
+						       remaining_budget);
+			stats->skipped_compound += seen;
+			folio_put(folio);
+			pfn++;
+			continue;
 		}
 
 		next_pfn = folio_pfn(folio) + folio_nr_pages(folio);
 		if (next_pfn <= pfn)
 			next_pfn = pfn + 1;
 		nr_pages = min(next_pfn - pfn, end_pfn - pfn);
-		nr_pages = madoki_evict_count_seen(stats, nr_pages,
-						   remaining_budget);
-
-		if (folio_test_large(folio)) {
-			stats->skipped_thp += nr_pages;
-			goto next;
-		}
+		seen = madoki_evict_count_seen(stats, nr_pages,
+					       remaining_budget);
 
 		if (folio_is_zone_device(folio) ||
 		    folio_test_reserved(folio) ||
-		    folio_test_offline(folio) ||
 		    folio_test_hwpoison(folio) ||
 		    folio_test_slab(folio) ||
 		    folio_test_hugetlb(folio)) {
-			stats->skipped_unmovable += nr_pages;
+			stats->skipped_reserved += seen;
+			goto next;
+		}
+
+		if (folio_test_offline(folio)) {
+			stats->skipped_offline += seen;
+			goto next;
+		}
+
+		movable_pageblock = madoki_evict_source_pageblock_movable(page,
+									  pfn);
+		if (folio_test_large(folio)) {
+			/*
+			 * THP and non-THP compound migration/splitting is
+			 * deferred.  Count LRU/movable compound folios as
+			 * movable contamination candidates, but do not isolate
+			 * them until the target callback grows folio-order
+			 * target allocation.
+			 */
+			if (movable_pageblock &&
+			    (folio_test_lru(folio) || folio_test_movable(folio)))
+				*candidate_pages += seen;
+			if (folio_test_pmd_mappable(folio))
+				stats->skipped_thp += seen;
+			else
+				stats->skipped_compound += seen;
+			goto next;
+		}
+
+		if (!movable_pageblock) {
+			stats->skipped_not_movable_pageblock += seen;
 			goto next;
 		}
 
 		if (folio_maybe_dma_pinned(folio)) {
-			stats->skipped_pinned += nr_pages;
+			stats->skipped_pinned += seen;
+			goto next;
+		}
+
+		if (folio_test_unevictable(folio)) {
+			stats->skipped_unevictable += seen;
 			goto next;
 		}
 
 		if (folio_test_dirty(folio) || folio_test_writeback(folio)) {
-			stats->skipped_dirty_writeback += nr_pages;
+			stats->skipped_dirty_writeback += seen;
 			goto next;
 		}
 
-		if (!folio_test_lru(folio) && !folio_test_movable(folio)) {
-			stats->skipped_unmovable += nr_pages;
+		if (!folio_test_lru(folio)) {
+			stats->skipped_non_lru += seen;
 			goto next;
 		}
 
-		*candidate_pages += nr_pages;
+		stats->source_candidate_lru_base += seen;
+		*candidate_pages += seen;
 		if (dryrun)
 			goto next;
 
-		if (*isolated_pages + nr_pages > batch_pages)
+		if (*isolated_pages + seen > batch_pages)
 			goto next;
 
 		isolated = isolate_folio_to_list(folio, sources);
 		folio_put(folio);
 		if (!isolated) {
-			stats->skipped_unmovable += nr_pages;
+			stats->source_isolate_failed += seen;
 			goto advance;
 		}
 
-		*isolated_pages += nr_pages;
+		*isolated_pages += seen;
 		if (*isolated_pages >= batch_pages) {
 			pfn = next_pfn;
 			break;
@@ -10095,7 +10185,10 @@ madoki_evict_collect_sources(struct zone *zone, unsigned long end_pfn,
 next:
 		folio_put(folio);
 advance:
-		pfn = next_pfn;
+		if (seen < nr_pages)
+			pfn += seen;
+		else
+			pfn = next_pfn;
 		cond_resched();
 	}
 
@@ -10111,12 +10204,14 @@ static void madoki_window_movable_evict_zone(struct zone *zone, bool dryrun,
 	struct madoki_window_movable_evict_stats stats = {
 		.scan_attempted = 1,
 	};
-	unsigned long scan_pfn, end_pfn;
+	unsigned long scan_pfn, window_start_pfn, window_end_pfn;
+	unsigned long cursor_start_pfn;
 	unsigned long ignored_pfn;
 	unsigned long flags;
 	unsigned long total_candidates = 0;
 	unsigned long total_isolated = 0;
 	bool lru_disabled = false;
+	bool wrapped = false;
 
 	spin_lock_irqsave(mz->lock, flags);
 	if (!mz->initialized || mz->window_empty) {
@@ -10125,9 +10220,14 @@ static void madoki_window_movable_evict_zone(struct zone *zone, bool dryrun,
 		madoki_evict_add_stats(mz, &stats);
 		return;
 	}
-	madoki_pageblock_pfn_range(mz, mz->window_left_pb, &scan_pfn, &end_pfn);
+	madoki_pageblock_pfn_range(mz, mz->window_left_pb,
+				   &window_start_pfn, &ignored_pfn);
 	madoki_pageblock_pfn_range(mz, mz->window_right_pb, &ignored_pfn,
-				   &end_pfn);
+				   &window_end_pfn);
+	scan_pfn = madoki_evict_clamp_cursor(mz->window_movable_scan_cursor_pfn,
+					     window_start_pfn, window_end_pfn);
+	mz->window_movable_scan_cursor_pfn = scan_pfn;
+	cursor_start_pfn = scan_pfn;
 	spin_unlock_irqrestore(mz->lock, flags);
 
 	if (!dryrun) {
@@ -10135,16 +10235,27 @@ static void madoki_window_movable_evict_zone(struct zone *zone, bool dryrun,
 		lru_disabled = true;
 	}
 
-	while (scan_pfn < end_pfn && *remaining_budget) {
+	while (*remaining_budget) {
 		struct madoki_window_movable_evict_control ctl;
 		LIST_HEAD(sources);
 		unsigned long isolated_pages = 0;
 		unsigned long candidate_pages = 0;
 		unsigned long failed_pages;
+		unsigned long segment_end_pfn;
 		unsigned int migrated_pages = 0;
 		int ret;
 
-		ret = madoki_evict_collect_sources(zone, end_pfn, dryrun,
+		segment_end_pfn = wrapped ? cursor_start_pfn : window_end_pfn;
+		if (scan_pfn >= segment_end_pfn) {
+			if (!wrapped && cursor_start_pfn > window_start_pfn) {
+				scan_pfn = window_start_pfn;
+				wrapped = true;
+				continue;
+			}
+			break;
+		}
+
+		ret = madoki_evict_collect_sources(zone, segment_end_pfn, dryrun,
 						   batch_pages, &scan_pfn,
 						   remaining_budget, &sources,
 						   &isolated_pages,
@@ -10196,12 +10307,31 @@ static void madoki_window_movable_evict_zone(struct zone *zone, bool dryrun,
 
 		if (!list_empty(&ctl.targets))
 			madoki_evict_free_target_list(&ctl.targets);
+
+		if (scan_pfn >= segment_end_pfn &&
+		    !wrapped && cursor_start_pfn > window_start_pfn) {
+			scan_pfn = window_start_pfn;
+			wrapped = true;
+		}
 	}
 
 	if (lru_disabled)
 		lru_cache_enable();
 
-	if (scan_pfn < end_pfn && !*remaining_budget)
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized && !mz->window_empty) {
+		unsigned long current_start_pfn, current_end_pfn;
+
+		madoki_pageblock_pfn_range(mz, mz->window_left_pb,
+					   &current_start_pfn, &ignored_pfn);
+		madoki_pageblock_pfn_range(mz, mz->window_right_pb,
+					   &ignored_pfn, &current_end_pfn);
+		madoki_evict_advance_cursor_locked(mz, current_start_pfn,
+						   current_end_pfn, scan_pfn);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	if (*remaining_budget == 0)
 		stats.budget_exhausted++;
 	if (!total_candidates && !total_isolated)
 		stats.no_source++;
@@ -10216,7 +10346,7 @@ int madoki_window_movable_evict_once(void)
 	bool dryrun = READ_ONCE(madoki_window_movable_evict_dryrun);
 	pg_data_t *pgdat;
 
-	if (!dryrun && !enabled)
+	if (!enabled)
 		return 0;
 
 	budget = min_t(unsigned long,

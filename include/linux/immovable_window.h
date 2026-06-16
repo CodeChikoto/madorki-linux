@@ -1152,8 +1152,12 @@ struct madoki_zone {
 	/* #70A: manual movable-evacuation scans of the Madoki window. */
 	unsigned long window_movable_scan_pages_seen;
 	/* #70A: base pages scanned inside the Madoki window. */
+	unsigned long window_movable_source_candidate_lru_base;
+	/* #70B-r2: base LRU pages in movable/CMA pageblocks seen as sources. */
 	unsigned long window_movable_source_isolated;
 	/* #70B: movable source base pages isolated from the Madoki window. */
+	unsigned long window_movable_source_isolate_failed;
+	/* #70B-r2: source base pages that failed isolation. */
 	unsigned long window_movable_target_isolated;
 	/* #70B: outside-window target base pages isolated for migration. */
 	unsigned long window_movable_migrate_success;
@@ -1172,14 +1176,30 @@ struct madoki_zone {
 	/* #70B: manual evacuation aborted after lock contention. */
 	unsigned long window_movable_skipped_thp;
 	/* #70A/#70B: large/THP source base pages skipped. */
+	unsigned long window_movable_skipped_compound;
+	/* #70B-r2: non-THP compound source base pages skipped. */
 	unsigned long window_movable_skipped_pinned;
 	/* #70A/#70B: source base pages skipped because they may be pinned. */
+	unsigned long window_movable_skipped_unevictable;
+	/* #70B-r2: source base pages skipped because they are unevictable. */
+	unsigned long window_movable_skipped_non_lru;
+	/* #70B-r2: source base pages skipped because they are not LRU pages. */
+	unsigned long window_movable_skipped_not_movable_pageblock;
+	/* #70B-r2: source base pages skipped by pageblock migratetype. */
+	unsigned long window_movable_skipped_free;
+	/* #70B-r2: free base pages seen inside the window. */
+	unsigned long window_movable_skipped_reserved;
+	/* #70B-r2: reserved/special source base pages skipped. */
+	unsigned long window_movable_skipped_offline;
+	/* #70B-r2: offline or out-of-zone source PFNs skipped. */
 	unsigned long window_movable_skipped_dirty_writeback;
 	/* #70A/#70B: dirty or writeback source base pages skipped. */
 	unsigned long window_movable_skipped_unmovable;
 	/* #70A/#70B: source base pages rejected as currently unmovable. */
 	unsigned long window_movable_target_inside_window_rejected;
 	/* #70B: target free-list candidates rejected for overlapping the window. */
+	unsigned long window_movable_scan_cursor_pfn;
+	/* #70B-r2: next manual source-scan PFN cursor, observability only. */
 	u32 last_expand_pageblocks;
 	/* Number of pageblocks added by the last successful expansion. */
 	u32 last_shrink_pageblocks;
