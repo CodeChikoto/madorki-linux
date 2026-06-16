@@ -1148,6 +1148,38 @@ struct madoki_zone {
 	/* Off-window fallbacks taken after a boundary-evacuation attempt failed. */
 	unsigned long allocations_served_after_evac;
 	/* Real unmovable allocations satisfied from evacuated window area. */
+	unsigned long window_movable_scan_attempted;
+	/* #70A: manual movable-evacuation scans of the Madoki window. */
+	unsigned long window_movable_scan_pages_seen;
+	/* #70A: base pages scanned inside the Madoki window. */
+	unsigned long window_movable_source_isolated;
+	/* #70B: movable source base pages isolated from the Madoki window. */
+	unsigned long window_movable_target_isolated;
+	/* #70B: outside-window target base pages isolated for migration. */
+	unsigned long window_movable_migrate_success;
+	/* #70B: source base pages migrated out of the Madoki window. */
+	unsigned long window_movable_migrate_failed;
+	/* #70B: source base pages not migrated by a manual evacuation run. */
+	unsigned long window_movable_putback;
+	/* #70B: isolated source base pages returned after evacuation failure. */
+	unsigned long window_movable_no_source;
+	/* #70A: scans that found no bounded movable source page. */
+	unsigned long window_movable_no_target;
+	/* #70B: batches that could not collect enough outside-window targets. */
+	unsigned long window_movable_budget_exhausted;
+	/* #70A/#70B: scans stopped by the configured page budget. */
+	unsigned long window_movable_aborted_contended;
+	/* #70B: manual evacuation aborted after lock contention. */
+	unsigned long window_movable_skipped_thp;
+	/* #70A/#70B: large/THP source base pages skipped. */
+	unsigned long window_movable_skipped_pinned;
+	/* #70A/#70B: source base pages skipped because they may be pinned. */
+	unsigned long window_movable_skipped_dirty_writeback;
+	/* #70A/#70B: dirty or writeback source base pages skipped. */
+	unsigned long window_movable_skipped_unmovable;
+	/* #70A/#70B: source base pages rejected as currently unmovable. */
+	unsigned long window_movable_target_inside_window_rejected;
+	/* #70B: target free-list candidates rejected for overlapping the window. */
 	u32 last_expand_pageblocks;
 	/* Number of pageblocks added by the last successful expansion. */
 	u32 last_shrink_pageblocks;
