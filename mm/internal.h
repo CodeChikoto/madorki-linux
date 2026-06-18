@@ -97,6 +97,7 @@ extern bool madoki_window_unmovable_prefer_enabled;
 extern bool madoki_source_attribution_enabled;
 extern bool madoki_window_movable_evict_enabled;
 extern bool madoki_window_movable_evict_dryrun;
+extern bool madoki_window_movable_exclude_enabled;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,

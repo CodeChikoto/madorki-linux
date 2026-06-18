@@ -1200,6 +1200,60 @@ struct madoki_zone {
 	/* #70B: target free-list candidates rejected for overlapping the window. */
 	unsigned long window_movable_scan_cursor_pfn;
 	/* #70B-r2: next manual source-scan PFN cursor, observability only. */
+	unsigned long window_pageblock_type_seen_movable;
+	/* #71B: in-window pageblock type-set observations to MOVABLE. */
+	unsigned long window_pageblock_type_seen_unmovable;
+	/* #71B: in-window pageblock type-set observations to UNMOVABLE. */
+	unsigned long window_pageblock_type_seen_reclaimable;
+	/* #71B: in-window pageblock type-set observations to RECLAIMABLE. */
+	unsigned long window_pageblock_type_seen_cma;
+	/* #71B: in-window pageblock type-set observations to CMA. */
+	unsigned long window_pageblock_type_changed_to_movable;
+	/* #71B: in-window non-MOVABLE to MOVABLE type-set observations. */
+	unsigned long window_pageblock_type_change_to_movable_blocked;
+	/* #71B: future guard counter; remains zero until guard policy exists. */
+	unsigned long window_pageblock_type_reprotected;
+	/* #71B: future guard counter; remains zero until guard policy exists. */
+	unsigned long window_pageblock_type_outside_window_ignored;
+	/* #71B: managed pageblock type-set observations outside the window. */
+	unsigned long window_movable_alloc_candidate_inside;
+	/* #72A: movable allocation candidates overlapping the window. */
+	unsigned long window_movable_alloc_candidate_outside;
+	/* #72A: movable allocation candidates outside the window. */
+	unsigned long window_movable_alloc_inside_would_block;
+	/* #72A: in-window movable candidates that a future guard would block. */
+	unsigned long window_movable_alloc_pcp_inside;
+	/* #72A: PCP-pop movable candidates overlapping the window. */
+	unsigned long window_movable_alloc_bulk_inside;
+	/* #72A: bulk-refill movable candidates overlapping the window. */
+	unsigned long window_movable_alloc_fallback_inside;
+	/* #72A: fallback movable candidates overlapping the window. */
+	unsigned long window_movable_alloc_fallback_outside;
+	/* #72A: fallback movable candidates outside the window. */
+	unsigned long window_movable_alloc_highorder_inside;
+	/* #72A: high-order movable candidates overlapping the window. */
+	unsigned long window_movable_alloc_overlap_inside;
+	/* #72A: selected movable PFN ranges overlapping the window. */
+	unsigned long window_movable_alloc_non_movable_ignored;
+	/* #72A: non-MOVABLE allocation candidates ignored by this observer. */
+	unsigned long window_movable_alloc_zone_unmanaged_ignored;
+	/* #72A: MOVABLE candidates ignored because the zone is unmanaged. */
+	unsigned long window_movable_alloc_inside_blocked;
+	/* #72B1: in-window movable candidates rejected by the gate. */
+	unsigned long window_movable_alloc_outside_selected_after_block;
+	/* #72B1: outside-window movable candidate selected after a reject. */
+	unsigned long window_movable_alloc_no_outside_candidate;
+	/* #72B1: no outside-window replacement found within bounded search. */
+	unsigned long window_movable_alloc_inside_emergency_allowed;
+	/* #72B1: explicit emergency allows; remains zero by default. */
+	unsigned long window_movable_alloc_pcp_inside_blocked;
+	/* #72B1: PCP-pop in-window movable candidates rejected. */
+	unsigned long window_movable_alloc_bulk_inside_blocked;
+	/* #72B1: bulk-refill in-window movable candidates rejected. */
+	unsigned long window_movable_alloc_pcp_retry_outside_success;
+	/* #72B1: PCP-pop outside replacement selected after a reject. */
+	unsigned long window_movable_alloc_bulk_retry_outside_success;
+	/* #72B1: bulk-refill outside replacement selected after a reject. */
 	u32 last_expand_pageblocks;
 	/* Number of pageblocks added by the last successful expansion. */
 	u32 last_shrink_pageblocks;
