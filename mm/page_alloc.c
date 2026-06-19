@@ -470,6 +470,7 @@ bool madoki_source_attribution_enabled __read_mostly;
 bool madoki_window_movable_evict_enabled __read_mostly;
 bool madoki_window_movable_evict_dryrun __read_mostly = true;
 bool madoki_window_movable_exclude_enabled __read_mostly;
+bool madoki_window_pageblock_guard_enabled __read_mostly;
 u32 madoki_window_movable_evict_budget_pages __read_mostly = 512;
 u32 madoki_window_movable_evict_batch_pages __read_mostly = 64;
 
@@ -857,15 +858,25 @@ static void madoki_note_pageblock_migratetype_set(struct page *page,
 	struct zone *zone = page_zone(page);
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long pfn = page_to_pfn(page);
+	bool guard_enabled = READ_ONCE(madoki_window_pageblock_guard_enabled);
 	unsigned long flags;
 	u32 pb;
 
-	if (!madoki_managed_zone(zone))
+	if (!madoki_managed_zone(zone)) {
+		if (guard_enabled) {
+			spin_lock_irqsave(mz->lock, flags);
+			mz->window_pageblock_guard_would_skip_unmanaged_zone++;
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
 		return;
+	}
 
 	spin_lock_irqsave(mz->lock, flags);
-	if (!mz->initialized)
+	if (!mz->initialized) {
+		if (guard_enabled)
+			mz->window_pageblock_guard_would_skip_outside_window++;
 		goto out;
+	}
 
 	madoki_mark_intervals_dirty_locked(mz);
 
@@ -889,10 +900,37 @@ static void madoki_note_pageblock_migratetype_set(struct page *page,
 	if (old_mt != MIGRATE_MOVABLE && new_mt == MIGRATE_MOVABLE)
 		mz->window_pageblock_type_changed_to_movable++;
 
+	if (!guard_enabled)
+		goto out;
+
+	if (new_mt == MIGRATE_MOVABLE) {
+		mz->window_pageblock_guard_seen_movable++;
+		mz->window_pageblock_guard_would_reprotect_movable++;
+	} else if (new_mt == MIGRATE_UNMOVABLE) {
+		mz->window_pageblock_guard_seen_unmovable++;
+	} else if (new_mt == MIGRATE_RECLAIMABLE) {
+		mz->window_pageblock_guard_seen_reclaimable++;
+	} else if (is_migrate_cma(new_mt)) {
+		mz->window_pageblock_guard_seen_cma++;
+		mz->window_pageblock_guard_would_skip_cma++;
+	} else if (new_mt == MIGRATE_HIGHATOMIC) {
+		mz->window_pageblock_guard_seen_highatomic++;
+		mz->window_pageblock_guard_would_skip_highatomic++;
+#ifdef CONFIG_MEMORY_ISOLATION
+	} else if (new_mt == MIGRATE_ISOLATE) {
+		mz->window_pageblock_guard_seen_isolate++;
+		mz->window_pageblock_guard_would_skip_isolate++;
+#endif
+	} else {
+		mz->window_pageblock_guard_seen_other++;
+	}
+
 	goto out;
 
 outside_window:
 	mz->window_pageblock_type_outside_window_ignored++;
+	if (guard_enabled)
+		mz->window_pageblock_guard_would_skip_outside_window++;
 out:
 	spin_unlock_irqrestore(mz->lock, flags);
 }
@@ -1682,6 +1720,19 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_pageblock_type_change_to_movable_blocked = 0;
 	mz->window_pageblock_type_reprotected = 0;
 	mz->window_pageblock_type_outside_window_ignored = 0;
+	mz->window_pageblock_guard_seen_movable = 0;
+	mz->window_pageblock_guard_seen_unmovable = 0;
+	mz->window_pageblock_guard_seen_reclaimable = 0;
+	mz->window_pageblock_guard_seen_cma = 0;
+	mz->window_pageblock_guard_seen_isolate = 0;
+	mz->window_pageblock_guard_seen_highatomic = 0;
+	mz->window_pageblock_guard_seen_other = 0;
+	mz->window_pageblock_guard_would_reprotect_movable = 0;
+	mz->window_pageblock_guard_would_skip_cma = 0;
+	mz->window_pageblock_guard_would_skip_isolate = 0;
+	mz->window_pageblock_guard_would_skip_highatomic = 0;
+	mz->window_pageblock_guard_would_skip_unmanaged_zone = 0;
+	mz->window_pageblock_guard_would_skip_outside_window = 0;
 	mz->window_movable_alloc_candidate_inside = 0;
 	mz->window_movable_alloc_candidate_outside = 0;
 	mz->window_movable_alloc_inside_would_block = 0;

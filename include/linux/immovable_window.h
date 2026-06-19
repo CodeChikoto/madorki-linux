@@ -1216,6 +1216,32 @@ struct madoki_zone {
 	/* #71B: future guard counter; remains zero until guard policy exists. */
 	unsigned long window_pageblock_type_outside_window_ignored;
 	/* #71B: managed pageblock type-set observations outside the window. */
+	unsigned long window_pageblock_guard_seen_movable;
+	/* #71C1: dry-run guard observations of in-window MOVABLE sets. */
+	unsigned long window_pageblock_guard_seen_unmovable;
+	/* #71C1: dry-run guard observations of in-window UNMOVABLE sets. */
+	unsigned long window_pageblock_guard_seen_reclaimable;
+	/* #71C1: dry-run guard observations of in-window RECLAIMABLE sets. */
+	unsigned long window_pageblock_guard_seen_cma;
+	/* #71C1: dry-run guard observations of in-window CMA sets. */
+	unsigned long window_pageblock_guard_seen_isolate;
+	/* #71C1: dry-run guard observations of in-window ISOLATE sets. */
+	unsigned long window_pageblock_guard_seen_highatomic;
+	/* #71C1: dry-run guard observations of in-window HIGHATOMIC sets. */
+	unsigned long window_pageblock_guard_seen_other;
+	/* #71C1: dry-run guard observations of other in-window type sets. */
+	unsigned long window_pageblock_guard_would_reprotect_movable;
+	/* #71C1: in-window MOVABLE sets a future guard would re-protect. */
+	unsigned long window_pageblock_guard_would_skip_cma;
+	/* #71C1: in-window CMA sets a future guard would leave alone. */
+	unsigned long window_pageblock_guard_would_skip_isolate;
+	/* #71C1: in-window ISOLATE sets a future guard would leave alone. */
+	unsigned long window_pageblock_guard_would_skip_highatomic;
+	/* #71C1: in-window HIGHATOMIC sets a future guard would leave alone. */
+	unsigned long window_pageblock_guard_would_skip_unmanaged_zone;
+	/* #71C1: guard observations skipped because the zone is unmanaged. */
+	unsigned long window_pageblock_guard_would_skip_outside_window;
+	/* #71C1: guard observations skipped outside the Madoki window. */
 	unsigned long window_movable_alloc_candidate_inside;
 	/* #72A: movable allocation candidates overlapping the window. */
 	unsigned long window_movable_alloc_candidate_outside;
