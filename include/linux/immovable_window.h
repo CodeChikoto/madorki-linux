@@ -1102,6 +1102,26 @@ struct madoki_zone {
 	/* #71C5: attempts with a scanned candidate rejected as special. */
 	unsigned long window_expand_scan_reject_zone_boundary;
 	/* #71C5: attempts with a scanned candidate rejected at zone boundary. */
+	unsigned long window_expand_boundary_candidate_checked;
+	/* #71C6: immediate boundary candidates checked after scan miss. */
+	unsigned long window_expand_boundary_candidate_eligible;
+	/* #71C6: immediate boundary candidates passing expand policy. */
+	unsigned long window_expand_boundary_candidate_free_suitable;
+	/* #71C6: boundary candidates with exact-order free buddy. */
+	unsigned long window_expand_boundary_candidate_selected;
+	/* #71C6: exact boundary candidates selected for counted expansion. */
+	unsigned long window_expand_boundary_candidate_reject_no_boundary;
+	/* #71C6: candidate checks skipped because no adjacent boundary exists. */
+	unsigned long window_expand_boundary_candidate_reject_not_eligible;
+	/* #71C6: immediate boundary failed expand policy. */
+	unsigned long window_expand_boundary_candidate_reject_wrong_migratetype;
+	/* #71C6: exact-order boundary buddy was on the wrong free list. */
+	unsigned long window_expand_boundary_candidate_reject_no_suitable_buddy;
+	/* #71C6: no exact-order free buddy in an eligible boundary. */
+	unsigned long window_expand_boundary_success;
+	/* #71C6: counted expansions selected by immediate boundary lookup. */
+	unsigned long window_expand_boundary_reprotect_reached;
+	/* #71C6: re-protect path reached after boundary candidate success. */
 	unsigned long window_expand_candidate_not_clean;
 	/* #47: expansion candidates rejected because pageblock was not clean. */
 	unsigned long window_expand_candidate_special_block;
@@ -1370,6 +1390,8 @@ struct madoki_zone {
 	/* #72B1: PCP-pop outside replacement selected after a reject. */
 	unsigned long window_movable_alloc_bulk_retry_outside_success;
 	/* #72B1: bulk-refill outside replacement selected after a reject. */
+	bool window_expand_boundary_reprotect_pending;
+	/* #71C6: transient marker for boundary expansion re-protect reach. */
 	u32 last_expand_pageblocks;
 	/* Number of pageblocks added by the last successful expansion. */
 	u32 last_shrink_pageblocks;

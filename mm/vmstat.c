@@ -3567,6 +3567,26 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_scan_reject_special);
 	seq_printf(m, "    window_expand_scan_reject_zone_boundary: %lu\n",
 		   mz->window_expand_scan_reject_zone_boundary);
+	seq_printf(m, "    window_expand_boundary_candidate_checked: %lu\n",
+		   mz->window_expand_boundary_candidate_checked);
+	seq_printf(m, "    window_expand_boundary_candidate_eligible: %lu\n",
+		   mz->window_expand_boundary_candidate_eligible);
+	seq_printf(m, "    window_expand_boundary_candidate_free_suitable: %lu\n",
+		   mz->window_expand_boundary_candidate_free_suitable);
+	seq_printf(m, "    window_expand_boundary_candidate_selected: %lu\n",
+		   mz->window_expand_boundary_candidate_selected);
+	seq_printf(m, "    window_expand_boundary_candidate_reject_no_boundary: %lu\n",
+		   mz->window_expand_boundary_candidate_reject_no_boundary);
+	seq_printf(m, "    window_expand_boundary_candidate_reject_not_eligible: %lu\n",
+		   mz->window_expand_boundary_candidate_reject_not_eligible);
+	seq_printf(m, "    window_expand_boundary_candidate_reject_wrong_migratetype: %lu\n",
+		   mz->window_expand_boundary_candidate_reject_wrong_migratetype);
+	seq_printf(m, "    window_expand_boundary_candidate_reject_no_suitable_buddy: %lu\n",
+		   mz->window_expand_boundary_candidate_reject_no_suitable_buddy);
+	seq_printf(m, "    window_expand_boundary_success: %lu\n",
+		   mz->window_expand_boundary_success);
+	seq_printf(m, "    window_expand_boundary_reprotect_reached: %lu\n",
+		   mz->window_expand_boundary_reprotect_reached);
 	seq_printf(m, "    window_expand_candidate_not_clean: %lu\n",
 		   mz->window_expand_candidate_not_clean);
 	seq_printf(m, "    window_expand_candidate_special_block: %lu\n",
