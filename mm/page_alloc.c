@@ -1644,6 +1644,25 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_expand_right_success = 0;
 	mz->window_expand_no_left_candidate = 0;
 	mz->window_expand_no_right_candidate = 0;
+	mz->window_expand_left_boundary_eligible = 0;
+	mz->window_expand_right_boundary_eligible = 0;
+	mz->window_expand_left_boundary_not_eligible = 0;
+	mz->window_expand_right_boundary_not_eligible = 0;
+	mz->window_expand_left_boundary_free = 0;
+	mz->window_expand_right_boundary_free = 0;
+	mz->window_expand_left_boundary_not_free = 0;
+	mz->window_expand_right_boundary_not_free = 0;
+	mz->window_expand_left_eligible_free = 0;
+	mz->window_expand_right_eligible_free = 0;
+	mz->window_expand_left_eligible_not_free = 0;
+	mz->window_expand_right_eligible_not_free = 0;
+	mz->window_expand_scan_seen_left = 0;
+	mz->window_expand_scan_seen_right = 0;
+	mz->window_expand_scan_seen_nonboundary = 0;
+	mz->window_expand_scan_reject_not_boundary = 0;
+	mz->window_expand_scan_reject_not_clean = 0;
+	mz->window_expand_scan_reject_special = 0;
+	mz->window_expand_scan_reject_zone_boundary = 0;
 	mz->window_expand_candidate_not_clean = 0;
 	mz->window_expand_candidate_special_block = 0;
 	mz->window_expand_candidate_zone_boundary = 0;
@@ -3095,6 +3114,90 @@ static bool madoki_pageblock_is_expand_target_locked(struct zone *zone,
 	}
 
 	return true;
+}
+
+static bool madoki_pageblock_has_buddy_locked(struct zone *zone,
+					      struct madoki_zone *mz, u32 pb)
+{
+	unsigned long pfn, end_pfn;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	if (pb >= mz->nr_pageblocks)
+		return false;
+
+	madoki_pageblock_pfn_range(mz, pb, &pfn, &end_pfn);
+	for (; pfn < end_pfn; pfn++) {
+		struct page *page;
+
+		if (!pfn_valid(pfn))
+			continue;
+
+		page = pfn_to_page(pfn);
+		if (page_zone(page) != zone)
+			continue;
+
+		if (PageBuddy(page))
+			return true;
+	}
+
+	return false;
+}
+
+static void
+madoki_note_window_expand_boundary_probe_locked(struct zone *zone,
+						struct madoki_zone *mz)
+{
+	bool eligible, free;
+	u32 pb;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->window_empty && mz->window_left_pb > 0) {
+		pb = mz->window_left_pb - 1;
+		eligible = madoki_pageblock_is_expand_target_locked(zone, mz,
+								    pb, NULL);
+		free = madoki_pageblock_has_buddy_locked(zone, mz, pb);
+		if (eligible)
+			mz->window_expand_left_boundary_eligible++;
+		else
+			mz->window_expand_left_boundary_not_eligible++;
+		if (free)
+			mz->window_expand_left_boundary_free++;
+		else
+			mz->window_expand_left_boundary_not_free++;
+		if (eligible && free)
+			mz->window_expand_left_eligible_free++;
+		else if (eligible)
+			mz->window_expand_left_eligible_not_free++;
+	} else {
+		mz->window_expand_left_boundary_not_eligible++;
+		mz->window_expand_left_boundary_not_free++;
+	}
+
+	if (!mz->window_empty && mz->window_right_pb + 1 < mz->nr_pageblocks) {
+		pb = mz->window_right_pb + 1;
+		eligible = madoki_pageblock_is_expand_target_locked(zone, mz,
+								    pb, NULL);
+		free = madoki_pageblock_has_buddy_locked(zone, mz, pb);
+		if (eligible)
+			mz->window_expand_right_boundary_eligible++;
+		else
+			mz->window_expand_right_boundary_not_eligible++;
+		if (free)
+			mz->window_expand_right_boundary_free++;
+		else
+			mz->window_expand_right_boundary_not_free++;
+		if (eligible && free)
+			mz->window_expand_right_eligible_free++;
+		else if (eligible)
+			mz->window_expand_right_eligible_not_free++;
+	} else {
+		mz->window_expand_right_boundary_not_eligible++;
+		mz->window_expand_right_boundary_not_free++;
+	}
 }
 
 static void
@@ -4745,6 +4848,13 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 	enum madoki_expand_reject_reason expand_primary_reject =
 		MADOKI_EXPAND_REJECT_NONE;
 	bool window_expand_enabled = READ_ONCE(madoki_window_expand_enabled);
+	bool scan_seen_left = false;
+	bool scan_seen_right = false;
+	bool scan_seen_nonboundary = false;
+	bool scan_reject_not_boundary = false;
+	bool scan_reject_not_clean = false;
+	bool scan_reject_special = false;
+	bool scan_reject_zone_boundary = false;
 	unsigned int scanned = 0;
 
 	lockdep_assert_held(&zone->lock);
@@ -4789,10 +4899,38 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 		}
 
 		if (window_expand_enabled) {
+			if (!mz->window_empty) {
+				if (end_pb < mz->window_left_pb)
+					scan_seen_left = true;
+				else if (start_pb > mz->window_right_pb)
+					scan_seen_right = true;
+				else
+					scan_seen_nonboundary = true;
+			} else {
+				scan_seen_nonboundary = true;
+			}
+
 			res = madoki_can_expand_range_locked(zone, mz, start_pb,
 							     end_pb, &new_left,
 							     &new_right, &added,
 							     &reject);
+			switch (reject) {
+			case MADOKI_EXPAND_REJECT_NOT_BOUNDARY:
+				scan_reject_not_boundary = true;
+				break;
+			case MADOKI_EXPAND_REJECT_NOT_CLEAN:
+				scan_reject_not_clean = true;
+				break;
+			case MADOKI_EXPAND_REJECT_SPECIAL_BLOCK:
+				scan_reject_special = true;
+				break;
+			case MADOKI_EXPAND_REJECT_ZONE_BOUNDARY:
+				scan_reject_zone_boundary = true;
+				break;
+			case MADOKI_EXPAND_REJECT_NONE:
+			default:
+				break;
+			}
 			if (res == MADOKI_EXPAND_OK &&
 			    (!expand_page || added < expand_added ||
 			     (added == expand_added && start_pb < expand_start_pb))) {
@@ -4829,6 +4967,20 @@ next:
 
 	mz->window_expand_attempted++;
 	mz->window_expand_attempts++;
+	if (scan_seen_left)
+		mz->window_expand_scan_seen_left++;
+	if (scan_seen_right)
+		mz->window_expand_scan_seen_right++;
+	if (scan_seen_nonboundary)
+		mz->window_expand_scan_seen_nonboundary++;
+	if (scan_reject_not_boundary)
+		mz->window_expand_scan_reject_not_boundary++;
+	if (scan_reject_not_clean)
+		mz->window_expand_scan_reject_not_clean++;
+	if (scan_reject_special)
+		mz->window_expand_scan_reject_special++;
+	if (scan_reject_zone_boundary)
+		mz->window_expand_scan_reject_zone_boundary++;
 	mz->last_expand_pageblocks = 0;
 	if (pick)
 		pick->window_expand_attempted = true;
@@ -4858,6 +5010,7 @@ next:
 	mz->window_expand_failed++;
 	madoki_note_window_expand_failure_locked(zone, mz,
 						 expand_primary_reject);
+	madoki_note_window_expand_boundary_probe_locked(zone, mz);
 	if (mz->window_empty ||
 	    !mz->window_left_pb ||
 	    !madoki_pageblock_is_expand_target_locked(zone, mz,

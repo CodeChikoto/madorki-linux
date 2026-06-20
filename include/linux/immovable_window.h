@@ -1064,6 +1064,44 @@ struct madoki_zone {
 	/* #47: attempts with no safe left boundary candidate. */
 	unsigned long window_expand_no_right_candidate;
 	/* #47: attempts with no safe right boundary candidate. */
+	unsigned long window_expand_left_boundary_eligible;
+	/* #71C5: failed attempts with eligible immediate left boundary. */
+	unsigned long window_expand_right_boundary_eligible;
+	/* #71C5: failed attempts with eligible immediate right boundary. */
+	unsigned long window_expand_left_boundary_not_eligible;
+	/* #71C5: failed attempts with ineligible immediate left boundary. */
+	unsigned long window_expand_right_boundary_not_eligible;
+	/* #71C5: failed attempts with ineligible immediate right boundary. */
+	unsigned long window_expand_left_boundary_free;
+	/* #71C5: failed attempts with buddy page on immediate left boundary. */
+	unsigned long window_expand_right_boundary_free;
+	/* #71C5: failed attempts with buddy page on immediate right boundary. */
+	unsigned long window_expand_left_boundary_not_free;
+	/* #71C5: failed attempts with no buddy page on immediate left boundary. */
+	unsigned long window_expand_right_boundary_not_free;
+	/* #71C5: failed attempts with no buddy page on immediate right boundary. */
+	unsigned long window_expand_left_eligible_free;
+	/* #71C5: failed attempts with eligible and free immediate left boundary. */
+	unsigned long window_expand_right_eligible_free;
+	/* #71C5: failed attempts with eligible and free immediate right boundary. */
+	unsigned long window_expand_left_eligible_not_free;
+	/* #71C5: failed attempts with eligible but not free left boundary. */
+	unsigned long window_expand_right_eligible_not_free;
+	/* #71C5: failed attempts with eligible but not free right boundary. */
+	unsigned long window_expand_scan_seen_left;
+	/* #71C5: attempts whose scanned free-list prefix had a left candidate. */
+	unsigned long window_expand_scan_seen_right;
+	/* #71C5: attempts whose scanned free-list prefix had a right candidate. */
+	unsigned long window_expand_scan_seen_nonboundary;
+	/* #71C5: attempts whose scanned prefix had non-adjacent candidates. */
+	unsigned long window_expand_scan_reject_not_boundary;
+	/* #71C5: attempts with a scanned candidate rejected as non-boundary. */
+	unsigned long window_expand_scan_reject_not_clean;
+	/* #71C5: attempts with a scanned candidate rejected as not clean. */
+	unsigned long window_expand_scan_reject_special;
+	/* #71C5: attempts with a scanned candidate rejected as special. */
+	unsigned long window_expand_scan_reject_zone_boundary;
+	/* #71C5: attempts with a scanned candidate rejected at zone boundary. */
 	unsigned long window_expand_candidate_not_clean;
 	/* #47: expansion candidates rejected because pageblock was not clean. */
 	unsigned long window_expand_candidate_special_block;
