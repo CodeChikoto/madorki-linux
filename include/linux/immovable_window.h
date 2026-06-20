@@ -1070,6 +1070,24 @@ struct madoki_zone {
 	/* #47: expansion candidates rejected due to CMA/isolate/highatomic/etc. */
 	unsigned long window_expand_candidate_zone_boundary;
 	/* #47: expansion candidates rejected by zone/pageblock boundaries. */
+	unsigned long window_expand_failed_at_zone_boundary;
+	/* #71C2-r2: failed expansion attributed to zone/pageblock boundary. */
+	unsigned long window_expand_failed_unmanaged_zone;
+	/* #71C2-r2: failed expansion attributed to an unmanaged zone. */
+	unsigned long window_expand_failed_dma_dma32;
+	/* #71C2-r2: failed expansion attributed to DMA/DMA32 zone policy. */
+	unsigned long window_expand_failed_no_next_pageblock;
+	/* #71C2-r2: failed expansion because no adjacent pageblock exists. */
+	unsigned long window_expand_failed_window_limit;
+	/* #71C2-r2: failed expansion because the candidate exceeded the limit. */
+	unsigned long window_expand_failed_special_migratetype;
+	/* #71C2-r2: failed expansion because the next block is special. */
+	unsigned long window_expand_failed_not_free_or_not_eligible;
+	/* #71C2-r2: failed expansion because the next block is not eligible. */
+	unsigned long window_expand_failed_lock_contended;
+	/* #71C2-r2: failed expansion because a required lock was contended. */
+	unsigned long window_expand_failed_unknown;
+	/* #71C2-r2: failed expansion with no more precise attribution. */
 	unsigned long window_shrink_attempts;
 	/* Number of opportunistic window shrink attempts. */
 	unsigned long window_shrink_success;
@@ -1242,6 +1260,40 @@ struct madoki_zone {
 	/* #71C1: guard observations skipped because the zone is unmanaged. */
 	unsigned long window_pageblock_guard_would_skip_outside_window;
 	/* #71C1: guard observations skipped outside the Madoki window. */
+	unsigned long window_pageblock_guard_reprotect_attempted;
+	/* #71C2: newly in-window pageblocks checked for re-protection. */
+	unsigned long window_pageblock_guard_reprotect_success;
+	/* #71C2: newly in-window MOVABLE pageblocks re-protected. */
+	unsigned long window_pageblock_guard_reprotect_skipped_unmovable;
+	/* #71C2: already-UNMOVABLE pageblocks skipped during re-protect. */
+	unsigned long window_pageblock_guard_reprotect_skipped_reclaimable;
+	/* #71C2: RECLAIMABLE pageblocks left unchanged. */
+	unsigned long window_pageblock_guard_reprotect_skipped_cma;
+	/* #71C2: CMA pageblocks never re-protected. */
+	unsigned long window_pageblock_guard_reprotect_skipped_isolate;
+	/* #71C2: ISOLATE pageblocks never re-protected. */
+	unsigned long window_pageblock_guard_reprotect_skipped_highatomic;
+	/* #71C2: HIGHATOMIC pageblocks never re-protected. */
+	unsigned long window_pageblock_guard_reprotect_skipped_unmanaged_zone;
+	/* #71C2: re-protect skipped because the zone is unmanaged. */
+	unsigned long window_pageblock_guard_reprotect_skipped_outside_window;
+	/* #71C2: re-protect skipped outside the current Madoki window. */
+	unsigned long window_pageblock_guard_reprotect_on_expand;
+	/* #71C2: re-protect checks caused by window expansion. */
+	unsigned long window_pageblock_guard_next_expand_seen_movable;
+	/* #71C2-r2: next expansion boundary currently MOVABLE. */
+	unsigned long window_pageblock_guard_next_expand_seen_unmovable;
+	/* #71C2-r2: next expansion boundary currently UNMOVABLE. */
+	unsigned long window_pageblock_guard_next_expand_seen_reclaimable;
+	/* #71C2-r2: next expansion boundary currently RECLAIMABLE. */
+	unsigned long window_pageblock_guard_next_expand_seen_cma;
+	/* #71C2-r2: next expansion boundary currently CMA. */
+	unsigned long window_pageblock_guard_next_expand_seen_isolate;
+	/* #71C2-r2: next expansion boundary currently ISOLATE. */
+	unsigned long window_pageblock_guard_next_expand_seen_highatomic;
+	/* #71C2-r2: next expansion boundary currently HIGHATOMIC. */
+	unsigned long window_pageblock_guard_would_reprotect_on_next_expand;
+	/* #71C2-r2: next expansion boundary would be re-protected. */
 	unsigned long window_movable_alloc_candidate_inside;
 	/* #72A: movable allocation candidates overlapping the window. */
 	unsigned long window_movable_alloc_candidate_outside;
