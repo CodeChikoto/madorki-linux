@@ -97,6 +97,7 @@ extern bool madoki_window_unmovable_prefer_enabled;
 extern bool madoki_source_attribution_enabled;
 extern bool madoki_window_movable_evict_enabled;
 extern bool madoki_window_movable_evict_dryrun;
+extern bool madoki_window_expand_boundary_prepare_enabled;
 extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
 extern u32 madoki_window_movable_evict_budget_pages;
@@ -122,6 +123,7 @@ int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 					  unsigned int order, int preferred_nid,
 					  const char *caller_tag);
 int madoki_window_movable_evict_once(void);
+int madoki_window_expand_boundary_prepare_once(void);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,
@@ -213,6 +215,11 @@ madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 }
 
 static inline int madoki_window_movable_evict_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_window_expand_boundary_prepare_once(void)
 {
 	return -EOPNOTSUPP;
 }

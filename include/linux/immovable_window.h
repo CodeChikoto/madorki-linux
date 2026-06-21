@@ -8,6 +8,8 @@
 #include <linux/types.h>
 #include <linux/spinlock_types.h>
 
+#define MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS 11
+
 /*
  * Forward declarations to avoid heavy include dependencies.
  */
@@ -1122,6 +1124,56 @@ struct madoki_zone {
 	/* #71C6: counted expansions selected by immediate boundary lookup. */
 	unsigned long window_expand_boundary_reprotect_reached;
 	/* #71C6: re-protect path reached after boundary candidate success. */
+	unsigned long window_expand_boundary_prepare_attempted;
+	/* #71C7: explicit immediate-boundary preparation attempts. */
+	unsigned long window_expand_boundary_prepare_success;
+	/* #71C7: preparations ending with an exact full-boundary buddy. */
+	unsigned long window_expand_boundary_prepare_no_boundary;
+	/* #71C7: preparation skipped because no adjacent boundary exists. */
+	unsigned long window_expand_boundary_prepare_not_eligible;
+	/* #71C7: preparation target failed expansion policy. */
+	unsigned long window_expand_boundary_prepare_has_unmovable;
+	/* #71C7: preparation target contained non-migratable pages. */
+	unsigned long window_expand_boundary_prepare_no_movable_source;
+	/* #71C7: preparation target had no movable source pages. */
+	unsigned long window_expand_boundary_prepare_migrate_attempted;
+	/* #71C7: base pages submitted to boundary preparation migration. */
+	unsigned long window_expand_boundary_prepare_migrate_success;
+	/* #71C7: base pages migrated by boundary preparation. */
+	unsigned long window_expand_boundary_prepare_migrate_failed;
+	/* #71C7: base pages left after boundary preparation migration. */
+	unsigned long window_expand_boundary_prepare_exact_buddy_before;
+	/* #71C7: attempts where target already had exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_prepare_exact_buddy_after;
+	/* #71C7: attempts ending with exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_prepare_wrong_migratetype_after;
+	/* #71C7: attempts ending with full buddy on wrong migratetype. */
+	unsigned long window_expand_boundary_prepare_order_mismatch_after;
+	/* #71C7: attempts ending with free buddies but no full-boundary buddy. */
+	unsigned long window_expand_boundary_prepare_order_before
+		[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
+	/* #71C7: before-preparation buddy order histogram. */
+	unsigned long window_expand_boundary_prepare_order_after
+		[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
+	/* #71C7: after-preparation buddy order histogram. */
+	u32 window_expand_boundary_prepare_last_pb;
+	/* #71C7: most recent prepared boundary pageblock. */
+	u32 window_expand_boundary_prepare_free_before;
+	/* #71C7: free base pages before most recent preparation. */
+	u32 window_expand_boundary_prepare_free_after;
+	/* #71C7: free base pages after most recent preparation. */
+	u32 window_expand_boundary_prepare_movable_before;
+	/* #71C7: movable base pages before most recent preparation. */
+	u32 window_expand_boundary_prepare_movable_after;
+	/* #71C7: movable base pages after most recent preparation. */
+	u32 window_expand_boundary_prepare_unmovable_before;
+	/* #71C7: unmovable base pages before most recent preparation. */
+	u32 window_expand_boundary_prepare_unmovable_after;
+	/* #71C7: unmovable base pages after most recent preparation. */
+	int window_expand_boundary_prepare_mt_before;
+	/* #71C7: pageblock migratetype before most recent preparation. */
+	int window_expand_boundary_prepare_mt_after;
+	/* #71C7: pageblock migratetype after most recent preparation. */
 	unsigned long window_expand_candidate_not_clean;
 	/* #47: expansion candidates rejected because pageblock was not clean. */
 	unsigned long window_expand_candidate_special_block;
