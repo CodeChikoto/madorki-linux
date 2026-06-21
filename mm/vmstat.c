@@ -1694,6 +1694,72 @@ struct madoki_debug_mt_counts {
 	unsigned long invalid;
 };
 
+static const char * const madoki_boundary_residual_names[] = {
+	[MADOKI_BOUNDARY_RES_FREE] = "free",
+	[MADOKI_BOUNDARY_RES_MOVABLE_LRU_BASE] = "movable_lru_base",
+	[MADOKI_BOUNDARY_RES_LRU_DIRTY_WRITEBACK] = "lru_dirty_writeback",
+	[MADOKI_BOUNDARY_RES_NON_LRU] = "non_lru",
+	[MADOKI_BOUNDARY_RES_COMPOUND] = "compound",
+	[MADOKI_BOUNDARY_RES_THP] = "thp",
+	[MADOKI_BOUNDARY_RES_HUGETLB] = "hugetlb",
+	[MADOKI_BOUNDARY_RES_UNEVICTABLE] = "unevictable",
+	[MADOKI_BOUNDARY_RES_PINNED] = "pinned",
+	[MADOKI_BOUNDARY_RES_SLAB] = "slab",
+	[MADOKI_BOUNDARY_RES_RESERVED] = "reserved",
+	[MADOKI_BOUNDARY_RES_OFFLINE] = "offline",
+	[MADOKI_BOUNDARY_RES_HWPOISON] = "hwpoison",
+	[MADOKI_BOUNDARY_RES_ZONE_DEVICE] = "zone_device",
+	[MADOKI_BOUNDARY_RES_ISOLATED] = "isolated",
+	[MADOKI_BOUNDARY_RES_UNKNOWN] = "unknown",
+};
+
+static const char * const madoki_boundary_side_names[] = {
+	[MADOKI_BOUNDARY_SIDE_NONE] = "none",
+	[MADOKI_BOUNDARY_SIDE_LEFT] = "left",
+	[MADOKI_BOUNDARY_SIDE_RIGHT] = "right",
+};
+
+static const char * const madoki_boundary_drain_reason_names[] = {
+	[MADOKI_BOUNDARY_DRAIN_REASON_NONE] = "none",
+	[MADOKI_BOUNDARY_DRAIN_REASON_EXACT_BUDDY] = "exact_buddy",
+	[MADOKI_BOUNDARY_DRAIN_REASON_ORDER_MISMATCH] = "order_mismatch",
+	[MADOKI_BOUNDARY_DRAIN_REASON_WRONG_MIGRATETYPE] = "wrong_migratetype",
+	[MADOKI_BOUNDARY_DRAIN_REASON_RESIDUAL_UNSAFE] = "residual_unsafe",
+	[MADOKI_BOUNDARY_DRAIN_REASON_MIGRATION_FAILED] = "migration_failed",
+	[MADOKI_BOUNDARY_DRAIN_REASON_NO_TARGET] = "no_target",
+	[MADOKI_BOUNDARY_DRAIN_REASON_NOT_ELIGIBLE] = "not_eligible",
+	[MADOKI_BOUNDARY_DRAIN_REASON_NO_BOUNDARY] = "no_boundary",
+	[MADOKI_BOUNDARY_DRAIN_REASON_BUDGET_EXHAUSTED] = "budget_exhausted",
+	[MADOKI_BOUNDARY_DRAIN_REASON_NO_SOURCE] = "no_source",
+};
+
+static const char *madoki_boundary_residual_name(unsigned int idx)
+{
+	if (idx < ARRAY_SIZE(madoki_boundary_residual_names) &&
+	    madoki_boundary_residual_names[idx])
+		return madoki_boundary_residual_names[idx];
+
+	return "invalid";
+}
+
+static const char *madoki_boundary_side_name(unsigned int side)
+{
+	if (side < ARRAY_SIZE(madoki_boundary_side_names) &&
+	    madoki_boundary_side_names[side])
+		return madoki_boundary_side_names[side];
+
+	return "invalid";
+}
+
+static const char *madoki_boundary_drain_reason_name(unsigned int reason)
+{
+	if (reason < ARRAY_SIZE(madoki_boundary_drain_reason_names) &&
+	    madoki_boundary_drain_reason_names[reason])
+		return madoki_boundary_drain_reason_names[reason];
+
+	return "invalid";
+}
+
 #define MADOKI_DEBUG_DENSITY_BUCKETS	6
 
 struct madoki_debug_density_counts {
@@ -2496,10 +2562,14 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_movable_evict_enabled));
 	seq_printf(m, " window_movable_evict_dryrun=%d",
 		   READ_ONCE(madoki_window_movable_evict_dryrun));
+	seq_printf(m, " window_expand_boundary_prepare=%d",
+		   READ_ONCE(madoki_window_expand_boundary_prepare_enabled));
+	seq_printf(m, " window_expand_boundary_drain=%d",
+		   READ_ONCE(madoki_window_expand_boundary_drain_enabled));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C2\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C8\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -3640,6 +3710,78 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		seq_printf(m, "    window_expand_boundary_prepare_order_after_%u: %lu\n",
 			   i,
 			   mz->window_expand_boundary_prepare_order_after[i]);
+	seq_printf(m, "    window_expand_boundary_drain_attempted: %lu\n",
+		   mz->window_expand_boundary_drain_attempted);
+	seq_printf(m, "    window_expand_boundary_drain_success: %lu\n",
+		   mz->window_expand_boundary_drain_success);
+	seq_printf(m, "    window_expand_boundary_drain_failed: %lu\n",
+		   mz->window_expand_boundary_drain_failed);
+	seq_printf(m, "    window_expand_boundary_drain_budget_exhausted: %lu\n",
+		   mz->window_expand_boundary_drain_budget_exhausted);
+	seq_printf(m, "    window_expand_boundary_drain_no_boundary: %lu\n",
+		   mz->window_expand_boundary_drain_no_boundary);
+	seq_printf(m, "    window_expand_boundary_drain_not_eligible: %lu\n",
+		   mz->window_expand_boundary_drain_not_eligible);
+	seq_printf(m, "    window_expand_boundary_drain_exact_buddy_before: %lu\n",
+		   mz->window_expand_boundary_drain_exact_buddy_before);
+	seq_printf(m, "    window_expand_boundary_drain_exact_buddy_after: %lu\n",
+		   mz->window_expand_boundary_drain_exact_buddy_after);
+	seq_printf(m, "    window_expand_boundary_drain_largest_order_before: %lu\n",
+		   mz->window_expand_boundary_drain_largest_order_before);
+	seq_printf(m, "    window_expand_boundary_drain_largest_order_after: %lu\n",
+		   mz->window_expand_boundary_drain_largest_order_after);
+	seq_printf(m, "    window_expand_boundary_drain_batches: %lu\n",
+		   mz->window_expand_boundary_drain_batches);
+	seq_printf(m, "    window_expand_boundary_drain_migrate_attempted: %lu\n",
+		   mz->window_expand_boundary_drain_migrate_attempted);
+	seq_printf(m, "    window_expand_boundary_drain_migrate_success: %lu\n",
+		   mz->window_expand_boundary_drain_migrate_success);
+	seq_printf(m, "    window_expand_boundary_drain_migrate_failed: %lu\n",
+		   mz->window_expand_boundary_drain_migrate_failed);
+	seq_printf(m, "    window_expand_boundary_drain_putback: %lu\n",
+		   mz->window_expand_boundary_drain_putback);
+	seq_printf(m, "    window_expand_boundary_drain_no_target: %lu\n",
+		   mz->window_expand_boundary_drain_no_target);
+	seq_printf(m, "    window_expand_boundary_drain_target_excluded: %lu\n",
+		   mz->window_expand_boundary_drain_target_excluded);
+	seq_printf(m, "    window_expand_boundary_drain_order_mismatch_after: %lu\n",
+		   mz->window_expand_boundary_drain_order_mismatch_after);
+	seq_printf(m, "    window_expand_boundary_drain_wrong_migratetype_after: %lu\n",
+		   mz->window_expand_boundary_drain_wrong_migratetype_after);
+	seq_printf(m, "    window_expand_boundary_drain_residual_unsafe_after: %lu\n",
+		   mz->window_expand_boundary_drain_residual_unsafe_after);
+	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
+		   mz->window_expand_boundary_residual_free);
+	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
+		   mz->window_expand_boundary_residual_movable_lru_base);
+	seq_printf(m, "    window_expand_boundary_residual_lru_dirty_writeback: %lu\n",
+		   mz->window_expand_boundary_residual_lru_dirty_writeback);
+	seq_printf(m, "    window_expand_boundary_residual_non_lru: %lu\n",
+		   mz->window_expand_boundary_residual_non_lru);
+	seq_printf(m, "    window_expand_boundary_residual_compound: %lu\n",
+		   mz->window_expand_boundary_residual_compound);
+	seq_printf(m, "    window_expand_boundary_residual_thp: %lu\n",
+		   mz->window_expand_boundary_residual_thp);
+	seq_printf(m, "    window_expand_boundary_residual_hugetlb: %lu\n",
+		   mz->window_expand_boundary_residual_hugetlb);
+	seq_printf(m, "    window_expand_boundary_residual_unevictable: %lu\n",
+		   mz->window_expand_boundary_residual_unevictable);
+	seq_printf(m, "    window_expand_boundary_residual_pinned: %lu\n",
+		   mz->window_expand_boundary_residual_pinned);
+	seq_printf(m, "    window_expand_boundary_residual_slab: %lu\n",
+		   mz->window_expand_boundary_residual_slab);
+	seq_printf(m, "    window_expand_boundary_residual_reserved: %lu\n",
+		   mz->window_expand_boundary_residual_reserved);
+	seq_printf(m, "    window_expand_boundary_residual_offline: %lu\n",
+		   mz->window_expand_boundary_residual_offline);
+	seq_printf(m, "    window_expand_boundary_residual_hwpoison: %lu\n",
+		   mz->window_expand_boundary_residual_hwpoison);
+	seq_printf(m, "    window_expand_boundary_residual_zone_device: %lu\n",
+		   mz->window_expand_boundary_residual_zone_device);
+	seq_printf(m, "    window_expand_boundary_residual_isolated: %lu\n",
+		   mz->window_expand_boundary_residual_isolated);
+	seq_printf(m, "    window_expand_boundary_residual_unknown: %lu\n",
+		   mz->window_expand_boundary_residual_unknown);
 	seq_printf(m, "    window_expand_candidate_not_clean: %lu\n",
 		   mz->window_expand_candidate_not_clean);
 	seq_printf(m, "    window_expand_candidate_special_block: %lu\n",
@@ -3981,10 +4123,14 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_movable_evict_enabled));
 	seq_printf(m, " window_movable_evict_dryrun=%d",
 		   READ_ONCE(madoki_window_movable_evict_dryrun));
+	seq_printf(m, " window_expand_boundary_prepare=%d",
+		   READ_ONCE(madoki_window_expand_boundary_prepare_enabled));
+	seq_printf(m, " window_expand_boundary_drain=%d",
+		   READ_ONCE(madoki_window_expand_boundary_drain_enabled));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C2\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C8\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
@@ -4014,6 +4160,117 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_counters);
+
+static void madoki_boundary_drain_trace_print_residuals(struct seq_file *m,
+							const char *label,
+							const u32 *values)
+{
+	unsigned int i;
+
+	seq_printf(m, "    %s:", label);
+	for (i = 0; i < MADOKI_BOUNDARY_RESIDUAL_CLASSES; i++)
+		seq_printf(m, " %s=%u", madoki_boundary_residual_name(i),
+			   values[i]);
+	seq_putc(m, '\n');
+}
+
+static void madoki_boundary_drain_trace_print_orders(struct seq_file *m,
+						     const char *label,
+						     const u32 *values)
+{
+	unsigned int i;
+
+	seq_printf(m, "    %s:", label);
+	for (i = 0; i < MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS; i++)
+		seq_printf(m, " order%u=%u", i, values[i]);
+	seq_putc(m, '\n');
+}
+
+static void
+madoki_boundary_drain_trace_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				      struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	u64 first, next;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	next = mz->window_expand_boundary_drain_trace_next;
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
+	seq_printf(m, "  trace_next: %llu\n", (unsigned long long)next);
+	if (!next) {
+		seq_puts(m, "  entries: empty\n\n");
+		return;
+	}
+
+	first = next > MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS ?
+		next - MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS + 1 : 1;
+	for (; first <= next; first++) {
+		struct madoki_boundary_drain_trace_entry entry;
+		const char *reason_name;
+		unsigned int slot;
+
+		slot = (unsigned int)(first - 1) %
+		       MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS;
+		spin_lock_irqsave(mz->lock, flags);
+		entry = mz->window_expand_boundary_drain_trace[slot];
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (entry.attempt != first)
+			continue;
+		reason_name = madoki_boundary_drain_reason_name(entry.final_reason);
+
+		seq_printf(m,
+			   "  attempt=%llu pb=%u side=%s pfn=[%lu,%lu) reason=%s\n",
+			   (unsigned long long)entry.attempt, entry.target_pb,
+			   madoki_boundary_side_name(entry.side),
+			   entry.start_pfn, entry.end_pfn, reason_name);
+		seq_printf(m,
+			   "    mt_before=%d mt_after=%d free_before=%u free_after=%u movable_before=%u movable_after=%u\n",
+			   entry.mt_before, entry.mt_after,
+			   entry.free_before, entry.free_after,
+			   entry.movable_before, entry.movable_after);
+		seq_printf(m,
+			   "    exact_buddy_before=%u exact_buddy_after=%u wrong_migratetype_before=%u wrong_migratetype_after=%u\n",
+			   entry.exact_buddy_before,
+			   entry.exact_buddy_after,
+			   entry.wrong_migratetype_before,
+			   entry.wrong_migratetype_after);
+		seq_printf(m,
+			   "    largest_order_before=%u largest_order_after=%u batches=%u target_excluded=%u target_inside_window_rejected=%u\n",
+			   entry.largest_order_before,
+			   entry.largest_order_after, entry.batches,
+			   entry.target_excluded,
+			   entry.target_inside_window_rejected);
+		seq_printf(m,
+			   "    migration_attempted=%u migration_success=%u migration_failed=%u putback=%u no_target=%u\n",
+			   entry.migration_attempted,
+			   entry.migration_success,
+			   entry.migration_failed, entry.putback,
+			   entry.no_target);
+		madoki_boundary_drain_trace_print_residuals(m, "residual_before",
+							    entry.residual_before);
+		madoki_boundary_drain_trace_print_residuals(m, "residual_after",
+							    entry.residual_after);
+		madoki_boundary_drain_trace_print_orders(m, "order_before",
+							 entry.order_before);
+		madoki_boundary_drain_trace_print_orders(m, "order_after",
+							 entry.order_after);
+	}
+	seq_putc(m, '\n');
+}
+
+static int madoki_boundary_drain_trace_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_boundary_drain_trace_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_boundary_drain_trace);
 
 static void madoki_extents_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				     struct zone *zone)
@@ -4188,6 +4445,35 @@ madoki_window_expand_boundary_prepare_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_window_expand_boundary_drain_once_write(struct file *file,
+					       const char __user *buf,
+					       size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_expand_boundary_drain_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_expand_boundary_drain_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_expand_boundary_drain_once_write,
+	.llseek = noop_llseek,
+};
+
 static int __init madoki_debugfs_init(void)
 {
 	struct dentry *madoki_debug_root;
@@ -4232,6 +4518,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_expand_boundary_prepare_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_expand_boundary_prepare_enabled);
+	debugfs_create_bool("window_expand_boundary_drain_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_window_expand_boundary_drain_enabled);
 	debugfs_create_u32("window_movable_evict_budget_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_budget_pages);
@@ -4244,10 +4533,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_expand_boundary_prepare_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_boundary_prepare_once_fops);
+	debugfs_create_file("window_expand_boundary_drain_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_expand_boundary_drain_once_fops);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
 			    &madoki_counters_fops);
+	debugfs_create_file("boundary_drain_trace", 0444, madoki_debug_root,
+			    NULL, &madoki_boundary_drain_trace_fops);
 	debugfs_create_file("extents", 0444, madoki_debug_root, NULL,
 			    &madoki_extents_fops);
 	debugfs_create_file("check", 0444, madoki_debug_root, NULL,

@@ -9,6 +9,8 @@
 #include <linux/spinlock_types.h>
 
 #define MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS 11
+#define MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS 8
+#define MADOKI_BOUNDARY_RESIDUAL_CLASSES 16
 
 /*
  * Forward declarations to avoid heavy include dependencies.
@@ -71,6 +73,78 @@ enum madoki_boundary_evac_result {
 	MADOKI_BOUNDARY_EVAC_RES_FAIL_MIGRATE,
 	MADOKI_BOUNDARY_EVAC_RES_SUCCESS_PARTIAL,
 	MADOKI_BOUNDARY_EVAC_RES_SUCCESS_FULL,
+};
+
+enum madoki_boundary_residual_class {
+	MADOKI_BOUNDARY_RES_FREE = 0,
+	MADOKI_BOUNDARY_RES_MOVABLE_LRU_BASE,
+	MADOKI_BOUNDARY_RES_LRU_DIRTY_WRITEBACK,
+	MADOKI_BOUNDARY_RES_NON_LRU,
+	MADOKI_BOUNDARY_RES_COMPOUND,
+	MADOKI_BOUNDARY_RES_THP,
+	MADOKI_BOUNDARY_RES_HUGETLB,
+	MADOKI_BOUNDARY_RES_UNEVICTABLE,
+	MADOKI_BOUNDARY_RES_PINNED,
+	MADOKI_BOUNDARY_RES_SLAB,
+	MADOKI_BOUNDARY_RES_RESERVED,
+	MADOKI_BOUNDARY_RES_OFFLINE,
+	MADOKI_BOUNDARY_RES_HWPOISON,
+	MADOKI_BOUNDARY_RES_ZONE_DEVICE,
+	MADOKI_BOUNDARY_RES_ISOLATED,
+	MADOKI_BOUNDARY_RES_UNKNOWN,
+};
+
+enum madoki_boundary_drain_reason {
+	MADOKI_BOUNDARY_DRAIN_REASON_NONE = 0,
+	MADOKI_BOUNDARY_DRAIN_REASON_EXACT_BUDDY,
+	MADOKI_BOUNDARY_DRAIN_REASON_ORDER_MISMATCH,
+	MADOKI_BOUNDARY_DRAIN_REASON_WRONG_MIGRATETYPE,
+	MADOKI_BOUNDARY_DRAIN_REASON_RESIDUAL_UNSAFE,
+	MADOKI_BOUNDARY_DRAIN_REASON_MIGRATION_FAILED,
+	MADOKI_BOUNDARY_DRAIN_REASON_NO_TARGET,
+	MADOKI_BOUNDARY_DRAIN_REASON_NOT_ELIGIBLE,
+	MADOKI_BOUNDARY_DRAIN_REASON_NO_BOUNDARY,
+	MADOKI_BOUNDARY_DRAIN_REASON_BUDGET_EXHAUSTED,
+	MADOKI_BOUNDARY_DRAIN_REASON_NO_SOURCE,
+};
+
+enum madoki_boundary_side {
+	MADOKI_BOUNDARY_SIDE_NONE = 0,
+	MADOKI_BOUNDARY_SIDE_LEFT,
+	MADOKI_BOUNDARY_SIDE_RIGHT,
+};
+
+struct madoki_boundary_drain_trace_entry {
+	u64 attempt;
+	u32 target_pb;
+	u32 side;
+	unsigned long start_pfn;
+	unsigned long end_pfn;
+	int mt_before;
+	int mt_after;
+	u32 free_before;
+	u32 free_after;
+	u32 movable_before;
+	u32 movable_after;
+	u32 residual_before[MADOKI_BOUNDARY_RESIDUAL_CLASSES];
+	u32 residual_after[MADOKI_BOUNDARY_RESIDUAL_CLASSES];
+	u32 order_before[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
+	u32 order_after[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
+	u32 largest_order_before;
+	u32 largest_order_after;
+	u32 migration_attempted;
+	u32 migration_success;
+	u32 migration_failed;
+	u32 putback;
+	u32 no_target;
+	u32 batches;
+	u32 target_inside_window_rejected;
+	bool exact_buddy_before;
+	bool exact_buddy_after;
+	bool wrong_migratetype_before;
+	bool wrong_migratetype_after;
+	bool target_excluded;
+	u32 final_reason;
 };
 
 struct madoki_candidate {
@@ -1174,6 +1248,67 @@ struct madoki_zone {
 	/* #71C7: pageblock migratetype before most recent preparation. */
 	int window_expand_boundary_prepare_mt_after;
 	/* #71C7: pageblock migratetype after most recent preparation. */
+	unsigned long window_expand_boundary_drain_attempted;
+	/* #71C8: explicit repeated boundary drain attempts. */
+	unsigned long window_expand_boundary_drain_success;
+	/* #71C8: drain attempts ending with exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_drain_failed;
+	/* #71C8: drain attempts ending without exact buddy. */
+	unsigned long window_expand_boundary_drain_budget_exhausted;
+	/* #71C8: drain attempts stopped by bounded budget. */
+	unsigned long window_expand_boundary_drain_no_boundary;
+	/* #71C8: drain attempts with no adjacent boundary. */
+	unsigned long window_expand_boundary_drain_not_eligible;
+	/* #71C8: drain targets failing expansion policy. */
+	unsigned long window_expand_boundary_drain_exact_buddy_before;
+	/* #71C8: drain attempts starting with exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_drain_exact_buddy_after;
+	/* #71C8: drain attempts ending with exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_drain_largest_order_before;
+	/* #71C8: largest buddy order before most recent drain. */
+	unsigned long window_expand_boundary_drain_largest_order_after;
+	/* #71C8: largest buddy order after most recent drain. */
+	unsigned long window_expand_boundary_drain_batches;
+	/* #71C8: migration batches run by repeated drain. */
+	unsigned long window_expand_boundary_drain_migrate_attempted;
+	/* #71C8: pages submitted to repeated boundary drain migration. */
+	unsigned long window_expand_boundary_drain_migrate_success;
+	/* #71C8: pages migrated by repeated boundary drain. */
+	unsigned long window_expand_boundary_drain_migrate_failed;
+	/* #71C8: pages left after repeated boundary drain migration. */
+	unsigned long window_expand_boundary_drain_putback;
+	/* #71C8: pages put back after repeated boundary drain migration. */
+	unsigned long window_expand_boundary_drain_no_target;
+	/* #71C8: drain batches without enough outside targets. */
+	unsigned long window_expand_boundary_drain_target_excluded;
+	/* #71C8: drain attempts excluding the target boundary. */
+	unsigned long window_expand_boundary_drain_order_mismatch_after;
+	/* #71C8: drains ending with free pages but no exact buddy. */
+	unsigned long window_expand_boundary_drain_wrong_migratetype_after;
+	/* #71C8: drains ending with full buddy on wrong migratetype. */
+	unsigned long window_expand_boundary_drain_residual_unsafe_after;
+	/* #71C8: drains ending with unsafe residual pages. */
+	unsigned long window_expand_boundary_residual_free;
+	unsigned long window_expand_boundary_residual_movable_lru_base;
+	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
+	unsigned long window_expand_boundary_residual_non_lru;
+	unsigned long window_expand_boundary_residual_compound;
+	unsigned long window_expand_boundary_residual_thp;
+	unsigned long window_expand_boundary_residual_hugetlb;
+	unsigned long window_expand_boundary_residual_unevictable;
+	unsigned long window_expand_boundary_residual_pinned;
+	unsigned long window_expand_boundary_residual_slab;
+	unsigned long window_expand_boundary_residual_reserved;
+	unsigned long window_expand_boundary_residual_offline;
+	unsigned long window_expand_boundary_residual_hwpoison;
+	unsigned long window_expand_boundary_residual_zone_device;
+	unsigned long window_expand_boundary_residual_isolated;
+	unsigned long window_expand_boundary_residual_unknown;
+	u64 window_expand_boundary_drain_trace_next;
+	/* #71C8: monotonically increasing trace attempt id. */
+	struct madoki_boundary_drain_trace_entry
+		window_expand_boundary_drain_trace[MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS];
+	/* #71C8: compact ring of recent drain attempts. */
 	unsigned long window_expand_candidate_not_clean;
 	/* #47: expansion candidates rejected because pageblock was not clean. */
 	unsigned long window_expand_candidate_special_block;
