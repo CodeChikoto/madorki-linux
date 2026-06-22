@@ -3019,14 +3019,6 @@ enum madoki_expand_result {
 	MADOKI_EXPAND_UNSAFE,
 };
 
-enum madoki_expand_reject_reason {
-	MADOKI_EXPAND_REJECT_NONE = 0,
-	MADOKI_EXPAND_REJECT_NOT_BOUNDARY,
-	MADOKI_EXPAND_REJECT_NOT_CLEAN,
-	MADOKI_EXPAND_REJECT_SPECIAL_BLOCK,
-	MADOKI_EXPAND_REJECT_ZONE_BOUNDARY,
-};
-
 enum madoki_expand_failure_reason {
 	MADOKI_EXPAND_FAIL_AT_ZONE_BOUNDARY = 0,
 	MADOKI_EXPAND_FAIL_UNMANAGED_ZONE,
@@ -12285,6 +12277,63 @@ madoki_boundary_drain_trace_fill_state(struct madoki_boundary_drain_trace_entry 
 }
 
 static void
+madoki_probe_one_locked(struct zone *zone, struct madoki_zone *mz, u32 pb,
+			u32 *trace_pb, int *trace_mt, u32 *trace_reject)
+{
+	enum madoki_expand_reject_reason reject = MADOKI_EXPAND_REJECT_NONE;
+	unsigned long new_left, new_right, added;
+	struct page *page;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	*trace_pb = pb;
+	*trace_mt = -1;
+	*trace_reject = MADOKI_EXPAND_REJECT_ZONE_BOUNDARY;
+
+	if (madoki_pageblock_valid_locked(zone, mz, pb, &page))
+		*trace_mt = get_pageblock_migratetype(page);
+
+	madoki_can_expand_range_locked(zone, mz, pb, pb, &new_left,
+				       &new_right, &added, &reject);
+	*trace_reject = reject;
+}
+
+static void
+madoki_boundary_drain_trace_fill_probe(struct zone *zone,
+				       struct madoki_zone *mz,
+				       struct madoki_boundary_drain_trace_entry *entry)
+{
+	unsigned long flags;
+
+	entry->probe_left_pb = U32_MAX;
+	entry->probe_right_pb = U32_MAX;
+	entry->probe_left_mt = -1;
+	entry->probe_right_mt = -1;
+	entry->probe_left_reject = MADOKI_EXPAND_REJECT_ZONE_BOUNDARY;
+	entry->probe_right_reject = MADOKI_EXPAND_REJECT_ZONE_BOUNDARY;
+
+	spin_lock_irqsave(&zone->lock, flags);
+	spin_lock(mz->lock);
+	if (mz->initialized && !mz->window_empty) {
+		if (mz->window_left_pb > 0)
+			madoki_probe_one_locked(zone, mz,
+						mz->window_left_pb - 1,
+						&entry->probe_left_pb,
+						&entry->probe_left_mt,
+						&entry->probe_left_reject);
+		if (mz->window_right_pb + 1 < mz->nr_pageblocks)
+			madoki_probe_one_locked(zone, mz,
+						mz->window_right_pb + 1,
+						&entry->probe_right_pb,
+						&entry->probe_right_mt,
+						&entry->probe_right_reject);
+	}
+	spin_unlock(mz->lock);
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+static void
 madoki_boundary_drain_trace_commit(struct madoki_zone *mz,
 				   struct madoki_boundary_drain_trace_entry *entry)
 {
@@ -12900,6 +12949,7 @@ madoki_window_expand_boundary_drain_zone(struct zone *zone, bool dryrun,
 		trace.target_pb = U32_MAX;
 		trace.side = MADOKI_BOUNDARY_SIDE_NONE;
 		trace.final_reason = reason;
+		madoki_boundary_drain_trace_fill_probe(zone, mz, &trace);
 		madoki_boundary_drain_trace_commit(mz, &trace);
 		madoki_evict_add_stats(mz, &stats);
 		return;
@@ -12910,6 +12960,7 @@ madoki_window_expand_boundary_drain_zone(struct zone *zone, bool dryrun,
 	trace.start_pfn = start_pfn;
 	trace.end_pfn = end_pfn;
 	trace.target_excluded = true;
+	madoki_boundary_drain_trace_fill_probe(zone, mz, &trace);
 	madoki_boundary_drain_trace_fill_state(&trace, &before, false);
 
 	if (before.exact_movable_buddy || dryrun)

@@ -108,6 +108,14 @@ enum madoki_boundary_drain_reason {
 	MADOKI_BOUNDARY_DRAIN_REASON_NO_SOURCE,
 };
 
+enum madoki_expand_reject_reason {
+	MADOKI_EXPAND_REJECT_NONE = 0,
+	MADOKI_EXPAND_REJECT_NOT_BOUNDARY,
+	MADOKI_EXPAND_REJECT_NOT_CLEAN,
+	MADOKI_EXPAND_REJECT_SPECIAL_BLOCK,
+	MADOKI_EXPAND_REJECT_ZONE_BOUNDARY,
+};
+
 enum madoki_boundary_side {
 	MADOKI_BOUNDARY_SIDE_NONE = 0,
 	MADOKI_BOUNDARY_SIDE_LEFT,
@@ -176,6 +184,12 @@ struct madoki_boundary_drain_trace_entry {
 	u32 side;
 	unsigned long start_pfn;
 	unsigned long end_pfn;
+	u32 probe_left_pb;
+	u32 probe_right_pb;
+	int probe_left_mt;
+	int probe_right_mt;
+	u32 probe_left_reject;
+	u32 probe_right_reject;
 	int mt_before;
 	int mt_after;
 	u32 free_before;

@@ -1733,6 +1733,14 @@ static const char * const madoki_boundary_drain_reason_names[] = {
 	[MADOKI_BOUNDARY_DRAIN_REASON_NO_SOURCE] = "no_source",
 };
 
+static const char * const madoki_expand_reject_names[] = {
+	[MADOKI_EXPAND_REJECT_NONE] = "none",
+	[MADOKI_EXPAND_REJECT_NOT_BOUNDARY] = "not_boundary",
+	[MADOKI_EXPAND_REJECT_NOT_CLEAN] = "not_clean",
+	[MADOKI_EXPAND_REJECT_SPECIAL_BLOCK] = "special_block",
+	[MADOKI_EXPAND_REJECT_ZONE_BOUNDARY] = "zone_boundary",
+};
+
 static const char * const madoki_boundary_thp_action_names[] = {
 	[MADOKI_BOUNDARY_THP_ACTION_NONE] = "none",
 	[MADOKI_BOUNDARY_THP_ACTION_MIGRATE] = "migrate",
@@ -1778,6 +1786,15 @@ static const char *madoki_boundary_drain_reason_name(unsigned int reason)
 	if (reason < ARRAY_SIZE(madoki_boundary_drain_reason_names) &&
 	    madoki_boundary_drain_reason_names[reason])
 		return madoki_boundary_drain_reason_names[reason];
+
+	return "invalid";
+}
+
+static const char *madoki_expand_reject_name(unsigned int reason)
+{
+	if (reason < ARRAY_SIZE(madoki_expand_reject_names) &&
+	    madoki_expand_reject_names[reason])
+		return madoki_expand_reject_names[reason];
 
 	return "invalid";
 }
@@ -4400,6 +4417,14 @@ madoki_boundary_drain_trace_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			   (unsigned long long)entry.attempt, entry.target_pb,
 			   madoki_boundary_side_name(entry.side),
 			   entry.start_pfn, entry.end_pfn, reason_name);
+		seq_printf(m,
+			   "    probe: left_pb=%u left_mt=%s left_reject=%s right_pb=%u right_mt=%s right_reject=%s\n",
+			   entry.probe_left_pb,
+			   madoki_debug_migratetype_name(entry.probe_left_mt),
+			   madoki_expand_reject_name(entry.probe_left_reject),
+			   entry.probe_right_pb,
+			   madoki_debug_migratetype_name(entry.probe_right_mt),
+			   madoki_expand_reject_name(entry.probe_right_reject));
 		seq_printf(m,
 			   "    mt_before=%d mt_after=%d free_before=%u free_after=%u movable_before=%u movable_after=%u\n",
 			   entry.mt_before, entry.mt_after,
