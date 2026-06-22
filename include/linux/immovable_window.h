@@ -114,6 +114,28 @@ enum madoki_boundary_side {
 	MADOKI_BOUNDARY_SIDE_RIGHT,
 };
 
+enum madoki_boundary_thp_action {
+	MADOKI_BOUNDARY_THP_ACTION_NONE = 0,
+	MADOKI_BOUNDARY_THP_ACTION_MIGRATE,
+	MADOKI_BOUNDARY_THP_ACTION_SPLIT,
+	MADOKI_BOUNDARY_THP_ACTION_REJECT,
+};
+
+enum madoki_boundary_thp_reject_reason {
+	MADOKI_BOUNDARY_THP_REJECT_NONE = 0,
+	MADOKI_BOUNDARY_THP_REJECT_NOT_FULL,
+	MADOKI_BOUNDARY_THP_REJECT_PARTIAL,
+	MADOKI_BOUNDARY_THP_REJECT_CROSS_BOUNDARY,
+	MADOKI_BOUNDARY_THP_REJECT_DIRTY_WRITEBACK,
+	MADOKI_BOUNDARY_THP_REJECT_PINNED,
+	MADOKI_BOUNDARY_THP_REJECT_UNEVICTABLE,
+	MADOKI_BOUNDARY_THP_REJECT_ISOLATED,
+	MADOKI_BOUNDARY_THP_REJECT_UNSAFE,
+	MADOKI_BOUNDARY_THP_REJECT_NO_TARGET,
+	MADOKI_BOUNDARY_THP_REJECT_MIGRATION_FAILED,
+	MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED,
+};
+
 struct madoki_boundary_drain_trace_entry {
 	u64 attempt;
 	u32 target_pb;
@@ -128,6 +150,7 @@ struct madoki_boundary_drain_trace_entry {
 	u32 movable_after;
 	u32 residual_before[MADOKI_BOUNDARY_RESIDUAL_CLASSES];
 	u32 residual_after[MADOKI_BOUNDARY_RESIDUAL_CLASSES];
+	u32 residual_after_thp_action[MADOKI_BOUNDARY_RESIDUAL_CLASSES];
 	u32 order_before[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
 	u32 order_after[MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS];
 	u32 largest_order_before;
@@ -139,11 +162,18 @@ struct madoki_boundary_drain_trace_entry {
 	u32 no_target;
 	u32 batches;
 	u32 target_inside_window_rejected;
+	u32 thp_seen;
+	u32 thp_action;
+	u32 thp_reject_reason;
 	bool exact_buddy_before;
 	bool exact_buddy_after;
 	bool wrong_migratetype_before;
 	bool wrong_migratetype_after;
 	bool target_excluded;
+	bool thp_full_pageblock;
+	bool thp_migrate_success;
+	bool thp_split_success;
+	bool exact_buddy_after_thp_action;
 	u32 final_reason;
 };
 
@@ -1288,6 +1318,48 @@ struct madoki_zone {
 	/* #71C8: drains ending with full buddy on wrong migratetype. */
 	unsigned long window_expand_boundary_drain_residual_unsafe_after;
 	/* #71C8: drains ending with unsafe residual pages. */
+	unsigned long window_expand_boundary_thp_seen;
+	/* #71C9: boundary drain targets containing THP/large folios. */
+	unsigned long window_expand_boundary_thp_full_pageblock;
+	/* #71C9: THP targets fully occupying one boundary pageblock. */
+	unsigned long window_expand_boundary_thp_partial;
+	/* #71C9: THP targets not fully occupying one boundary pageblock. */
+	unsigned long window_expand_boundary_thp_cross_boundary;
+	/* #71C9: THP folios crossing the immediate boundary pageblock. */
+	unsigned long window_expand_boundary_thp_dirty_writeback;
+	/* #71C9: THP drain rejected due to dirty/writeback folios. */
+	unsigned long window_expand_boundary_thp_pinned;
+	/* #71C9: THP drain rejected due to possibly pinned folios. */
+	unsigned long window_expand_boundary_thp_unevictable;
+	/* #71C9: THP drain rejected due to unevictable folios. */
+	unsigned long window_expand_boundary_thp_isolated;
+	/* #71C9: THP drain rejected due to already isolated folios. */
+	unsigned long window_expand_boundary_thp_unsafe;
+	/* #71C9: THP drain rejected by conservative safety checks. */
+	unsigned long window_expand_boundary_thp_migrate_attempted;
+	/* #71C9: THP/large-folio pages submitted to whole-folio migration. */
+	unsigned long window_expand_boundary_thp_migrate_success;
+	/* #71C9: THP/large-folio pages migrated as whole folios. */
+	unsigned long window_expand_boundary_thp_migrate_failed;
+	/* #71C9: THP/large-folio pages left after whole-folio migration. */
+	unsigned long window_expand_boundary_thp_migrate_no_target;
+	/* #71C9: THP migration attempts without a safe outside target. */
+	unsigned long window_expand_boundary_thp_migrate_putback;
+	/* #71C9: THP/large-folio pages put back after migration failure. */
+	unsigned long window_expand_boundary_thp_split_attempted;
+	/* #71C9: THP split fallback attempts. */
+	unsigned long window_expand_boundary_thp_split_success;
+	/* #71C9: THP split fallback successes. */
+	unsigned long window_expand_boundary_thp_split_failed;
+	/* #71C9: THP split fallback failures. */
+	unsigned long window_expand_boundary_thp_split_rejected;
+	/* #71C9: THP split fallback safety rejections. */
+	unsigned long window_expand_boundary_thp_exact_buddy_after;
+	/* #71C9: THP actions ending with an exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_thp_order_mismatch_after;
+	/* #71C9: THP actions ending with free pages but no exact buddy. */
+	unsigned long window_expand_boundary_thp_residual_after;
+	/* #71C9: THP actions ending with residual unsafe pages. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;

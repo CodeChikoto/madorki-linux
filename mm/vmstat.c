@@ -1733,6 +1733,28 @@ static const char * const madoki_boundary_drain_reason_names[] = {
 	[MADOKI_BOUNDARY_DRAIN_REASON_NO_SOURCE] = "no_source",
 };
 
+static const char * const madoki_boundary_thp_action_names[] = {
+	[MADOKI_BOUNDARY_THP_ACTION_NONE] = "none",
+	[MADOKI_BOUNDARY_THP_ACTION_MIGRATE] = "migrate",
+	[MADOKI_BOUNDARY_THP_ACTION_SPLIT] = "split",
+	[MADOKI_BOUNDARY_THP_ACTION_REJECT] = "reject",
+};
+
+static const char * const madoki_boundary_thp_reject_names[] = {
+	[MADOKI_BOUNDARY_THP_REJECT_NONE] = "none",
+	[MADOKI_BOUNDARY_THP_REJECT_NOT_FULL] = "not_full",
+	[MADOKI_BOUNDARY_THP_REJECT_PARTIAL] = "partial",
+	[MADOKI_BOUNDARY_THP_REJECT_CROSS_BOUNDARY] = "cross_boundary",
+	[MADOKI_BOUNDARY_THP_REJECT_DIRTY_WRITEBACK] = "dirty_writeback",
+	[MADOKI_BOUNDARY_THP_REJECT_PINNED] = "pinned",
+	[MADOKI_BOUNDARY_THP_REJECT_UNEVICTABLE] = "unevictable",
+	[MADOKI_BOUNDARY_THP_REJECT_ISOLATED] = "isolated",
+	[MADOKI_BOUNDARY_THP_REJECT_UNSAFE] = "unsafe",
+	[MADOKI_BOUNDARY_THP_REJECT_NO_TARGET] = "no_target",
+	[MADOKI_BOUNDARY_THP_REJECT_MIGRATION_FAILED] = "migration_failed",
+	[MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED] = "split_unsupported",
+};
+
 static const char *madoki_boundary_residual_name(unsigned int idx)
 {
 	if (idx < ARRAY_SIZE(madoki_boundary_residual_names) &&
@@ -1756,6 +1778,24 @@ static const char *madoki_boundary_drain_reason_name(unsigned int reason)
 	if (reason < ARRAY_SIZE(madoki_boundary_drain_reason_names) &&
 	    madoki_boundary_drain_reason_names[reason])
 		return madoki_boundary_drain_reason_names[reason];
+
+	return "invalid";
+}
+
+static const char *madoki_boundary_thp_action_name(unsigned int action)
+{
+	if (action < ARRAY_SIZE(madoki_boundary_thp_action_names) &&
+	    madoki_boundary_thp_action_names[action])
+		return madoki_boundary_thp_action_names[action];
+
+	return "invalid";
+}
+
+static const char *madoki_boundary_thp_reject_name(unsigned int reason)
+{
+	if (reason < ARRAY_SIZE(madoki_boundary_thp_reject_names) &&
+	    madoki_boundary_thp_reject_names[reason])
+		return madoki_boundary_thp_reject_names[reason];
 
 	return "invalid";
 }
@@ -2566,10 +2606,12 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_expand_boundary_prepare_enabled));
 	seq_printf(m, " window_expand_boundary_drain=%d",
 		   READ_ONCE(madoki_window_expand_boundary_drain_enabled));
+	seq_printf(m, " window_expand_boundary_thp_drain=%d",
+		   READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C8\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C9\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -3750,6 +3792,48 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_boundary_drain_wrong_migratetype_after);
 	seq_printf(m, "    window_expand_boundary_drain_residual_unsafe_after: %lu\n",
 		   mz->window_expand_boundary_drain_residual_unsafe_after);
+	seq_printf(m, "    window_expand_boundary_thp_seen: %lu\n",
+		   mz->window_expand_boundary_thp_seen);
+	seq_printf(m, "    window_expand_boundary_thp_full_pageblock: %lu\n",
+		   mz->window_expand_boundary_thp_full_pageblock);
+	seq_printf(m, "    window_expand_boundary_thp_partial: %lu\n",
+		   mz->window_expand_boundary_thp_partial);
+	seq_printf(m, "    window_expand_boundary_thp_cross_boundary: %lu\n",
+		   mz->window_expand_boundary_thp_cross_boundary);
+	seq_printf(m, "    window_expand_boundary_thp_dirty_writeback: %lu\n",
+		   mz->window_expand_boundary_thp_dirty_writeback);
+	seq_printf(m, "    window_expand_boundary_thp_pinned: %lu\n",
+		   mz->window_expand_boundary_thp_pinned);
+	seq_printf(m, "    window_expand_boundary_thp_unevictable: %lu\n",
+		   mz->window_expand_boundary_thp_unevictable);
+	seq_printf(m, "    window_expand_boundary_thp_isolated: %lu\n",
+		   mz->window_expand_boundary_thp_isolated);
+	seq_printf(m, "    window_expand_boundary_thp_unsafe: %lu\n",
+		   mz->window_expand_boundary_thp_unsafe);
+	seq_printf(m, "    window_expand_boundary_thp_migrate_attempted: %lu\n",
+		   mz->window_expand_boundary_thp_migrate_attempted);
+	seq_printf(m, "    window_expand_boundary_thp_migrate_success: %lu\n",
+		   mz->window_expand_boundary_thp_migrate_success);
+	seq_printf(m, "    window_expand_boundary_thp_migrate_failed: %lu\n",
+		   mz->window_expand_boundary_thp_migrate_failed);
+	seq_printf(m, "    window_expand_boundary_thp_migrate_no_target: %lu\n",
+		   mz->window_expand_boundary_thp_migrate_no_target);
+	seq_printf(m, "    window_expand_boundary_thp_migrate_putback: %lu\n",
+		   mz->window_expand_boundary_thp_migrate_putback);
+	seq_printf(m, "    window_expand_boundary_thp_split_attempted: %lu\n",
+		   mz->window_expand_boundary_thp_split_attempted);
+	seq_printf(m, "    window_expand_boundary_thp_split_success: %lu\n",
+		   mz->window_expand_boundary_thp_split_success);
+	seq_printf(m, "    window_expand_boundary_thp_split_failed: %lu\n",
+		   mz->window_expand_boundary_thp_split_failed);
+	seq_printf(m, "    window_expand_boundary_thp_split_rejected: %lu\n",
+		   mz->window_expand_boundary_thp_split_rejected);
+	seq_printf(m, "    window_expand_boundary_thp_exact_buddy_after: %lu\n",
+		   mz->window_expand_boundary_thp_exact_buddy_after);
+	seq_printf(m, "    window_expand_boundary_thp_order_mismatch_after: %lu\n",
+		   mz->window_expand_boundary_thp_order_mismatch_after);
+	seq_printf(m, "    window_expand_boundary_thp_residual_after: %lu\n",
+		   mz->window_expand_boundary_thp_residual_after);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -4127,10 +4211,12 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_expand_boundary_prepare_enabled));
 	seq_printf(m, " window_expand_boundary_drain=%d",
 		   READ_ONCE(madoki_window_expand_boundary_drain_enabled));
+	seq_printf(m, " window_expand_boundary_thp_drain=%d",
+		   READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C8\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C9\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
@@ -4252,6 +4338,17 @@ madoki_boundary_drain_trace_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			   entry.migration_success,
 			   entry.migration_failed, entry.putback,
 			   entry.no_target);
+		seq_printf(m,
+			   "    thp_seen=%u thp_full_pageblock=%u thp_action=%s thp_reject_reason=%s thp_migrate_success=%u thp_split_success=%u exact_buddy_after_thp_action=%u\n",
+			   entry.thp_seen, entry.thp_full_pageblock,
+			   madoki_boundary_thp_action_name(entry.thp_action),
+			   madoki_boundary_thp_reject_name(entry.thp_reject_reason),
+			   entry.thp_migrate_success,
+			   entry.thp_split_success,
+			   entry.exact_buddy_after_thp_action);
+		madoki_boundary_drain_trace_print_residuals(m,
+							    "residual_after_thp_action",
+							    entry.residual_after_thp_action);
 		madoki_boundary_drain_trace_print_residuals(m, "residual_before",
 							    entry.residual_before);
 		madoki_boundary_drain_trace_print_residuals(m, "residual_after",
@@ -4474,6 +4571,36 @@ madoki_window_expand_boundary_drain_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_window_expand_boundary_thp_drain_once_write(struct file *file,
+						   const char __user *buf,
+						   size_t count,
+						   loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_expand_boundary_thp_drain_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_expand_boundary_thp_drain_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_expand_boundary_thp_drain_once_write,
+	.llseek = noop_llseek,
+};
+
 static int __init madoki_debugfs_init(void)
 {
 	struct dentry *madoki_debug_root;
@@ -4521,6 +4648,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_expand_boundary_drain_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_expand_boundary_drain_enabled);
+	debugfs_create_bool("window_expand_boundary_thp_drain_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_window_expand_boundary_thp_drain_enabled);
 	debugfs_create_u32("window_movable_evict_budget_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_budget_pages);
@@ -4536,6 +4666,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_expand_boundary_drain_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_boundary_drain_once_fops);
+	debugfs_create_file("window_expand_boundary_thp_drain_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_expand_boundary_thp_drain_once_fops);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

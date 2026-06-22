@@ -471,6 +471,7 @@ bool madoki_window_movable_evict_enabled __read_mostly;
 bool madoki_window_movable_evict_dryrun __read_mostly = true;
 bool madoki_window_expand_boundary_prepare_enabled __read_mostly;
 bool madoki_window_expand_boundary_drain_enabled __read_mostly;
+bool madoki_window_expand_boundary_thp_drain_enabled __read_mostly;
 bool madoki_window_movable_exclude_enabled __read_mostly;
 bool madoki_window_pageblock_guard_enabled __read_mostly;
 u32 madoki_window_movable_evict_budget_pages __read_mostly = 512;
@@ -1721,6 +1722,27 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_expand_boundary_drain_order_mismatch_after = 0;
 	mz->window_expand_boundary_drain_wrong_migratetype_after = 0;
 	mz->window_expand_boundary_drain_residual_unsafe_after = 0;
+	mz->window_expand_boundary_thp_seen = 0;
+	mz->window_expand_boundary_thp_full_pageblock = 0;
+	mz->window_expand_boundary_thp_partial = 0;
+	mz->window_expand_boundary_thp_cross_boundary = 0;
+	mz->window_expand_boundary_thp_dirty_writeback = 0;
+	mz->window_expand_boundary_thp_pinned = 0;
+	mz->window_expand_boundary_thp_unevictable = 0;
+	mz->window_expand_boundary_thp_isolated = 0;
+	mz->window_expand_boundary_thp_unsafe = 0;
+	mz->window_expand_boundary_thp_migrate_attempted = 0;
+	mz->window_expand_boundary_thp_migrate_success = 0;
+	mz->window_expand_boundary_thp_migrate_failed = 0;
+	mz->window_expand_boundary_thp_migrate_no_target = 0;
+	mz->window_expand_boundary_thp_migrate_putback = 0;
+	mz->window_expand_boundary_thp_split_attempted = 0;
+	mz->window_expand_boundary_thp_split_success = 0;
+	mz->window_expand_boundary_thp_split_failed = 0;
+	mz->window_expand_boundary_thp_split_rejected = 0;
+	mz->window_expand_boundary_thp_exact_buddy_after = 0;
+	mz->window_expand_boundary_thp_order_mismatch_after = 0;
+	mz->window_expand_boundary_thp_residual_after = 0;
 	mz->window_expand_boundary_residual_free = 0;
 	mz->window_expand_boundary_residual_movable_lru_base = 0;
 	mz->window_expand_boundary_residual_lru_dirty_writeback = 0;
@@ -11125,7 +11147,7 @@ static bool madoki_evict_target_allowed_locked(struct zone *zone,
 
 static struct page *
 madoki_evict_rmqueue_target_locked(struct zone *zone, struct madoki_zone *mz,
-				   int mt,
+				   int mt, unsigned int target_order,
 				   const struct madoki_evict_target_filter *filter,
 				   struct madoki_window_movable_evict_stats *stats)
 {
@@ -11137,7 +11159,10 @@ madoki_evict_rmqueue_target_locked(struct zone *zone, struct madoki_zone *mz,
 	lockdep_assert_held(&zone->lock);
 	lockdep_assert_held(mz->lock);
 
-	for (order = 0; order <= max_order; order++) {
+	if (target_order > max_order)
+		return NULL;
+
+	for (order = target_order; order <= max_order; order++) {
 		struct free_area *area = &zone->free_area[order];
 		struct page *page;
 
@@ -11145,7 +11170,8 @@ madoki_evict_rmqueue_target_locked(struct zone *zone, struct madoki_zone *mz,
 			if (madoki_evict_target_allowed_locked(zone, mz, page,
 							       order, mt,
 							       filter, stats)) {
-				page_del_and_expand(zone, page, 0, order, mt);
+				page_del_and_expand(zone, page, target_order,
+						    order, mt);
 				return page;
 			}
 
@@ -11159,9 +11185,9 @@ madoki_evict_rmqueue_target_locked(struct zone *zone, struct madoki_zone *mz,
 }
 
 static struct page *
-madoki_evict_rmqueue_target(struct zone *zone,
-			    const struct madoki_evict_target_filter *filter,
-			    struct madoki_window_movable_evict_stats *stats)
+madoki_evict_rmqueue_target_order(struct zone *zone, unsigned int target_order,
+				  const struct madoki_evict_target_filter *filter,
+				  struct madoki_window_movable_evict_stats *stats)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
@@ -11176,20 +11202,22 @@ madoki_evict_rmqueue_target(struct zone *zone,
 	if (mz->initialized)
 		page = madoki_evict_rmqueue_target_locked(zone, mz,
 							  MIGRATE_MOVABLE,
+							  target_order,
 							  filter,
 							  stats);
 #ifdef CONFIG_CMA
 	if (!page && mz->initialized)
 		page = madoki_evict_rmqueue_target_locked(zone, mz,
-							  MIGRATE_CMA, filter,
+							  MIGRATE_CMA,
+							  target_order, filter,
 							  stats);
 #endif
 	spin_unlock(mz->lock);
 	spin_unlock_irqrestore(&zone->lock, flags);
 
 	if (page)
-		prep_new_page(page, 0, GFP_USER | __GFP_MOVABLE | __GFP_NOWARN,
-			      0);
+		prep_new_page(page, target_order,
+			      GFP_USER | __GFP_MOVABLE | __GFP_NOWARN, 0);
 
 	return page;
 }
@@ -11204,23 +11232,26 @@ static void madoki_evict_free_target_list(struct list_head *targets)
 	}
 }
 
-static int madoki_evict_collect_targets(struct zone *zone,
-					unsigned long nr_pages,
-					struct list_head *targets,
-					const struct madoki_evict_target_filter *filter,
-					struct madoki_window_movable_evict_stats *stats)
+static int madoki_evict_collect_targets_order(struct zone *zone,
+					      unsigned int order,
+					      unsigned long nr_pages,
+					      struct list_head *targets,
+					      const struct madoki_evict_target_filter *filter,
+					      struct madoki_window_movable_evict_stats *stats)
 {
+	unsigned long target_pages = 1UL << order;
 	unsigned long collected = 0;
 
 	while (collected < nr_pages) {
 		struct page *page;
 
-		page = madoki_evict_rmqueue_target(zone, filter, stats);
+		page = madoki_evict_rmqueue_target_order(zone, order, filter,
+							 stats);
 		if (!page)
 			break;
 
 		list_add_tail(&page_folio(page)->lru, targets);
-		collected++;
+		collected += target_pages;
 	}
 
 	stats->target_isolated += collected;
@@ -11231,6 +11262,16 @@ static int madoki_evict_collect_targets(struct zone *zone,
 	}
 
 	return 0;
+}
+
+static int madoki_evict_collect_targets(struct zone *zone,
+					unsigned long nr_pages,
+					struct list_head *targets,
+					const struct madoki_evict_target_filter *filter,
+					struct madoki_window_movable_evict_stats *stats)
+{
+	return madoki_evict_collect_targets_order(zone, 0, nr_pages, targets,
+						  filter, stats);
 }
 
 static struct folio *madoki_window_movable_get_target(struct folio *src,
@@ -11737,12 +11778,46 @@ madoki_boundary_state_unsafe_pages(const struct madoki_boundary_prepare_state *s
 }
 
 static bool
+madoki_boundary_state_full_thp_pageblock(const struct madoki_boundary_prepare_state *state)
+{
+	unsigned int i;
+
+	if (state->residual[MADOKI_BOUNDARY_RES_THP] != pageblock_nr_pages)
+		return false;
+
+	for (i = 0; i < MADOKI_BOUNDARY_RESIDUAL_CLASSES; i++) {
+		if (i == MADOKI_BOUNDARY_RES_THP)
+			continue;
+		if (state->residual[i])
+			return false;
+	}
+
+	return true;
+}
+
+static unsigned int
+madoki_boundary_state_target_rank(const struct madoki_boundary_prepare_state *state)
+{
+	if (state->exact_movable_buddy)
+		return 3;
+	if (!madoki_boundary_state_unsafe_pages(state))
+		return 2;
+	if (madoki_boundary_state_full_thp_pageblock(state))
+		return 1;
+	return 0;
+}
+
+static bool
 madoki_boundary_state_better(const struct madoki_boundary_prepare_state *best,
 			     const struct madoki_boundary_prepare_state *cand)
 {
 	unsigned long best_unsafe = madoki_boundary_state_unsafe_pages(best);
 	unsigned long cand_unsafe = madoki_boundary_state_unsafe_pages(cand);
+	unsigned int best_rank = madoki_boundary_state_target_rank(best);
+	unsigned int cand_rank = madoki_boundary_state_target_rank(cand);
 
+	if (cand_rank != best_rank)
+		return cand_rank > best_rank;
 	if (cand->exact_movable_buddy != best->exact_movable_buddy)
 		return cand->exact_movable_buddy;
 	if (!cand_unsafe != !best_unsafe)
@@ -11795,6 +11870,16 @@ madoki_boundary_drain_residual_add_locked(struct madoki_zone *mz,
 }
 
 static void
+madoki_boundary_drain_trace_fill_residuals(u32 *residual,
+					   const struct madoki_boundary_prepare_state *state)
+{
+	unsigned int i;
+
+	for (i = 0; i < MADOKI_BOUNDARY_RESIDUAL_CLASSES; i++)
+		residual[i] = min_t(unsigned long, state->residual[i], U32_MAX);
+}
+
+static void
 madoki_boundary_drain_trace_fill_state(struct madoki_boundary_drain_trace_entry *entry,
 				       const struct madoki_boundary_prepare_state *state,
 				       bool after)
@@ -11803,8 +11888,7 @@ madoki_boundary_drain_trace_fill_state(struct madoki_boundary_drain_trace_entry 
 	u32 *orders = after ? entry->order_after : entry->order_before;
 	unsigned int i;
 
-	for (i = 0; i < MADOKI_BOUNDARY_RESIDUAL_CLASSES; i++)
-		residual[i] = min_t(unsigned long, state->residual[i], U32_MAX);
+	madoki_boundary_drain_trace_fill_residuals(residual, state);
 	for (i = 0; i < MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS; i++)
 		orders[i] = min_t(unsigned long, state->buddy_orders[i],
 				  U32_MAX);
@@ -11845,6 +11929,418 @@ madoki_boundary_drain_trace_commit(struct madoki_zone *mz,
 	entry->attempt = attempt;
 	mz->window_expand_boundary_drain_trace[slot] = *entry;
 	spin_unlock_irq(mz->lock);
+}
+
+struct madoki_boundary_thp_drain_result {
+	unsigned long seen_pages;
+	unsigned long migrate_attempted;
+	unsigned long migrate_success;
+	unsigned long migrate_failed;
+	unsigned long migrate_no_target;
+	unsigned long migrate_putback;
+	enum madoki_boundary_thp_action action;
+	enum madoki_boundary_thp_reject_reason reject_reason;
+	bool full_pageblock;
+	bool migrate_succeeded;
+	bool split_succeeded;
+	bool exact_buddy_after;
+	bool order_mismatch_after;
+	bool residual_after;
+};
+
+static enum madoki_boundary_thp_reject_reason
+madoki_thp_folio_reject_reason(struct zone *zone, struct folio *folio,
+			       unsigned long start_pfn, unsigned long end_pfn)
+{
+	unsigned long folio_start = folio_pfn(folio);
+	unsigned long folio_end = folio_start + folio_nr_pages(folio);
+
+	if (folio_start < start_pfn || folio_end > end_pfn)
+		return MADOKI_BOUNDARY_THP_REJECT_CROSS_BOUNDARY;
+	if (folio_zone(folio) != zone ||
+	    folio_is_zone_device(folio) ||
+	    folio_test_reserved(folio) ||
+	    folio_test_offline(folio) ||
+	    folio_test_hwpoison(folio) ||
+	    folio_test_slab(folio) ||
+	    folio_test_hugetlb(folio) ||
+	    !folio_test_large(folio) ||
+	    !folio_test_pmd_mappable(folio))
+		return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+	if (folio_test_isolated(folio) || PageIsolated(&folio->page))
+		return MADOKI_BOUNDARY_THP_REJECT_ISOLATED;
+	if (folio_maybe_dma_pinned(folio))
+		return MADOKI_BOUNDARY_THP_REJECT_PINNED;
+	if (folio_test_unevictable(folio))
+		return MADOKI_BOUNDARY_THP_REJECT_UNEVICTABLE;
+	if (folio_test_dirty(folio) || folio_test_writeback(folio))
+		return MADOKI_BOUNDARY_THP_REJECT_DIRTY_WRITEBACK;
+	if (!folio_test_lru(folio) && !folio_test_movable(folio))
+		return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+
+	return MADOKI_BOUNDARY_THP_REJECT_NONE;
+}
+
+static enum madoki_boundary_thp_reject_reason
+madoki_boundary_thp_partial_reject_reason(struct zone *zone,
+					  unsigned long start_pfn,
+					  unsigned long end_pfn)
+{
+	unsigned long pfn = start_pfn;
+
+	while (pfn < end_pfn) {
+		enum madoki_boundary_thp_reject_reason reject;
+		struct folio *folio;
+		struct page *page;
+
+		page = pfn_to_online_page(pfn);
+		if (!page || page_zone(page) != zone)
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+
+		if (PageBuddy(page)) {
+			unsigned int order = buddy_order_unsafe(page);
+			unsigned long next_pfn;
+
+			if (order > MAX_PAGE_ORDER)
+				return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+			next_pfn = pfn + (1UL << order);
+			if (next_pfn <= pfn || next_pfn > end_pfn)
+				return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+			pfn = next_pfn;
+			continue;
+		}
+
+		folio = page_folio(page);
+		if (!folio_try_get(folio))
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		if (unlikely(page_folio(page) != folio)) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		}
+
+		if (!folio_test_large(folio) ||
+		    !folio_test_pmd_mappable(folio)) {
+			folio_put(folio);
+			pfn++;
+			continue;
+		}
+
+		reject = madoki_thp_folio_reject_reason(zone, folio,
+							start_pfn, end_pfn);
+		folio_put(folio);
+		if (reject != MADOKI_BOUNDARY_THP_REJECT_NONE)
+			return reject;
+
+		return MADOKI_BOUNDARY_THP_REJECT_PARTIAL;
+	}
+
+	return MADOKI_BOUNDARY_THP_REJECT_PARTIAL;
+}
+
+static enum madoki_boundary_thp_reject_reason
+madoki_boundary_thp_isolate_sources(struct zone *zone,
+				    unsigned long start_pfn,
+				    unsigned long end_pfn,
+				    struct list_head *sources,
+				    unsigned long *isolated_pages,
+				    unsigned int *source_order)
+{
+	unsigned long pfn = start_pfn;
+
+	*source_order = UINT_MAX;
+	while (pfn < end_pfn) {
+		enum madoki_boundary_thp_reject_reason reject;
+		unsigned long folio_start, folio_end, nr_pages;
+		struct folio *folio;
+		struct page *page;
+
+		page = pfn_to_online_page(pfn);
+		if (!page || page_zone(page) != zone)
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+
+		if (PageBuddy(page)) {
+			unsigned int order = buddy_order_unsafe(page);
+			unsigned long next_pfn;
+
+			if (order > MAX_PAGE_ORDER)
+				return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+			next_pfn = pfn + (1UL << order);
+			if (next_pfn <= pfn || next_pfn > end_pfn)
+				return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+			pfn = next_pfn;
+			continue;
+		}
+
+		folio = page_folio(page);
+		if (!folio_try_get(folio))
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		if (unlikely(page_folio(page) != folio)) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		}
+
+		folio_start = folio_pfn(folio);
+		folio_end = folio_start + folio_nr_pages(folio);
+		if (folio_end <= pfn) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		}
+
+		if (!folio_test_large(folio) ||
+		    !folio_test_pmd_mappable(folio)) {
+			folio_put(folio);
+			pfn++;
+			continue;
+		}
+
+		reject = madoki_thp_folio_reject_reason(zone, folio,
+							start_pfn, end_pfn);
+		if (reject != MADOKI_BOUNDARY_THP_REJECT_NONE) {
+			folio_put(folio);
+			return reject;
+		}
+
+		if (*source_order == UINT_MAX) {
+			*source_order = folio_order(folio);
+		} else if (*source_order != folio_order(folio)) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		}
+
+		nr_pages = folio_nr_pages(folio);
+		if (*isolated_pages + nr_pages > pageblock_nr_pages) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+		}
+
+		if (!isolate_folio_to_list(folio, sources)) {
+			folio_put(folio);
+			return MADOKI_BOUNDARY_THP_REJECT_ISOLATED;
+		}
+
+		folio_put(folio);
+		*isolated_pages += nr_pages;
+		pfn = folio_end;
+		cond_resched();
+	}
+
+	if (!*isolated_pages || *isolated_pages != pageblock_nr_pages ||
+	    *source_order == UINT_MAX)
+		return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
+
+	return MADOKI_BOUNDARY_THP_REJECT_NONE;
+}
+
+static void
+madoki_boundary_thp_account_locked(struct madoki_zone *mz,
+				   const struct madoki_boundary_thp_drain_result *result)
+{
+	lockdep_assert_held(mz->lock);
+
+	if (!result->seen_pages)
+		return;
+
+	mz->window_expand_boundary_thp_seen += result->seen_pages;
+	if (result->full_pageblock)
+		mz->window_expand_boundary_thp_full_pageblock++;
+	else
+		mz->window_expand_boundary_thp_partial++;
+
+	switch (result->reject_reason) {
+	case MADOKI_BOUNDARY_THP_REJECT_PARTIAL:
+	case MADOKI_BOUNDARY_THP_REJECT_NOT_FULL:
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_CROSS_BOUNDARY:
+		mz->window_expand_boundary_thp_cross_boundary++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_DIRTY_WRITEBACK:
+		mz->window_expand_boundary_thp_dirty_writeback++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_PINNED:
+		mz->window_expand_boundary_thp_pinned++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_UNEVICTABLE:
+		mz->window_expand_boundary_thp_unevictable++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_ISOLATED:
+		mz->window_expand_boundary_thp_isolated++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_UNSAFE:
+		mz->window_expand_boundary_thp_unsafe++;
+		break;
+	case MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED:
+		mz->window_expand_boundary_thp_split_rejected++;
+		break;
+	default:
+		break;
+	}
+
+	mz->window_expand_boundary_thp_migrate_attempted +=
+		result->migrate_attempted;
+	mz->window_expand_boundary_thp_migrate_success +=
+		result->migrate_success;
+	mz->window_expand_boundary_thp_migrate_failed +=
+		result->migrate_failed;
+	mz->window_expand_boundary_thp_migrate_no_target +=
+		result->migrate_no_target;
+	mz->window_expand_boundary_thp_migrate_putback +=
+		result->migrate_putback;
+
+	if (result->exact_buddy_after)
+		mz->window_expand_boundary_thp_exact_buddy_after++;
+	else if (result->order_mismatch_after)
+		mz->window_expand_boundary_thp_order_mismatch_after++;
+	if (result->residual_after)
+		mz->window_expand_boundary_thp_residual_after++;
+}
+
+static bool
+madoki_boundary_thp_drain_try(struct zone *zone, struct madoki_zone *mz,
+			      u32 target_pb, unsigned long start_pfn,
+			      unsigned long end_pfn,
+			      const struct madoki_boundary_prepare_state *before,
+			      struct madoki_evict_target_filter *filter,
+			      struct madoki_window_movable_evict_stats *stats,
+			      struct madoki_boundary_drain_trace_entry *trace)
+{
+	struct madoki_boundary_thp_drain_result result = { };
+	struct madoki_boundary_prepare_state after;
+	unsigned long before_success, before_failed, before_putback;
+	unsigned long before_no_target, before_target_inside;
+	struct madoki_window_movable_evict_control ctl;
+	unsigned int source_order = UINT_MAX;
+	unsigned int migrated_pages = 0;
+	unsigned long failed_pages;
+	bool lru_disabled = false;
+	LIST_HEAD(sources);
+	int ret;
+
+	result.seen_pages = before->residual[MADOKI_BOUNDARY_RES_THP];
+	if (!result.seen_pages)
+		return false;
+
+	result.full_pageblock =
+		madoki_boundary_state_full_thp_pageblock(before);
+	trace->thp_seen = min_t(unsigned long, result.seen_pages, U32_MAX);
+	trace->thp_full_pageblock = result.full_pageblock;
+
+	if (!result.full_pageblock) {
+		result.action = MADOKI_BOUNDARY_THP_ACTION_REJECT;
+		result.reject_reason =
+			madoki_boundary_thp_partial_reject_reason(zone,
+								  start_pfn,
+								  end_pfn);
+		trace->thp_action = result.action;
+		trace->thp_reject_reason = result.reject_reason;
+		madoki_boundary_state_capture(zone, mz, target_pb, &after);
+		goto out_account;
+	}
+
+	lru_cache_disable();
+	lru_disabled = true;
+	result.reject_reason =
+		madoki_boundary_thp_isolate_sources(zone, start_pfn, end_pfn,
+						    &sources,
+						    &result.migrate_attempted,
+						    &source_order);
+	if (result.reject_reason != MADOKI_BOUNDARY_THP_REJECT_NONE) {
+		result.action = MADOKI_BOUNDARY_THP_ACTION_REJECT;
+		if (!list_empty(&sources))
+			putback_movable_pages(&sources);
+		result.migrate_attempted = 0;
+		trace->thp_action = result.action;
+		trace->thp_reject_reason = result.reject_reason;
+		madoki_boundary_state_capture(zone, mz, target_pb, &after);
+		goto out_enable_account;
+	}
+
+	result.action = MADOKI_BOUNDARY_THP_ACTION_MIGRATE;
+	filter->exclude_start_pb = target_pb;
+	filter->exclude_end_pb = target_pb;
+	INIT_LIST_HEAD(&ctl.targets);
+	ctl.target_pages = 0;
+	ctl.no_target = false;
+
+	before_success = stats->migrate_success;
+	before_failed = stats->migrate_failed;
+	before_putback = stats->putback;
+	before_no_target = stats->no_target;
+	before_target_inside = stats->target_inside_window_rejected;
+
+	ret = madoki_evict_collect_targets_order(zone, source_order,
+						 result.migrate_attempted,
+						 &ctl.targets, filter, stats);
+	if (ret) {
+		failed_pages = madoki_folio_list_nr_pages(&sources);
+		stats->migrate_failed += failed_pages;
+		stats->putback += failed_pages;
+		putback_movable_pages(&sources);
+		result.reject_reason =
+			MADOKI_BOUNDARY_THP_REJECT_NO_TARGET;
+		goto out_migrate_account;
+	}
+	ctl.target_pages = result.migrate_attempted;
+
+	ret = migrate_pages(&sources, madoki_window_movable_get_target,
+			    madoki_window_movable_put_target,
+			    (unsigned long)&ctl, MIGRATE_SYNC_LIGHT,
+			    MR_CONTIG_RANGE, &migrated_pages);
+	stats->migrate_success += migrated_pages;
+	failed_pages = madoki_folio_list_nr_pages(&sources);
+	if (ret || failed_pages || ctl.no_target) {
+		if (ctl.no_target && stats->no_target == before_no_target)
+			stats->no_target++;
+		stats->migrate_failed += failed_pages;
+		stats->putback += failed_pages;
+		if (!list_empty(&sources))
+			putback_movable_pages(&sources);
+		result.reject_reason =
+			ctl.no_target ? MADOKI_BOUNDARY_THP_REJECT_NO_TARGET :
+			MADOKI_BOUNDARY_THP_REJECT_MIGRATION_FAILED;
+	}
+
+	if (!list_empty(&ctl.targets))
+		madoki_evict_free_target_list(&ctl.targets);
+
+out_migrate_account:
+	result.migrate_success = stats->migrate_success - before_success;
+	result.migrate_failed = stats->migrate_failed - before_failed;
+	result.migrate_putback = stats->putback - before_putback;
+	result.migrate_no_target = stats->no_target - before_no_target;
+	result.migrate_succeeded = result.migrate_attempted &&
+		result.migrate_success == result.migrate_attempted &&
+		!result.migrate_failed && !result.migrate_no_target;
+	trace->migration_attempted += min_t(unsigned long,
+					    result.migrate_attempted, U32_MAX);
+	trace->migration_success += min_t(unsigned long,
+					  result.migrate_success, U32_MAX);
+	trace->migration_failed += min_t(unsigned long,
+					 result.migrate_failed, U32_MAX);
+	trace->putback += min_t(unsigned long, result.migrate_putback,
+				U32_MAX);
+	trace->no_target += min_t(unsigned long, result.migrate_no_target,
+				  U32_MAX);
+	trace->target_inside_window_rejected +=
+		stats->target_inside_window_rejected - before_target_inside;
+	trace->thp_action = result.action;
+	trace->thp_reject_reason = result.reject_reason;
+	trace->thp_migrate_success = result.migrate_succeeded;
+	madoki_boundary_state_capture(zone, mz, target_pb, &after);
+
+out_enable_account:
+	if (lru_disabled)
+		lru_cache_enable();
+out_account:
+	result.exact_buddy_after = after.exact_movable_buddy;
+	result.order_mismatch_after = after.order_mismatch;
+	result.residual_after = madoki_boundary_state_unsafe_pages(&after);
+	trace->exact_buddy_after_thp_action = result.exact_buddy_after;
+	madoki_boundary_drain_trace_fill_residuals(trace->residual_after_thp_action,
+						   &after);
+	spin_lock_irq(mz->lock);
+	madoki_boundary_thp_account_locked(mz, &result);
+	spin_unlock_irq(mz->lock);
+	return true;
 }
 
 static bool
@@ -12054,6 +12550,31 @@ madoki_window_expand_boundary_drain_zone(struct zone *zone, bool dryrun,
 	if (!*remaining_budget) {
 		budget_exhausted = true;
 		goto done;
+	}
+
+	if (READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled) &&
+	    before.residual[MADOKI_BOUNDARY_RES_THP]) {
+		unsigned long thp_budget = before.residual[MADOKI_BOUNDARY_RES_THP];
+
+		if (*remaining_budget < thp_budget) {
+			budget_exhausted = true;
+			goto done;
+		}
+
+		if (madoki_boundary_thp_drain_try(zone, mz, target_pb,
+						  start_pfn, end_pfn,
+						  &before, &filter, &stats,
+						  &trace)) {
+			*remaining_budget -= thp_budget;
+			madoki_boundary_state_capture(zone, mz, target_pb,
+						      &after);
+			if (after.exact_movable_buddy)
+				goto done;
+			if (!*remaining_budget) {
+				budget_exhausted = true;
+				goto done;
+			}
+		}
 	}
 
 	lru_cache_disable();
@@ -12555,15 +13076,19 @@ out:
 	return 0;
 }
 
-int madoki_window_expand_boundary_drain_once(void)
+static int madoki_window_expand_boundary_drain_once_common(bool thp_required)
 {
 	unsigned long budget, batch;
 	bool enabled = READ_ONCE(madoki_window_expand_boundary_drain_enabled);
+	bool thp_enabled =
+		READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled);
 	bool evict_enabled = READ_ONCE(madoki_window_movable_evict_enabled);
 	bool dryrun = READ_ONCE(madoki_window_movable_evict_dryrun);
 	pg_data_t *pgdat;
 
 	if (!enabled || !evict_enabled)
+		return 0;
+	if (thp_required && !thp_enabled)
 		return 0;
 
 	budget = min_t(unsigned long,
@@ -12593,6 +13118,16 @@ int madoki_window_expand_boundary_drain_once(void)
 out:
 	mutex_unlock(&madoki_window_movable_evict_mutex);
 	return 0;
+}
+
+int madoki_window_expand_boundary_drain_once(void)
+{
+	return madoki_window_expand_boundary_drain_once_common(false);
+}
+
+int madoki_window_expand_boundary_thp_drain_once(void)
+{
+	return madoki_window_expand_boundary_drain_once_common(true);
 }
 #endif /* CONFIG_MADOKI */
 
