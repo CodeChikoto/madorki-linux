@@ -128,6 +128,7 @@ int madoki_window_movable_evict_once(void);
 int madoki_window_expand_boundary_prepare_once(void);
 int madoki_window_expand_boundary_drain_once(void);
 int madoki_window_expand_boundary_thp_drain_once(void);
+int madoki_window_expand_boundary_consume_once(void);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,
@@ -234,6 +235,11 @@ static inline int madoki_window_expand_boundary_drain_once(void)
 }
 
 static inline int madoki_window_expand_boundary_thp_drain_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_window_expand_boundary_consume_once(void)
 {
 	return -EOPNOTSUPP;
 }

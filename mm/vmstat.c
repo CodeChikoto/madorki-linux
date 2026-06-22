@@ -2449,6 +2449,8 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_debug_mt_counts mt_counts;
 	struct madoki_debug_tree_check check;
 	struct madoki_zone *mz = &zone->immobile.madoki;
+	const struct madoki_boundary_selector_trace *selector_trace =
+		&mz->window_expand_boundary_selector_trace;
 	unsigned long flags;
 	int ret;
 
@@ -2496,6 +2498,41 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		seq_puts(m, "    valid: no\n");
 	}
 	madoki_debug_print_next_expand_boundary(m, zone, mz);
+	if (mz->window_expand_boundary_pending_exact.valid) {
+		const struct madoki_boundary_pending_exact *pending =
+			&mz->window_expand_boundary_pending_exact;
+
+		seq_printf(m,
+			   "  pending_exact: valid=1 attempt=%llu pb=%u side=%s pfn=[%lu,%lu) mt=%d order=%u recorded_window=[%u,%u] age_jiffies=%lu\n",
+			   (unsigned long long)pending->attempt,
+			   pending->pb,
+			   madoki_boundary_side_name(pending->side),
+			   pending->start_pfn, pending->end_pfn,
+			   pending->migratetype, pending->buddy_order,
+			   pending->window_left_pb, pending->window_right_pb,
+			   jiffies - pending->recorded_jiffies);
+	} else {
+		seq_puts(m, "  pending_exact: valid=0\n");
+	}
+	seq_printf(m,
+		   "  selector_trace: pending_exists=%u pending_valid=%u pending_matched=%u pending_selected=%u order_mismatch=%u mt_mismatch=%u not_immediate=%u lost_before_select=%u request_order=%u current_order=%u request_mt=%d immediate_left=%u immediate_right=%u pending_pb=%u pending_side=%s pending_order=%u pending_mt=%d\n",
+		   selector_trace->pending_exists,
+		   selector_trace->pending_valid,
+		   selector_trace->pending_matched,
+		   selector_trace->pending_selected,
+		   selector_trace->pending_order_mismatch,
+		   selector_trace->pending_mt_mismatch,
+		   selector_trace->pending_not_immediate,
+		   selector_trace->pending_lost_before_select,
+		   selector_trace->request_order,
+		   selector_trace->current_order,
+		   selector_trace->request_migratetype,
+		   selector_trace->immediate_left_pb,
+		   selector_trace->immediate_right_pb,
+		   selector_trace->pending_pb,
+		   madoki_boundary_side_name(selector_trace->pending_side),
+		   selector_trace->pending_order,
+		   selector_trace->pending_migratetype);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -2611,7 +2648,7 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C9\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C10\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	madoki_debug_walk_zones(m, madoki_state_show_zone);
 	return 0;
@@ -3834,6 +3871,54 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_boundary_thp_order_mismatch_after);
 	seq_printf(m, "    window_expand_boundary_thp_residual_after: %lu\n",
 		   mz->window_expand_boundary_thp_residual_after);
+	seq_printf(m, "    window_expand_boundary_pending_exact_recorded: %lu\n",
+		   mz->window_expand_boundary_pending_exact_recorded);
+	seq_printf(m, "    window_expand_boundary_pending_exact_left: %lu\n",
+		   mz->window_expand_boundary_pending_exact_left);
+	seq_printf(m, "    window_expand_boundary_pending_exact_right: %lu\n",
+		   mz->window_expand_boundary_pending_exact_right);
+	seq_printf(m, "    window_expand_boundary_pending_exact_overwritten: %lu\n",
+		   mz->window_expand_boundary_pending_exact_overwritten);
+	seq_printf(m, "    window_expand_boundary_pending_exact_cleared: %lu\n",
+		   mz->window_expand_boundary_pending_exact_cleared);
+	seq_printf(m, "    window_expand_boundary_handoff_checked: %lu\n",
+		   mz->window_expand_boundary_handoff_checked);
+	seq_printf(m, "    window_expand_boundary_handoff_still_adjacent: %lu\n",
+		   mz->window_expand_boundary_handoff_still_adjacent);
+	seq_printf(m, "    window_expand_boundary_handoff_lost_not_adjacent: %lu\n",
+		   mz->window_expand_boundary_handoff_lost_not_adjacent);
+	seq_printf(m, "    window_expand_boundary_handoff_lost_not_buddy: %lu\n",
+		   mz->window_expand_boundary_handoff_lost_not_buddy);
+	seq_printf(m, "    window_expand_boundary_handoff_lost_wrong_order: %lu\n",
+		   mz->window_expand_boundary_handoff_lost_wrong_order);
+	seq_printf(m, "    window_expand_boundary_handoff_lost_wrong_migratetype: %lu\n",
+		   mz->window_expand_boundary_handoff_lost_wrong_migratetype);
+	seq_printf(m, "    window_expand_boundary_handoff_lost_not_on_freelist: %lu\n",
+		   mz->window_expand_boundary_handoff_lost_not_on_freelist);
+	seq_printf(m, "    window_expand_boundary_handoff_reject_policy: %lu\n",
+		   mz->window_expand_boundary_handoff_reject_policy);
+	seq_printf(m, "    window_expand_boundary_handoff_reject_special_mt: %lu\n",
+		   mz->window_expand_boundary_handoff_reject_special_mt);
+	seq_printf(m, "    window_expand_boundary_selector_pending_seen: %lu\n",
+		   mz->window_expand_boundary_selector_pending_seen);
+	seq_printf(m, "    window_expand_boundary_selector_pending_matched: %lu\n",
+		   mz->window_expand_boundary_selector_pending_matched);
+	seq_printf(m, "    window_expand_boundary_selector_pending_order_mismatch: %lu\n",
+		   mz->window_expand_boundary_selector_pending_order_mismatch);
+	seq_printf(m, "    window_expand_boundary_selector_pending_mt_mismatch: %lu\n",
+		   mz->window_expand_boundary_selector_pending_mt_mismatch);
+	seq_printf(m, "    window_expand_boundary_selector_pending_not_immediate: %lu\n",
+		   mz->window_expand_boundary_selector_pending_not_immediate);
+	seq_printf(m, "    window_expand_boundary_selector_pending_lost_before_select: %lu\n",
+		   mz->window_expand_boundary_selector_pending_lost_before_select);
+	seq_printf(m, "    window_expand_boundary_selector_pending_selected: %lu\n",
+		   mz->window_expand_boundary_selector_pending_selected);
+	seq_printf(m, "    window_expand_boundary_consume_attempted: %lu\n",
+		   mz->window_expand_boundary_consume_attempted);
+	seq_printf(m, "    window_expand_boundary_consume_alloc_success: %lu\n",
+		   mz->window_expand_boundary_consume_alloc_success);
+	seq_printf(m, "    window_expand_boundary_consume_alloc_failed: %lu\n",
+		   mz->window_expand_boundary_consume_alloc_failed);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -4216,7 +4301,7 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
 	seq_printf(m,
-		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C9\n",
+		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C10\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
 	seq_puts(m, "global_bypass:\n");
 	seq_printf(m, "  dma_zone_skips: %lu\n", totals.dma_zone_skips);
@@ -4601,6 +4686,36 @@ madoki_window_expand_boundary_thp_drain_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_window_expand_boundary_consume_once_write(struct file *file,
+						 const char __user *buf,
+						 size_t count,
+						 loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_expand_boundary_consume_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_expand_boundary_consume_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_expand_boundary_consume_once_write,
+	.llseek = noop_llseek,
+};
+
 static int __init madoki_debugfs_init(void)
 {
 	struct dentry *madoki_debug_root;
@@ -4669,6 +4784,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_expand_boundary_thp_drain_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_boundary_thp_drain_once_fops);
+	debugfs_create_file("window_expand_boundary_consume_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_expand_boundary_consume_once_fops);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

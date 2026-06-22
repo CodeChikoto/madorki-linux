@@ -136,6 +136,40 @@ enum madoki_boundary_thp_reject_reason {
 	MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED,
 };
 
+struct madoki_boundary_pending_exact {
+	bool valid;
+	u64 attempt;
+	u32 side;
+	u32 pb;
+	u32 window_left_pb;
+	u32 window_right_pb;
+	u32 buddy_order;
+	int migratetype;
+	unsigned long start_pfn;
+	unsigned long end_pfn;
+	unsigned long recorded_jiffies;
+};
+
+struct madoki_boundary_selector_trace {
+	bool pending_exists;
+	bool pending_valid;
+	bool pending_matched;
+	bool pending_selected;
+	bool pending_order_mismatch;
+	bool pending_mt_mismatch;
+	bool pending_not_immediate;
+	bool pending_lost_before_select;
+	u32 request_order;
+	u32 current_order;
+	int request_migratetype;
+	u32 immediate_left_pb;
+	u32 immediate_right_pb;
+	u32 pending_pb;
+	u32 pending_side;
+	u32 pending_order;
+	int pending_migratetype;
+};
+
 struct madoki_boundary_drain_trace_entry {
 	u64 attempt;
 	u32 target_pb;
@@ -1360,6 +1394,56 @@ struct madoki_zone {
 	/* #71C9: THP actions ending with free pages but no exact buddy. */
 	unsigned long window_expand_boundary_thp_residual_after;
 	/* #71C9: THP actions ending with residual unsafe pages. */
+	struct madoki_boundary_pending_exact window_expand_boundary_pending_exact;
+	struct madoki_boundary_selector_trace window_expand_boundary_selector_trace;
+	unsigned long window_expand_boundary_pending_exact_recorded;
+	/* #71C10: exact boundary buddies recorded after successful drain. */
+	unsigned long window_expand_boundary_pending_exact_left;
+	/* #71C10: pending exact records formed on the left boundary. */
+	unsigned long window_expand_boundary_pending_exact_right;
+	/* #71C10: pending exact records formed on the right boundary. */
+	unsigned long window_expand_boundary_pending_exact_overwritten;
+	/* #71C10: pending exact records replaced before consumption/loss. */
+	unsigned long window_expand_boundary_pending_exact_cleared;
+	/* #71C10: pending exact records cleared after selection or loss. */
+	unsigned long window_expand_boundary_handoff_checked;
+	/* #71C10: pending exact records revalidated before selection/handoff. */
+	unsigned long window_expand_boundary_handoff_still_adjacent;
+	/* #71C10: pending exact record remained an immediate boundary. */
+	unsigned long window_expand_boundary_handoff_lost_not_adjacent;
+	/* #71C10: pending exact record lost adjacency before selection. */
+	unsigned long window_expand_boundary_handoff_lost_not_buddy;
+	/* #71C10: pending exact record no longer PageBuddy. */
+	unsigned long window_expand_boundary_handoff_lost_wrong_order;
+	/* #71C10: pending exact record changed buddy order. */
+	unsigned long window_expand_boundary_handoff_lost_wrong_migratetype;
+	/* #71C10: pending exact record changed migratetype. */
+	unsigned long window_expand_boundary_handoff_lost_not_on_freelist;
+	/* #71C10: pending exact record absent from expected free list. */
+	unsigned long window_expand_boundary_handoff_reject_policy;
+	/* #71C10: pending exact record failed expansion policy. */
+	unsigned long window_expand_boundary_handoff_reject_special_mt;
+	/* #71C10: pending exact record had CMA/ISOLATE/HIGHATOMIC type. */
+	unsigned long window_expand_boundary_selector_pending_seen;
+	/* #71C10: selector/consume handoff observed a pending record. */
+	unsigned long window_expand_boundary_selector_pending_matched;
+	/* #71C10: pending record matched active boundary/order/migratetype. */
+	unsigned long window_expand_boundary_selector_pending_order_mismatch;
+	/* #71C10: pending record order did not match active order. */
+	unsigned long window_expand_boundary_selector_pending_mt_mismatch;
+	/* #71C10: pending record migratetype did not match active migratetype. */
+	unsigned long window_expand_boundary_selector_pending_not_immediate;
+	/* #71C10: pending record was not the active immediate boundary. */
+	unsigned long window_expand_boundary_selector_pending_lost_before_select;
+	/* #71C10: pending record was invalid before selection. */
+	unsigned long window_expand_boundary_selector_pending_selected;
+	/* #71C10: pending exact record was selected by boundary expansion. */
+	unsigned long window_expand_boundary_consume_attempted;
+	/* #71C10: explicit consume trigger attempts. */
+	unsigned long window_expand_boundary_consume_alloc_success;
+	/* #71C10: explicit consume trigger allocation successes. */
+	unsigned long window_expand_boundary_consume_alloc_failed;
+	/* #71C10: explicit consume trigger allocation failures. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
