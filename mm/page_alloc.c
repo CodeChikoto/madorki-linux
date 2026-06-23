@@ -11353,7 +11353,7 @@ static int madoki_wbf_pcp_refill_bulk(struct zone *zone, unsigned int order,
 
 #define MADOKI_WINDOW_MOVABLE_EVICT_MAX_BUDGET_PAGES	4096UL
 #define MADOKI_WINDOW_MOVABLE_EVICT_MAX_BATCH_PAGES	256UL
-#define MADOKI_WINDOW_MOVABLE_EVICT_TARGET_SCAN_LIMIT	256U
+#define MADOKI_WINDOW_MOVABLE_EVICT_TARGET_SCAN_LIMIT	8192U
 
 struct madoki_window_movable_evict_stats {
 	unsigned long scan_attempted;
@@ -11695,6 +11695,17 @@ static void madoki_evict_advance_cursor_locked(struct madoki_zone *mz,
 		madoki_evict_clamp_cursor(scan_pfn, start_pfn, end_pfn);
 }
 
+static bool madoki_folio_dirty_writeback_unsafe(struct folio *folio)
+{
+	/*
+	 * Active writeback is unsafe for boundary drain migration.  Dirty
+	 * non-writeback folios are left to the normal migration callbacks:
+	 * filesystems that cannot migrate them under MIGRATE_SYNC_LIGHT return
+	 * failure and the folios are put back through the standard path.
+	 */
+	return folio_test_writeback(folio);
+}
+
 static int
 madoki_evict_collect_sources(struct zone *zone, unsigned long end_pfn,
 			     bool dryrun, unsigned long batch_pages,
@@ -11807,12 +11818,12 @@ madoki_evict_collect_sources(struct zone *zone, unsigned long end_pfn,
 			goto next;
 		}
 
-		if (folio_test_dirty(folio) || folio_test_writeback(folio)) {
+		if (madoki_folio_dirty_writeback_unsafe(folio)) {
 			stats->skipped_dirty_writeback += seen;
 			goto next;
 		}
 
-		if (!folio_test_lru(folio)) {
+		if (!folio_test_lru(folio) && !folio_test_movable(folio)) {
 			stats->skipped_non_lru += seen;
 			goto next;
 		}
@@ -11882,9 +11893,9 @@ madoki_boundary_residual_classify_page(struct page *page,
 		return MADOKI_BOUNDARY_RES_PINNED;
 	if (folio_test_unevictable(folio))
 		return MADOKI_BOUNDARY_RES_UNEVICTABLE;
-	if (folio_test_dirty(folio) || folio_test_writeback(folio))
+	if (madoki_folio_dirty_writeback_unsafe(folio))
 		return MADOKI_BOUNDARY_RES_LRU_DIRTY_WRITEBACK;
-	if (folio_test_lru(folio))
+	if (folio_test_lru(folio) || folio_test_movable(folio))
 		return MADOKI_BOUNDARY_RES_MOVABLE_LRU_BASE;
 
 	return MADOKI_BOUNDARY_RES_NON_LRU;
@@ -12390,7 +12401,7 @@ madoki_thp_folio_reject_reason(struct zone *zone, struct folio *folio,
 		return MADOKI_BOUNDARY_THP_REJECT_PINNED;
 	if (folio_test_unevictable(folio))
 		return MADOKI_BOUNDARY_THP_REJECT_UNEVICTABLE;
-	if (folio_test_dirty(folio) || folio_test_writeback(folio))
+	if (madoki_folio_dirty_writeback_unsafe(folio))
 		return MADOKI_BOUNDARY_THP_REJECT_DIRTY_WRITEBACK;
 	if (!folio_test_lru(folio) && !folio_test_movable(folio))
 		return MADOKI_BOUNDARY_THP_REJECT_UNSAFE;
@@ -13097,6 +13108,8 @@ madoki_window_expand_boundary_drain_zone(struct zone *zone, bool dryrun,
 done:
 	if (lru_disabled)
 		lru_cache_enable();
+	if (trace.migration_success || trace.putback)
+		drain_all_pages(zone);
 	madoki_boundary_state_capture(zone, mz, target_pb, &after);
 	reason = madoki_boundary_drain_final_reason(&after, &stats,
 						    budget_exhausted);
