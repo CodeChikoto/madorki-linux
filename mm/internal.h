@@ -64,17 +64,7 @@ void setup_immobile_window(struct zone *zone);
 
 static inline bool madoki_managed_zone(struct zone *zone)
 {
-	enum zone_type zt = zone_idx(zone);
-
-	if (zt == ZONE_NORMAL)
-		return true;
-
-#ifdef CONFIG_ZONE_MOVABLE
-	if (zt == ZONE_MOVABLE)
-		return true;
-#endif
-
-	return false;
+	return zone && zone_to_nid(zone) == 0 && zone_idx(zone) == ZONE_NORMAL;
 }
 
 enum madoki_pageblock_state {

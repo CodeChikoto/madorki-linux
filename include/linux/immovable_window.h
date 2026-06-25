@@ -1256,6 +1256,22 @@ struct madoki_zone {
 	/* #71C5: attempts with a scanned candidate rejected as special. */
 	unsigned long window_expand_scan_reject_zone_boundary;
 	/* #71C5: attempts with a scanned candidate rejected at zone boundary. */
+	unsigned long window_expand_scan_checked;
+	/* #73A: boundary pageblocks checked by bounded outward resize scan. */
+	unsigned long window_expand_skip_not_free;
+	/* #73A: checked expansion candidates without a suitable free buddy. */
+	unsigned long window_expand_skip_not_eligible;
+	/* #73A: checked expansion candidates rejected by ordinary eligibility. */
+	unsigned long window_expand_skip_zone_or_range;
+	/* #73A: checked expansion candidates outside the managed zone/range. */
+	unsigned long window_expand_skip_contains_movable;
+	/* #73A: checked candidates that appear to contain live movable pages. */
+	unsigned long window_expand_skip_contains_unmovable;
+	/* #73A: checked candidates that contain unmovable/hybrid state. */
+	unsigned long window_expand_skip_guard_conflict;
+	/* #73A: checked candidates rejected by CMA/isolate/highatomic guards. */
+	unsigned long window_expand_scan_depth_total;
+	/* #73A: sum of checked boundary scan distances. */
 	unsigned long window_expand_boundary_candidate_checked;
 	/* #71C6: immediate boundary candidates checked after scan miss. */
 	unsigned long window_expand_boundary_candidate_eligible;
@@ -1507,8 +1523,22 @@ struct madoki_zone {
 	/* Number of opportunistic window shrink attempts. */
 	unsigned long window_shrink_success;
 	/* Number of shrink attempts that dropped at least one boundary block. */
+	unsigned long window_shrink_failed;
+	/* #73A: shrink attempts that removed no boundary pageblocks. */
 	unsigned long window_shrink_fail_busy;
 	/* Shrink attempts blocked by hybrid/unmovable boundary state. */
+	unsigned long window_shrink_skip_contains_unmovable;
+	/* #73A: boundary shrink checks blocked by unmovable/hybrid state. */
+	unsigned long window_shrink_skip_not_boundary;
+	/* #73A: shrink requests rejected before a boundary could be tested. */
+	unsigned long window_shrink_skip_not_eligible;
+	/* #73A: boundary shrink checks rejected by zone/special eligibility. */
+	unsigned long window_shrink_fail_empty_or_min_window;
+	/* #73A: shrink attempts blocked by empty or minimum-size window. */
+	unsigned long window_shrink_left_success;
+	/* #73A: shrink operations that removed at least one left boundary block. */
+	unsigned long window_shrink_right_success;
+	/* #73A: shrink operations that removed at least one right boundary block. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;
@@ -1665,6 +1695,10 @@ struct madoki_zone {
 	/* #71C1: dry-run guard observations of other in-window type sets. */
 	unsigned long window_pageblock_guard_would_reprotect_movable;
 	/* #71C1: in-window MOVABLE sets a future guard would re-protect. */
+	unsigned long window_pageblock_guard_type_change_observed;
+	/* #73A: inside-window pageblock migratetype observations under guard. */
+	unsigned long window_pageblock_guard_skipped_gate_disabled;
+	/* #73A: inside-window observations skipped because the guard gate was off. */
 	unsigned long window_pageblock_guard_would_skip_cma;
 	/* #71C1: in-window CMA sets a future guard would leave alone. */
 	unsigned long window_pageblock_guard_would_skip_isolate;
@@ -1689,6 +1723,10 @@ struct madoki_zone {
 	/* #71C2: ISOLATE pageblocks never re-protected. */
 	unsigned long window_pageblock_guard_reprotect_skipped_highatomic;
 	/* #71C2: HIGHATOMIC pageblocks never re-protected. */
+	unsigned long window_pageblock_guard_reprotect_skipped_not_eligible;
+	/* #73A: re-protect skips because the pageblock was not safely eligible. */
+	unsigned long window_pageblock_guard_reprotect_skipped_lock_contended;
+	/* #73A: re-protect skips because zone lock could not be acquired safely. */
 	unsigned long window_pageblock_guard_reprotect_skipped_unmanaged_zone;
 	/* #71C2: re-protect skipped because the zone is unmanaged. */
 	unsigned long window_pageblock_guard_reprotect_skipped_outside_window;

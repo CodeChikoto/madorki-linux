@@ -3734,6 +3734,22 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_scan_reject_special);
 	seq_printf(m, "    window_expand_scan_reject_zone_boundary: %lu\n",
 		   mz->window_expand_scan_reject_zone_boundary);
+	seq_printf(m, "    window_expand_scan_checked: %lu\n",
+		   mz->window_expand_scan_checked);
+	seq_printf(m, "    window_expand_skip_not_free: %lu\n",
+		   mz->window_expand_skip_not_free);
+	seq_printf(m, "    window_expand_skip_not_eligible: %lu\n",
+		   mz->window_expand_skip_not_eligible);
+	seq_printf(m, "    window_expand_skip_zone_or_range: %lu\n",
+		   mz->window_expand_skip_zone_or_range);
+	seq_printf(m, "    window_expand_skip_contains_movable: %lu\n",
+		   mz->window_expand_skip_contains_movable);
+	seq_printf(m, "    window_expand_skip_contains_unmovable: %lu\n",
+		   mz->window_expand_skip_contains_unmovable);
+	seq_printf(m, "    window_expand_skip_guard_conflict: %lu\n",
+		   mz->window_expand_skip_guard_conflict);
+	seq_printf(m, "    window_expand_scan_depth_total: %lu\n",
+		   mz->window_expand_scan_depth_total);
 	seq_printf(m, "    window_expand_boundary_candidate_checked: %lu\n",
 		   mz->window_expand_boundary_candidate_checked);
 	seq_printf(m, "    window_expand_boundary_candidate_eligible: %lu\n",
@@ -3996,8 +4012,22 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_shrink_attempts);
 	seq_printf(m, "    window_shrink_success: %lu\n",
 		   mz->window_shrink_success);
+	seq_printf(m, "    window_shrink_failed: %lu\n",
+		   mz->window_shrink_failed);
 	seq_printf(m, "    window_shrink_fail_busy: %lu\n",
 		   mz->window_shrink_fail_busy);
+	seq_printf(m, "    window_shrink_skip_contains_unmovable: %lu\n",
+		   mz->window_shrink_skip_contains_unmovable);
+	seq_printf(m, "    window_shrink_skip_not_boundary: %lu\n",
+		   mz->window_shrink_skip_not_boundary);
+	seq_printf(m, "    window_shrink_skip_not_eligible: %lu\n",
+		   mz->window_shrink_skip_not_eligible);
+	seq_printf(m, "    window_shrink_fail_empty_or_min_window: %lu\n",
+		   mz->window_shrink_fail_empty_or_min_window);
+	seq_printf(m, "    window_shrink_left_success: %lu\n",
+		   mz->window_shrink_left_success);
+	seq_printf(m, "    window_shrink_right_success: %lu\n",
+		   mz->window_shrink_right_success);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -4031,6 +4061,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_pageblock_guard_seen_other);
 	seq_printf(m, "    window_pageblock_guard_would_reprotect_movable: %lu\n",
 		   mz->window_pageblock_guard_would_reprotect_movable);
+	seq_printf(m, "    window_pageblock_guard_type_change_observed: %lu\n",
+		   mz->window_pageblock_guard_type_change_observed);
+	seq_printf(m, "    window_pageblock_guard_skipped_gate_disabled: %lu\n",
+		   mz->window_pageblock_guard_skipped_gate_disabled);
 	seq_printf(m, "    window_pageblock_guard_would_skip_cma: %lu\n",
 		   mz->window_pageblock_guard_would_skip_cma);
 	seq_printf(m, "    window_pageblock_guard_would_skip_isolate: %lu\n",
@@ -4055,6 +4089,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_pageblock_guard_reprotect_skipped_isolate);
 	seq_printf(m, "    window_pageblock_guard_reprotect_skipped_highatomic: %lu\n",
 		   mz->window_pageblock_guard_reprotect_skipped_highatomic);
+	seq_printf(m, "    window_pageblock_guard_reprotect_skipped_not_eligible: %lu\n",
+		   mz->window_pageblock_guard_reprotect_skipped_not_eligible);
+	seq_printf(m, "    window_pageblock_guard_reprotect_skipped_lock_contended: %lu\n",
+		   mz->window_pageblock_guard_reprotect_skipped_lock_contended);
 	seq_printf(m, "    window_pageblock_guard_reprotect_skipped_unmanaged_zone: %lu\n",
 		   mz->window_pageblock_guard_reprotect_skipped_unmanaged_zone);
 	seq_printf(m, "    window_pageblock_guard_reprotect_skipped_outside_window: %lu\n",
