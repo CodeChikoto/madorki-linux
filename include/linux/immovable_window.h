@@ -1294,6 +1294,10 @@ struct madoki_zone {
 	/* #71C6: re-protect path reached after boundary candidate success. */
 	unsigned long window_expand_boundary_prepare_attempted;
 	/* #71C7: explicit immediate-boundary preparation attempts. */
+	unsigned long window_expand_boundary_prepare_selected;
+	/* #73B: preparation attempts that selected a bounded boundary block. */
+	unsigned long window_expand_boundary_prepare_no_candidate;
+	/* #73B: preparation attempts with no bounded movable-clean candidate. */
 	unsigned long window_expand_boundary_prepare_success;
 	/* #71C7: preparations ending with an exact full-boundary buddy. */
 	unsigned long window_expand_boundary_prepare_no_boundary;
@@ -1302,18 +1306,32 @@ struct madoki_zone {
 	/* #71C7: preparation target failed expansion policy. */
 	unsigned long window_expand_boundary_prepare_has_unmovable;
 	/* #71C7: preparation target contained non-migratable pages. */
+	unsigned long window_expand_boundary_prepare_skip_contains_unmovable;
+	/* #73B: bounded preparation candidates skipped for unmovable content. */
+	unsigned long window_expand_boundary_prepare_skip_special;
+	/* #73B: bounded preparation candidates skipped for special migratetype. */
 	unsigned long window_expand_boundary_prepare_no_movable_source;
 	/* #71C7: preparation target had no movable source pages. */
+	unsigned long window_expand_boundary_prepare_movable_pages_seen;
+	/* #73B: movable base pages observed in selected preparation targets. */
 	unsigned long window_expand_boundary_prepare_migrate_attempted;
 	/* #71C7: base pages submitted to boundary preparation migration. */
 	unsigned long window_expand_boundary_prepare_migrate_success;
 	/* #71C7: base pages migrated by boundary preparation. */
 	unsigned long window_expand_boundary_prepare_migrate_failed;
 	/* #71C7: base pages left after boundary preparation migration. */
+	unsigned long window_expand_boundary_prepare_no_target;
+	/* #73B: preparation batches without enough outside-window targets. */
+	unsigned long window_expand_boundary_prepare_budget_exhausted;
+	/* #73B: preparation attempts stopped by the configured page budget. */
 	unsigned long window_expand_boundary_prepare_exact_buddy_before;
 	/* #71C7: attempts where target already had exact MOVABLE buddy. */
 	unsigned long window_expand_boundary_prepare_exact_buddy_after;
 	/* #71C7: attempts ending with exact MOVABLE buddy. */
+	unsigned long window_expand_boundary_prepare_largest_order_before;
+	/* #73B: largest buddy order before most recent preparation. */
+	unsigned long window_expand_boundary_prepare_largest_order_after;
+	/* #73B: largest buddy order after most recent preparation. */
 	unsigned long window_expand_boundary_prepare_wrong_migratetype_after;
 	/* #71C7: attempts ending with full buddy on wrong migratetype. */
 	unsigned long window_expand_boundary_prepare_order_mismatch_after;
@@ -1474,6 +1492,16 @@ struct madoki_zone {
 	/* #71C10: explicit consume trigger allocation successes. */
 	unsigned long window_expand_boundary_consume_alloc_failed;
 	/* #71C10: explicit consume trigger allocation failures. */
+	unsigned long window_expand_retry_after_prepare;
+	/* #73B: explicit expansion retries after prepared boundary handoff. */
+	unsigned long window_expand_success_after_prepare;
+	/* #73B: normal expansion successes selected from prepared boundary state. */
+	unsigned long window_expand_prepare_success_but_retry_failed;
+	/* #73B: prepared boundary records whose explicit retry failed. */
+	unsigned long window_expand_retry_failed_no_buddy;
+	/* #73B: explicit prepared-boundary retry failed to allocate a buddy. */
+	unsigned long window_expand_retry_failed_not_eligible;
+	/* #73B: prepared boundary was no longer eligible at retry time. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
@@ -1661,6 +1689,38 @@ struct madoki_zone {
 	/* #70A/#70B: source base pages rejected as currently unmovable. */
 	unsigned long window_movable_target_inside_window_rejected;
 	/* #70B: target free-list candidates rejected for overlapping the window. */
+	unsigned long window_hygiene_attempts;
+	/* #73B: explicit in-window hygiene passes. */
+	unsigned long window_hygiene_scan_pageblocks;
+	/* #73B: in-window pageblocks classified by hygiene. */
+	unsigned long window_hygiene_seen_movable_clean;
+	/* #73B: classified pageblocks with MOVABLE clean policy state. */
+	unsigned long window_hygiene_seen_hybrid;
+	/* #73B: classified pageblocks containing unmovable or unsafe content. */
+	unsigned long window_hygiene_seen_unmovable;
+	/* #73B: classified pageblocks already protected as unmovable window. */
+	unsigned long window_hygiene_seen_free;
+	/* #73B: classified movable-clean pageblocks already fully free. */
+	unsigned long window_hygiene_movable_pages_seen;
+	/* #73B: movable base pages observed inside hygiene candidates. */
+	unsigned long window_hygiene_migrate_attempted;
+	/* #73B: base pages submitted to hygiene migration. */
+	unsigned long window_hygiene_migrate_success;
+	/* #73B: base pages migrated out of the active window by hygiene. */
+	unsigned long window_hygiene_migrate_failed;
+	/* #73B: base pages left after hygiene migration failure. */
+	unsigned long window_hygiene_target_not_found;
+	/* #73B: hygiene batches without enough outside-window targets. */
+	unsigned long window_hygiene_skipped_pinned_or_unsafe;
+	/* #73B: source pages skipped as pinned, unevictable, dirty, or unsafe. */
+	unsigned long window_hygiene_skipped_budget_exhausted;
+	/* #73B: hygiene scans stopped by the configured budget. */
+	unsigned long window_hygiene_pageblock_drained;
+	/* #73B: movable-clean pageblocks made fully free by hygiene. */
+	unsigned long window_hygiene_pageblock_reprotected;
+	/* #73B: hygiene pageblocks reprotected for unmovable window use. */
+	unsigned long window_hygiene_pageblock_still_polluted;
+	/* #73B: hygiene candidates still containing movable/unsafe pages after pass. */
 	unsigned long window_movable_scan_cursor_pfn;
 	/* #70B-r2: next manual source-scan PFN cursor, observability only. */
 	unsigned long window_pageblock_type_seen_movable;

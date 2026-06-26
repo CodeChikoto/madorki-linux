@@ -114,6 +114,7 @@ int madoki_select_placement(struct madoki_zone *mz, u32 need_pageblocks,
 int madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 					  unsigned int order, int preferred_nid,
 					  const char *caller_tag);
+int madoki_window_hygiene_once(void);
 int madoki_window_movable_evict_once(void);
 int madoki_window_expand_boundary_prepare_once(void);
 int madoki_window_expand_boundary_drain_once(void);
@@ -210,6 +211,11 @@ madoki_observe_unmovable_alloc_dryrun(struct zone *zone, gfp_t gfp_mask,
 }
 
 static inline int madoki_window_movable_evict_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_window_hygiene_once(void)
 {
 	return -EOPNOTSUPP;
 }
