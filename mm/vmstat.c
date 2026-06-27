@@ -4119,6 +4119,24 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_retry_failed_no_buddy);
 	seq_printf(m, "    window_expand_retry_failed_not_eligible: %lu\n",
 		   mz->window_expand_retry_failed_not_eligible);
+	seq_printf(m, "    window_expand_target_selected: %lu\n",
+		   mz->window_expand_target_selected);
+	seq_printf(m, "    window_expand_bounds_updated_before_alloc: %lu\n",
+		   mz->window_expand_bounds_updated_before_alloc);
+	seq_printf(m, "    window_expand_alloc_after_bounds_success: %lu\n",
+		   mz->window_expand_alloc_after_bounds_success);
+	seq_printf(m, "    window_expand_alloc_after_bounds_failed: %lu\n",
+		   mz->window_expand_alloc_after_bounds_failed);
+	seq_printf(m, "    window_expand_crossed_movable_pageblocks: %lu\n",
+		   mz->window_expand_crossed_movable_pageblocks);
+	seq_printf(m, "    window_expand_reject_intermediate_unmovable: %lu\n",
+		   mz->window_expand_reject_intermediate_unmovable);
+	seq_printf(m, "    window_expand_reject_intermediate_special: %lu\n",
+		   mz->window_expand_reject_intermediate_special);
+	seq_printf(m, "    window_unmovable_alloc_outside_before_expand_violation: %lu\n",
+		   mz->window_unmovable_alloc_outside_before_expand_violation);
+	seq_printf(m, "    window_unmovable_alloc_outside_after_expand_success: %lu\n",
+		   mz->window_unmovable_alloc_outside_after_expand_success);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -4418,6 +4436,22 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_skipped_unmovable);
 	seq_printf(m, "    window_movable_target_inside_window_rejected: %lu\n",
 		   mz->window_movable_target_inside_window_rejected);
+	seq_printf(m, "    window_internal_adopt_attempted: %lu\n",
+		   mz->window_internal_adopt_attempted);
+	seq_printf(m, "    window_internal_adopt_candidate: %lu\n",
+		   mz->window_internal_adopt_candidate);
+	seq_printf(m, "    window_internal_adopt_success: %lu\n",
+		   mz->window_internal_adopt_success);
+	seq_printf(m, "    window_internal_adopt_reprotect_failed: %lu\n",
+		   mz->window_internal_adopt_reprotect_failed);
+	seq_printf(m, "    window_internal_adopt_extent_inserted: %lu\n",
+		   mz->window_internal_adopt_extent_inserted);
+	seq_printf(m, "    window_internal_adopt_retry_success: %lu\n",
+		   mz->window_internal_adopt_retry_success);
+	seq_printf(m, "    window_internal_adopt_retry_failed: %lu\n",
+		   mz->window_internal_adopt_retry_failed);
+	seq_printf(m, "    window_expand_avoided_by_internal_adopt: %lu\n",
+		   mz->window_expand_avoided_by_internal_adopt);
 	seq_printf(m, "    window_hygiene_attempts: %lu\n",
 		   mz->window_hygiene_attempts);
 	seq_printf(m, "    window_hygiene_scan_pageblocks: %lu\n",

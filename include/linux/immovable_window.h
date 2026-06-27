@@ -1502,6 +1502,24 @@ struct madoki_zone {
 	/* #73B: explicit prepared-boundary retry failed to allocate a buddy. */
 	unsigned long window_expand_retry_failed_not_eligible;
 	/* #73B: prepared boundary was no longer eligible at retry time. */
+	unsigned long window_expand_target_selected;
+	/* #73C: outside-window free target selected for expansion. */
+	unsigned long window_expand_bounds_updated_before_alloc;
+	/* #73C: window bounds updated before committing an expanded allocation. */
+	unsigned long window_expand_alloc_after_bounds_success;
+	/* #73C: expanded allocations committed after bounds update. */
+	unsigned long window_expand_alloc_after_bounds_failed;
+	/* #73C: expanded target allocation failed after bounds update. */
+	unsigned long window_expand_crossed_movable_pageblocks;
+	/* #73C: MOVABLE-clean intermediate pageblocks crossed by expansion. */
+	unsigned long window_expand_reject_intermediate_unmovable;
+	/* #73C: expansion rejected by intermediate hybrid/unmovable pageblocks. */
+	unsigned long window_expand_reject_intermediate_special;
+	/* #73C: expansion rejected by intermediate special migratetype pageblocks. */
+	unsigned long window_unmovable_alloc_outside_before_expand_violation;
+	/* #73C: unmovable allocation committed outside the window before expand. */
+	unsigned long window_unmovable_alloc_outside_after_expand_success;
+	/* #73C: outside target committed only after successful window expansion. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
@@ -1689,6 +1707,22 @@ struct madoki_zone {
 	/* #70A/#70B: source base pages rejected as currently unmovable. */
 	unsigned long window_movable_target_inside_window_rejected;
 	/* #70B: target free-list candidates rejected for overlapping the window. */
+	unsigned long window_internal_adopt_attempted;
+	/* #73C: attempts to adopt fully-free MOVABLE pageblocks inside window. */
+	unsigned long window_internal_adopt_candidate;
+	/* #73C: in-window fully-free MOVABLE candidates found. */
+	unsigned long window_internal_adopt_success;
+	/* #73C: candidates reprotected for Madoki/unmovable use. */
+	unsigned long window_internal_adopt_reprotect_failed;
+	/* #73C: candidates that could not be reprotected. */
+	unsigned long window_internal_adopt_extent_inserted;
+	/* #73C: extent metadata dirtied/refreshed after internal adoption. */
+	unsigned long window_internal_adopt_retry_success;
+	/* #73C: original allocation satisfied after internal adoption. */
+	unsigned long window_internal_adopt_retry_failed;
+	/* #73C: original allocation still failed after internal adoption. */
+	unsigned long window_expand_avoided_by_internal_adopt;
+	/* #73C: expansion attempts avoided by internal free adoption. */
 	unsigned long window_hygiene_attempts;
 	/* #73B: explicit in-window hygiene passes. */
 	unsigned long window_hygiene_scan_pageblocks;

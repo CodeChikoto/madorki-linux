@@ -1835,6 +1835,15 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_expand_prepare_success_but_retry_failed = 0;
 	mz->window_expand_retry_failed_no_buddy = 0;
 	mz->window_expand_retry_failed_not_eligible = 0;
+	mz->window_expand_target_selected = 0;
+	mz->window_expand_bounds_updated_before_alloc = 0;
+	mz->window_expand_alloc_after_bounds_success = 0;
+	mz->window_expand_alloc_after_bounds_failed = 0;
+	mz->window_expand_crossed_movable_pageblocks = 0;
+	mz->window_expand_reject_intermediate_unmovable = 0;
+	mz->window_expand_reject_intermediate_special = 0;
+	mz->window_unmovable_alloc_outside_before_expand_violation = 0;
+	mz->window_unmovable_alloc_outside_after_expand_success = 0;
 	mz->window_expand_boundary_residual_free = 0;
 	mz->window_expand_boundary_residual_movable_lru_base = 0;
 	mz->window_expand_boundary_residual_lru_dirty_writeback = 0;
@@ -1937,6 +1946,14 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_movable_skipped_dirty_writeback = 0;
 	mz->window_movable_skipped_unmovable = 0;
 	mz->window_movable_target_inside_window_rejected = 0;
+	mz->window_internal_adopt_attempted = 0;
+	mz->window_internal_adopt_candidate = 0;
+	mz->window_internal_adopt_success = 0;
+	mz->window_internal_adopt_reprotect_failed = 0;
+	mz->window_internal_adopt_extent_inserted = 0;
+	mz->window_internal_adopt_retry_success = 0;
+	mz->window_internal_adopt_retry_failed = 0;
+	mz->window_expand_avoided_by_internal_adopt = 0;
 	mz->window_hygiene_attempts = 0;
 	mz->window_hygiene_scan_pageblocks = 0;
 	mz->window_hygiene_seen_movable_clean = 0;
@@ -3018,6 +3035,7 @@ static void madoki_note_final_fallback(struct zone *zone, bool after_evac_fail,
 }
 
 #define MADOKI_WINDOW_SCAN_LIMIT		32
+#define MADOKI_WINDOW_INTERNAL_ADOPT_SCAN_LIMIT	32
 #define MADOKI_FALLBACK_FILTER_SCAN_LIMIT	32
 #define MADOKI_WINDOW_EXPAND_PAGEBLOCKS		MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT
 #define MADOKI_WINDOW_SHRINK_PAGEBLOCKS		4
@@ -3031,14 +3049,32 @@ struct madoki_free_page_pick {
 	struct page *page;
 	u32 start_pb;
 	u32 end_pb;
+	unsigned int selected_order;
+	int selected_migratetype;
 	bool expanded;
 	bool evacuated;
+	bool internal_adopted;
 	bool madoki_preferred_failed;
 	bool window_expand_attempted;
 	bool existing_madoki_supply;
 	bool bulk_refill;
 	bool bulk_offwindow_prevented;
 };
+
+static void madoki_free_page_pick_set(struct madoki_free_page_pick *pick,
+				      struct page *page, u32 start_pb,
+				      u32 end_pb, unsigned int order,
+				      int migratetype)
+{
+	if (!pick)
+		return;
+
+	pick->page = page;
+	pick->start_pb = start_pb;
+	pick->end_pb = end_pb;
+	pick->selected_order = order;
+	pick->selected_migratetype = migratetype;
+}
 
 static bool madoki_pageblock_range_in_window_locked(struct madoki_zone *mz,
 						    u32 start_pb, u32 end_pb);
@@ -4994,13 +5030,27 @@ madoki_can_expand_range_locked(struct zone *zone, struct madoki_zone *mz,
 	}
 
 	for (pb = left; pb <= right; pb++) {
+		enum madoki_expand_reject_reason pb_reject =
+			MADOKI_EXPAND_REJECT_NONE;
+		bool target_pb = pb >= start_pb && pb <= end_pb;
+
 		if (!mz->window_empty &&
 		    pb >= mz->window_left_pb &&
 		    pb <= mz->window_right_pb)
 			continue;
-		if (!madoki_pageblock_is_expand_target_locked(zone, mz,
-							      (u32)pb, reject))
+		if (!madoki_pageblock_is_expand_target_locked(zone, mz, (u32)pb,
+							      &pb_reject)) {
+			if (reject)
+				*reject = pb_reject;
+			if (!target_pb) {
+				if (pb_reject == MADOKI_EXPAND_REJECT_NOT_CLEAN)
+					mz->window_expand_reject_intermediate_unmovable++;
+				else if (pb_reject ==
+					 MADOKI_EXPAND_REJECT_SPECIAL_BLOCK)
+					mz->window_expand_reject_intermediate_special++;
+			}
 			return MADOKI_EXPAND_UNSAFE;
+		}
 	}
 
 	*new_left = left;
@@ -5046,6 +5096,129 @@ static void madoki_note_window_expand_reject_locked(struct madoki_zone *mz,
 	default:
 		break;
 	}
+}
+
+static bool madoki_pageblock_range_unmovable_locked(struct zone *zone,
+						    struct madoki_zone *mz,
+						    u32 start_pb, u32 end_pb)
+{
+	u32 pb;
+
+	lockdep_assert_held(mz->lock);
+
+	for (pb = start_pb; ; pb++) {
+		struct page *block_page;
+
+		if (!madoki_pageblock_valid_locked(zone, mz, pb, &block_page))
+			return false;
+		if (get_pageblock_migratetype(block_page) != MIGRATE_UNMOVABLE)
+			return false;
+		if (pb == end_pb)
+			break;
+	}
+
+	return true;
+}
+
+static bool madoki_window_internal_adopt_candidate_locked(struct zone *zone,
+		struct madoki_zone *mz, struct page *page, unsigned int order,
+		u32 *start_pb, u32 *end_pb)
+{
+	u32 pb;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	if (!PageBuddy(page) || buddy_order(page) != order)
+		return false;
+
+	if (!madoki_page_order_pb_range(mz, page, order, start_pb, end_pb))
+		return false;
+
+	if (!madoki_pageblock_range_in_window_locked(mz, *start_pb, *end_pb))
+		return false;
+
+	for (pb = *start_pb; ; pb++) {
+		if (!madoki_pageblock_is_expand_target_locked(zone, mz, pb, NULL))
+			return false;
+		if (pb == *end_pb)
+			break;
+	}
+
+	return true;
+}
+
+static struct page *madoki_window_internal_adopt_locked(struct zone *zone,
+		struct madoki_zone *mz, unsigned int request_order,
+		struct madoki_free_page_pick *pick)
+{
+	unsigned int order;
+	unsigned int scanned = 0;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	mz->window_internal_adopt_attempted++;
+	if (!mz->initialized || madoki_window_is_empty(mz))
+		return NULL;
+
+	for (order = max_t(unsigned int, request_order, pageblock_order);
+	     order < NR_PAGE_ORDERS; order++) {
+		struct free_area *area = &zone->free_area[order];
+		struct page *page;
+
+		if (free_area_empty(area, MIGRATE_MOVABLE))
+			continue;
+
+		list_for_each_entry(page, &area->free_list[MIGRATE_MOVABLE],
+				    buddy_list) {
+			unsigned long before_reprotect;
+			u32 start_pb, end_pb, pb;
+
+			if (scanned++ >= MADOKI_WINDOW_INTERNAL_ADOPT_SCAN_LIMIT)
+				return NULL;
+
+			if (!madoki_window_internal_adopt_candidate_locked(zone,
+					mz, page, order, &start_pb, &end_pb))
+				continue;
+
+			mz->window_internal_adopt_candidate++;
+			before_reprotect =
+				mz->window_pageblock_guard_reprotect_success;
+			for (pb = start_pb; ; pb++) {
+				madoki_pageblock_guard_reprotect_one_locked(zone,
+									    mz, pb,
+									    false);
+				if (pb == end_pb)
+					break;
+			}
+
+			if (mz->window_pageblock_guard_reprotect_success ==
+			    before_reprotect ||
+			    !madoki_pageblock_range_unmovable_locked(zone, mz,
+								     start_pb,
+								     end_pb) ||
+			    !PageBuddy(page) || buddy_order(page) != order) {
+				mz->window_internal_adopt_reprotect_failed++;
+				mz->window_internal_adopt_retry_failed++;
+				continue;
+			}
+
+			mz->window_internal_adopt_success++;
+			mz->window_internal_adopt_extent_inserted++;
+			mz->window_internal_adopt_retry_success++;
+			mz->window_expand_avoided_by_internal_adopt++;
+			madoki_free_page_pick_set(pick, page, start_pb, end_pb,
+						  order, MIGRATE_UNMOVABLE);
+			if (pick) {
+				pick->existing_madoki_supply = true;
+				pick->internal_adopted = true;
+			}
+			return page;
+		}
+	}
+
+	return NULL;
 }
 
 static enum madoki_evac_candidate_result
@@ -5606,7 +5779,8 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 					struct free_area *area,
 					int migratetype, unsigned int order,
 					struct madoki_free_page_pick *pick,
-					bool shrink_window)
+					bool shrink_window,
+					bool allow_internal_adopt)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct page *page;
@@ -5635,8 +5809,7 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 		memset(pick, 0, sizeof(*pick));
 
 	if (!madoki_managed_zone(zone) ||
-	    !mz->initialized || !mz->nr_pageblocks ||
-	    list_empty(&area->free_list[migratetype]))
+	    !mz->initialized || !mz->nr_pageblocks)
 		return NULL;
 
 	spin_lock(mz->lock);
@@ -5665,6 +5838,17 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 		}
 	}
 
+	if (allow_internal_adopt && migratetype == MIGRATE_MOVABLE) {
+		page = madoki_window_internal_adopt_locked(zone, mz, order, pick);
+		if (page) {
+			spin_unlock(mz->lock);
+			return page;
+		}
+	}
+
+	if (free_area_empty(area, migratetype))
+		goto scan_free_area_done;
+
 	list_for_each_entry(page, &area->free_list[migratetype], buddy_list) {
 		u32 start_pb, end_pb;
 		unsigned long new_left = 0, new_right = 0, added = 0;
@@ -5679,13 +5863,13 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 		if (madoki_pageblock_range_in_window_locked(mz, start_pb,
 							    end_pb)) {
 			if (pick) {
-				pick->page = page;
-				pick->start_pb = start_pb;
-				pick->end_pb = end_pb;
+				madoki_free_page_pick_set(pick, page, start_pb,
+							  end_pb, order,
+							  migratetype);
 				pick->existing_madoki_supply = true;
 				pick->evacuated =
 					madoki_pageblock_range_in_active_evac_locked(mz,
-									       start_pb,
+										       start_pb,
 									       end_pb);
 			}
 			spin_unlock(mz->lock);
@@ -5752,6 +5936,15 @@ next:
 			break;
 	}
 
+scan_free_area_done:
+	if (allow_internal_adopt && migratetype != MIGRATE_MOVABLE) {
+		page = madoki_window_internal_adopt_locked(zone, mz, order, pick);
+		if (page) {
+			spin_unlock(mz->lock);
+			return page;
+		}
+	}
+
 scan_done:
 	if (!window_expand_enabled) {
 		if (pick)
@@ -5796,9 +5989,14 @@ scan_done:
 	if (expand_page) {
 		bool expanded_left = !mz->window_empty &&
 				     expand_left < mz->window_left_pb;
+		unsigned long target_blocks = expand_end_pb - expand_start_pb + 1;
 
+		mz->window_expand_target_selected++;
 		mz->window_expand_success++;
 		mz->last_expand_pageblocks = expand_added;
+		if (expand_added > target_blocks)
+			mz->window_expand_crossed_movable_pageblocks +=
+				expand_added - target_blocks;
 		if (expand_boundary_candidate) {
 			mz->window_expand_boundary_success++;
 			mz->window_expand_boundary_reprotect_pending = true;
@@ -5808,6 +6006,7 @@ scan_done:
 		madoki_clear_active_evac_region_locked(mz);
 		madoki_set_window_bounds_locked(zone, mz, expand_left,
 						expand_right);
+		mz->window_expand_bounds_updated_before_alloc++;
 		if (expand_boundary_candidate)
 			mz->window_expand_boundary_reprotect_pending = false;
 		if (expanded_left)
@@ -5815,9 +6014,11 @@ scan_done:
 		else
 			mz->window_expand_right_success++;
 		if (pick) {
-			pick->page = expand_page;
-			pick->start_pb = expand_start_pb;
-			pick->end_pb = expand_end_pb;
+			madoki_free_page_pick_set(pick, expand_page,
+						  expand_start_pb,
+						  expand_end_pb,
+						  order,
+						  get_pageblock_migratetype(expand_page));
 			pick->expanded = true;
 		}
 		spin_unlock(mz->lock);
@@ -5857,7 +6058,7 @@ get_page_from_free_area_prefer_madoki(struct zone *zone,
 				      struct madoki_free_page_pick *pick)
 {
 	return __get_page_from_free_area_prefer_madoki(zone, area, migratetype,
-						      order, pick, true);
+						      order, pick, true, true);
 }
 
 static struct page *
@@ -5866,7 +6067,7 @@ madoki_consume_select(struct zone *zone, struct free_area *area,
 {
 	return __get_page_from_free_area_prefer_madoki(zone, area,
 						      MIGRATE_MOVABLE, order,
-						      pick, false);
+						      pick, false, false);
 }
 
 static struct page *
@@ -5947,9 +6148,9 @@ get_page_from_free_area_prefer_madoki_bulk(struct zone *zone,
 								      end_pb,
 								      &reject)) {
 			if (pick) {
-				pick->page = page;
-				pick->start_pb = start_pb;
-				pick->end_pb = end_pb;
+				madoki_free_page_pick_set(pick, page, start_pb,
+							  end_pb, order,
+							  migratetype);
 				pick->bulk_offwindow_prevented =
 					!first_in_window;
 			}
@@ -6047,7 +6248,7 @@ get_page_from_madoki_source(struct zone *zone, struct free_area *area,
 		return page;
 
 	return __get_page_from_free_area_prefer_madoki(zone, area, migratetype,
-						      order, pick, false);
+						      order, pick, false, true);
 }
 
 static void madoki_note_allocation_success(struct zone *zone,
@@ -6059,6 +6260,7 @@ static void madoki_note_allocation_success(struct zone *zone,
 	u32 pb;
 	bool saw_unmovable = false;
 	bool saw_hybrid = false;
+	bool in_window;
 
 	if (!pick || !pick->page || !madoki_managed_zone(zone))
 		return;
@@ -6090,9 +6292,15 @@ static void madoki_note_allocation_success(struct zone *zone,
 	if (pick->evacuated)
 		mz->allocations_served_after_evac++;
 
-	if (!madoki_pageblock_range_in_window_locked(mz, pick->start_pb,
-						     pick->end_pb))
+	in_window = madoki_pageblock_range_in_window_locked(mz, pick->start_pb,
+							    pick->end_pb);
+	if (!in_window) {
 		mz->alloc_unmovable_offwindow_unexpected++;
+		mz->window_unmovable_alloc_outside_before_expand_violation++;
+	} else if (pick->expanded) {
+		mz->window_expand_alloc_after_bounds_success++;
+		mz->window_unmovable_alloc_outside_after_expand_success++;
+	}
 
 	for (pb = pick->start_pb; pb <= pick->end_pb; pb++) {
 		enum madoki_pageblock_state state;
@@ -6118,6 +6326,21 @@ static void madoki_note_allocation_success(struct zone *zone,
 		if (saw_hybrid)
 			mz->bulk_madoki_success_from_hybrid++;
 	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_note_allocation_failed(struct zone *zone,
+					  struct madoki_free_page_pick *pick)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!pick || !pick->page || !pick->expanded || !madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		mz->window_expand_alloc_after_bounds_failed++;
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
@@ -9391,8 +9614,15 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 							   pick.window_expand_attempted,
 							   madoki_source);
 #endif
-		page_del_and_expand(zone, page, order, current_order,
-				    migratetype);
+#ifdef CONFIG_MADOKI
+		if (page == pick.page)
+			page_del_and_expand(zone, page, order,
+					    pick.selected_order,
+					    pick.selected_migratetype);
+		else
+#endif
+			page_del_and_expand(zone, page, order, current_order,
+					    migratetype);
 #ifdef CONFIG_MADOKI
 		if (page == pick.page)
 			madoki_note_allocation_success(zone, &pick, order);
@@ -14467,6 +14697,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 {
 	struct free_area *area;
 	int current_order;
+	int madoki_selected_current_order;
 	int min_order = order;
 	struct page *page, *preferred_page, *fallback_page;
 	int fallback_mt;
@@ -14510,6 +14741,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 	for (current_order = MAX_PAGE_ORDER; current_order >= min_order;
 				--current_order) {
 		area = &(zone->free_area[current_order]);
+		madoki_selected_current_order = current_order;
 #ifdef CONFIG_MADOKI
 		struct madoki_free_page_pick pick = {};
 		struct madoki_fallback_filter_pick filter_pick = {};
@@ -14588,8 +14820,12 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 		}
 		if (!preferred_page)
 			continue;
+#ifdef CONFIG_MADOKI
+		if (preferred_page == pick.page)
+			madoki_selected_current_order = pick.selected_order;
+#endif
 		page = try_to_steal_block(zone, preferred_page,
-					  current_order, order,
+					  madoki_selected_current_order, order,
 					  start_migratetype, alloc_flags,
 					  madoki_source);
 #ifdef CONFIG_MADOKI
@@ -14598,9 +14834,11 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 			filter_used_baseline = true;
 		if (page && preferred_page == pick.page)
 			madoki_note_allocation_success(zone, &pick, order);
-		else if (!page && preferred_page == pick.page)
+		else if (!page && preferred_page == pick.page) {
 			madoki_note_bulk_madoki_refill_alloc_fail(zone,
 								  madoki_source);
+			madoki_note_allocation_failed(zone, &pick);
+		}
 #endif
 		if (!page && fallback_page && fallback_page != preferred_page) {
 #ifdef CONFIG_MADOKI
@@ -14617,6 +14855,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 			    fallback_page == filter_pick.baseline_page)
 				filter_used_baseline = true;
 #endif
+			madoki_selected_current_order = current_order;
 			page = try_to_steal_block(zone, fallback_page,
 						  current_order, order,
 						  start_migratetype,
@@ -14634,7 +14873,8 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 						 pick.window_expand_attempted,
 						 madoki_source);
 #endif
-			trace_mm_page_alloc_extfrag(page, order, current_order,
+			trace_mm_page_alloc_extfrag(page, order,
+						    madoki_selected_current_order,
 						    start_migratetype, fallback_mt);
 #ifdef CONFIG_MADOKI
 			madoki_note_movable_alloc_candidate(zone, page, order,
@@ -14662,6 +14902,7 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 {
 	struct free_area *area;
 	int current_order;
+	int madoki_selected_current_order;
 	struct page *page;
 	int fallback_mt;
 	bool can_steal;
@@ -14690,6 +14931,7 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 
 	for (current_order = order; current_order < NR_PAGE_ORDERS; current_order++) {
 		area = &(zone->free_area[current_order]);
+		madoki_selected_current_order = current_order;
 #ifdef CONFIG_MADOKI
 		struct madoki_free_page_pick pick = {};
 		struct madoki_fallback_filter_pick filter_pick = {};
@@ -14772,7 +15014,16 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 						   pick.window_expand_attempted,
 						   madoki_source);
 #endif
-		page_del_and_expand(zone, page, order, current_order, fallback_mt);
+#ifdef CONFIG_MADOKI
+		if (page == pick.page) {
+			madoki_selected_current_order = pick.selected_order;
+			page_del_and_expand(zone, page, order,
+					    pick.selected_order,
+					    pick.selected_migratetype);
+		} else
+#endif
+			page_del_and_expand(zone, page, order, current_order,
+					    fallback_mt);
 #ifdef CONFIG_MADOKI
 		if (filter_pick.checked)
 			madoki_note_fallback_filter_allocation(zone,
@@ -14781,7 +15032,8 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 		if (page == pick.page)
 			madoki_note_allocation_success(zone, &pick, order);
 #endif
-		trace_mm_page_alloc_extfrag(page, order, current_order,
+		trace_mm_page_alloc_extfrag(page, order,
+					    madoki_selected_current_order,
 					    start_migratetype, fallback_mt);
 #ifdef CONFIG_MADOKI
 		madoki_note_movable_alloc_candidate(zone, page, order,
