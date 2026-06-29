@@ -1520,6 +1520,22 @@ struct madoki_zone {
 	/* #73C: unmovable allocation committed outside the window before expand. */
 	unsigned long window_unmovable_alloc_outside_after_expand_success;
 	/* #73C: outside target committed only after successful window expansion. */
+	unsigned long window_expand_intermediate_checked;
+	/* #73D: newly covered intermediate pageblocks classified for expansion. */
+	unsigned long window_expand_intermediate_crossed_movable_clean;
+	/* #73D: logical expansion crossed MOVABLE-clean intermediates. */
+	unsigned long window_expand_intermediate_crossed_hybrid;
+	/* #73D: logical expansion crossed hybrid intermediates. */
+	unsigned long window_expand_intermediate_crossed_unmovable;
+	/* #73D: logical expansion crossed unmovable intermediates. */
+	unsigned long window_expand_intermediate_crossed_reclaimable;
+	/* #73D: logical expansion crossed reclaimable intermediates. */
+	unsigned long window_expand_intermediate_reject_special;
+	/* #73D: logical expansion rejected a special intermediate. */
+	unsigned long window_expand_intermediate_reject_zone;
+	/* #73D: logical expansion rejected an out-of-zone intermediate. */
+	unsigned long window_expand_intermediate_reject_unmanaged;
+	/* #73D: logical expansion rejected an unmanaged intermediate. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
@@ -1723,6 +1739,48 @@ struct madoki_zone {
 	/* #73C: original allocation still failed after internal adoption. */
 	unsigned long window_expand_avoided_by_internal_adopt;
 	/* #73C: expansion attempts avoided by internal free adoption. */
+	unsigned long window_adopt_attempted;
+	/* #73D: adoption attempts across hygiene, allocpath, and refresh. */
+	unsigned long window_adopt_source_hygiene;
+	/* #73D: adoption attempts sourced from hygiene. */
+	unsigned long window_adopt_source_allocpath;
+	/* #73D: adoption attempts sourced from the allocation path. */
+	unsigned long window_adopt_source_refresh;
+	/* #73D: adoption attempts sourced from internal refresh. */
+	unsigned long window_adopt_candidate_free;
+	/* #73D: fully-free pageblocks seen as adoption candidates. */
+	unsigned long window_adopt_candidate_drained;
+	/* #73D: pageblocks drained by hygiene and then adopted. */
+	unsigned long window_adopt_reprotect_success;
+	/* #73D: pageblocks successfully re-protected by adoption. */
+	unsigned long window_adopt_reprotect_failed;
+	/* #73D: adoption candidates that failed re-protection. */
+	unsigned long window_adopt_extent_dirty;
+	/* #73D: adoption successes that dirtied extent metadata. */
+	unsigned long window_adopt_extent_visible;
+	/* #73D: adopted pageblocks visible after an explicit extent refresh. */
+	unsigned long window_adopt_retry_alloc_success;
+	/* #73D: allocation retries that succeeded after adoption. */
+	unsigned long window_adopt_retry_alloc_failed;
+	/* #73D: allocation retries that failed after adoption. */
+	unsigned long window_internal_refresh_attempts;
+	/* #73D: explicit internal refresh trigger attempts. */
+	unsigned long window_internal_refresh_scan_pageblocks;
+	/* #73D: pageblocks scanned by internal refresh. */
+	unsigned long window_internal_refresh_seen_free_movable;
+	/* #73D: fully-free MOVABLE pageblocks seen by internal refresh. */
+	unsigned long window_internal_refresh_reprotect_success;
+	/* #73D: refresh candidates successfully re-protected. */
+	unsigned long window_internal_refresh_reprotect_failed;
+	/* #73D: refresh candidates that failed re-protection. */
+	unsigned long window_internal_refresh_extent_dirty;
+	/* #73D: refresh successes that dirtied extent metadata. */
+	unsigned long window_internal_refresh_no_candidate;
+	/* #73D: refresh runs that found no candidate. */
+	unsigned long window_internal_refresh_budget_exhausted;
+	/* #73D: refresh scans stopped by their pageblock budget. */
+	unsigned long window_internal_refresh_cursor_pfn;
+	/* #73D: next pageblock cursor for explicit internal refresh. */
 	unsigned long window_hygiene_attempts;
 	/* #73B: explicit in-window hygiene passes. */
 	unsigned long window_hygiene_scan_pageblocks;

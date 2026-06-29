@@ -4137,6 +4137,22 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_unmovable_alloc_outside_before_expand_violation);
 	seq_printf(m, "    window_unmovable_alloc_outside_after_expand_success: %lu\n",
 		   mz->window_unmovable_alloc_outside_after_expand_success);
+	seq_printf(m, "    window_expand_intermediate_checked: %lu\n",
+		   mz->window_expand_intermediate_checked);
+	seq_printf(m, "    window_expand_intermediate_crossed_movable_clean: %lu\n",
+		   mz->window_expand_intermediate_crossed_movable_clean);
+	seq_printf(m, "    window_expand_intermediate_crossed_hybrid: %lu\n",
+		   mz->window_expand_intermediate_crossed_hybrid);
+	seq_printf(m, "    window_expand_intermediate_crossed_unmovable: %lu\n",
+		   mz->window_expand_intermediate_crossed_unmovable);
+	seq_printf(m, "    window_expand_intermediate_crossed_reclaimable: %lu\n",
+		   mz->window_expand_intermediate_crossed_reclaimable);
+	seq_printf(m, "    window_expand_intermediate_reject_special: %lu\n",
+		   mz->window_expand_intermediate_reject_special);
+	seq_printf(m, "    window_expand_intermediate_reject_zone: %lu\n",
+		   mz->window_expand_intermediate_reject_zone);
+	seq_printf(m, "    window_expand_intermediate_reject_unmanaged: %lu\n",
+		   mz->window_expand_intermediate_reject_unmanaged);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -4452,6 +4468,46 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_internal_adopt_retry_failed);
 	seq_printf(m, "    window_expand_avoided_by_internal_adopt: %lu\n",
 		   mz->window_expand_avoided_by_internal_adopt);
+	seq_printf(m, "    window_adopt_attempted: %lu\n",
+		   mz->window_adopt_attempted);
+	seq_printf(m, "    window_adopt_source_hygiene: %lu\n",
+		   mz->window_adopt_source_hygiene);
+	seq_printf(m, "    window_adopt_source_allocpath: %lu\n",
+		   mz->window_adopt_source_allocpath);
+	seq_printf(m, "    window_adopt_source_refresh: %lu\n",
+		   mz->window_adopt_source_refresh);
+	seq_printf(m, "    window_adopt_candidate_free: %lu\n",
+		   mz->window_adopt_candidate_free);
+	seq_printf(m, "    window_adopt_candidate_drained: %lu\n",
+		   mz->window_adopt_candidate_drained);
+	seq_printf(m, "    window_adopt_reprotect_success: %lu\n",
+		   mz->window_adopt_reprotect_success);
+	seq_printf(m, "    window_adopt_reprotect_failed: %lu\n",
+		   mz->window_adopt_reprotect_failed);
+	seq_printf(m, "    window_adopt_extent_dirty: %lu\n",
+		   mz->window_adopt_extent_dirty);
+	seq_printf(m, "    window_adopt_extent_visible: %lu\n",
+		   mz->window_adopt_extent_visible);
+	seq_printf(m, "    window_adopt_retry_alloc_success: %lu\n",
+		   mz->window_adopt_retry_alloc_success);
+	seq_printf(m, "    window_adopt_retry_alloc_failed: %lu\n",
+		   mz->window_adopt_retry_alloc_failed);
+	seq_printf(m, "    window_internal_refresh_attempts: %lu\n",
+		   mz->window_internal_refresh_attempts);
+	seq_printf(m, "    window_internal_refresh_scan_pageblocks: %lu\n",
+		   mz->window_internal_refresh_scan_pageblocks);
+	seq_printf(m, "    window_internal_refresh_seen_free_movable: %lu\n",
+		   mz->window_internal_refresh_seen_free_movable);
+	seq_printf(m, "    window_internal_refresh_reprotect_success: %lu\n",
+		   mz->window_internal_refresh_reprotect_success);
+	seq_printf(m, "    window_internal_refresh_reprotect_failed: %lu\n",
+		   mz->window_internal_refresh_reprotect_failed);
+	seq_printf(m, "    window_internal_refresh_extent_dirty: %lu\n",
+		   mz->window_internal_refresh_extent_dirty);
+	seq_printf(m, "    window_internal_refresh_no_candidate: %lu\n",
+		   mz->window_internal_refresh_no_candidate);
+	seq_printf(m, "    window_internal_refresh_budget_exhausted: %lu\n",
+		   mz->window_internal_refresh_budget_exhausted);
 	seq_printf(m, "    window_hygiene_attempts: %lu\n",
 		   mz->window_hygiene_attempts);
 	seq_printf(m, "    window_hygiene_scan_pageblocks: %lu\n",
@@ -4923,6 +4979,34 @@ static const struct file_operations madoki_window_hygiene_once_fops = {
 };
 
 static ssize_t
+madoki_window_internal_refresh_once_write(struct file *file,
+					  const char __user *buf,
+					  size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_internal_refresh_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations madoki_window_internal_refresh_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_internal_refresh_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
 madoki_window_expand_boundary_prepare_once_write(struct file *file,
 						 const char __user *buf,
 						 size_t count, loff_t *ppos)
@@ -5102,6 +5186,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_hygiene_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_hygiene_once_fops);
+	debugfs_create_file("window_internal_refresh_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_internal_refresh_once_fops);
 	debugfs_create_file("window_expand_boundary_prepare_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_boundary_prepare_once_fops);
