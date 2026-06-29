@@ -92,6 +92,7 @@ extern bool madoki_window_expand_boundary_drain_enabled;
 extern bool madoki_window_expand_boundary_thp_drain_enabled;
 extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
+extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
 extern u32 madoki_window_internal_refresh_scan_budget_pageblocks;
@@ -123,7 +124,10 @@ int madoki_window_expand_boundary_prepare_once(void);
 int madoki_window_expand_boundary_drain_once(void);
 int madoki_window_expand_boundary_thp_drain_once(void);
 int madoki_window_expand_boundary_consume_once(void);
+int madoki_window_expand_debug_trigger_once(void);
 int madoki_test_seed_expand_right_once(void);
+int madoki_test_seed_append_right_once(void);
+int madoki_window_expand_counters_reset_after_seed_once(void);
 struct seq_file;
 int madoki_window_expand_target_inventory_show(struct seq_file *m);
 #else
@@ -251,7 +255,22 @@ static inline int madoki_window_expand_boundary_consume_once(void)
 	return -EOPNOTSUPP;
 }
 
+static inline int madoki_window_expand_debug_trigger_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
 static inline int madoki_test_seed_expand_right_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_test_seed_append_right_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_window_expand_counters_reset_after_seed_once(void)
 {
 	return -EOPNOTSUPP;
 }

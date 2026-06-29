@@ -1546,14 +1546,60 @@ struct madoki_zone {
 	/* #73G: returned expanded allocation was outside selected target block. */
 	unsigned long window_expand_selected_alloc_failed_after_bounds;
 	/* #73G: selected target was unavailable after bounds update/repair. */
+	unsigned long window_expand_selected_order_gt_request;
+	/* #73H: expanded allocation selected a larger buddy than requested. */
+	unsigned long window_expand_selected_order_eq_request;
+	/* #73H: expanded allocation selected exactly the requested order. */
+	unsigned long window_expand_selected_order_lt_request;
+	/* #73H: expanded allocation selected a smaller buddy than requested. */
+	unsigned long window_expand_event_seq;
+	/* #73H: successful active expansion event sequence after reset/boot. */
+	u32 window_expand_last_trigger_phase;
+	/* #73H: trigger phase recorded for the most recent active expansion. */
+	unsigned long window_expand_success_seed_phase;
+	/* #73H: active expansion successes while marked as seed phase. */
+	unsigned long window_expand_success_workload_phase;
+	/* #73H: active expansion successes while marked as workload phase. */
+	unsigned long window_expand_success_debug_trigger_phase;
+	/* #73H: active expansion successes while marked as debug trigger. */
+	unsigned long window_expand_counters_reset_after_seed;
+	/* #73H: post-seed expansion counter resets. */
+	unsigned long window_expand_blocks_before;
+	/* #73H: suitable metadata pageblocks before last expansion append. */
+	unsigned long window_expand_blocks_after;
+	/* #73H: suitable metadata pageblocks after last expansion append. */
+	unsigned long window_expand_extents_before;
+	/* #73H: suitable metadata extents before last expansion append. */
+	unsigned long window_expand_extents_after;
+	/* #73H: suitable metadata extents after last expansion append. */
+	u32 window_expand_old_left_pb_before;
+	/* #73H: left boundary before last append expansion. */
+	u32 window_expand_old_right_pb_before;
+	/* #73H: right boundary before last append expansion. */
+	u32 window_expand_new_left_pb_after;
+	/* #73H: left boundary after last append expansion. */
+	u32 window_expand_new_right_pb_after;
+	/* #73H: right boundary after last append expansion. */
+	unsigned long window_expand_old_metadata_preserved;
+	/* #73H: append expansion preserved pre-existing metadata supply. */
+	unsigned long window_expand_new_target_metadata_attached;
+	/* #73H: append expansion attached metadata to the new target. */
 	u32 window_expand_last_target_pb;
 	/* #73G: most recent selected expansion target pageblock. */
 	u32 window_expand_last_buddy_order;
 	/* #73G: most recent selected contained buddy order. */
+	u32 window_expand_last_requested_order;
+	/* #73H: allocation order that requested the most recent expansion. */
+	u32 window_expand_last_selected_order;
+	/* #73H: buddy order selected for the most recent expansion. */
 	u32 window_expand_last_buddy_start_pb;
 	/* #73G: most recent selected buddy start pageblock. */
 	u32 window_expand_last_buddy_end_pb;
 	/* #73G: most recent selected buddy end pageblock. */
+	u32 window_expand_last_selected_start_pb;
+	/* #73H: most recent selected buddy start pageblock. */
+	u32 window_expand_last_selected_end_pb;
+	/* #73H: most recent selected buddy end pageblock. */
 	u32 window_expand_last_right_pb_before;
 	/* #73G: right boundary before most recent right expansion. */
 	u32 window_expand_last_right_pb_after;
@@ -1562,6 +1608,10 @@ struct madoki_zone {
 	/* #73G: selected target start PFN. */
 	unsigned long window_expand_last_target_end_pfn;
 	/* #73G: selected target end PFN. */
+	unsigned long window_expand_last_selected_start_pfn;
+	/* #73H: selected buddy start PFN for the most recent expansion. */
+	unsigned long window_expand_last_selected_end_pfn;
+	/* #73H: selected buddy end PFN for the most recent expansion. */
 	unsigned long window_expand_last_alloc_pfn;
 	/* #73G: PFN returned by most recent expanded allocation. */
 	bool window_expand_last_alloc_in_selected_pageblock;
@@ -1638,6 +1688,36 @@ struct madoki_zone {
 	/* #73G: seeded target start PFN. */
 	unsigned long test_seed_expand_right_target_end_pfn;
 	/* #73G: seeded target end PFN. */
+	unsigned long test_seed_append_right_attempted;
+	/* #73H: debug append-seed attempts. */
+	unsigned long test_seed_append_right_success;
+	/* #73H: debug append-seed installations. */
+	unsigned long test_seed_append_right_failed;
+	/* #73H: debug append-seed attempts with no install. */
+	u32 test_seed_append_right_existing_left_pb;
+	/* #73H: existing window left pageblock installed by append seed. */
+	u32 test_seed_append_right_existing_right_pb;
+	/* #73H: existing window right pageblock installed by append seed. */
+	u32 test_seed_append_right_target_pb;
+	/* #73H: seeded append target immediately right of the window. */
+	u32 test_seed_append_right_buddy_order;
+	/* #73H: seeded target contained MOVABLE buddy order. */
+	u32 test_seed_append_right_buddy_start_pb;
+	/* #73H: seeded contained buddy start pageblock. */
+	u32 test_seed_append_right_buddy_end_pb;
+	/* #73H: seeded contained buddy end pageblock. */
+	unsigned long test_seed_append_right_blocks_before;
+	/* #73H: metadata pageblocks in the seeded non-empty window. */
+	unsigned long test_seed_append_right_extents_before;
+	/* #73H: metadata extents in the seeded non-empty window. */
+	unsigned long test_seed_append_right_target_start_pfn;
+	/* #73H: seeded append target start PFN. */
+	unsigned long test_seed_append_right_target_end_pfn;
+	/* #73H: seeded append target end PFN. */
+	unsigned long test_seed_append_right_target_clean_movable;
+	/* #73H: seeded append target verified clean MOVABLE. */
+	unsigned long test_seed_append_right_has_contained_buddy;
+	/* #73H: seeded append target had a contained MOVABLE buddy. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
