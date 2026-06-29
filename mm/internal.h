@@ -123,6 +123,7 @@ int madoki_window_expand_boundary_prepare_once(void);
 int madoki_window_expand_boundary_drain_once(void);
 int madoki_window_expand_boundary_thp_drain_once(void);
 int madoki_window_expand_boundary_consume_once(void);
+int madoki_test_seed_expand_right_once(void);
 struct seq_file;
 int madoki_window_expand_target_inventory_show(struct seq_file *m);
 #else
@@ -246,6 +247,11 @@ static inline int madoki_window_expand_boundary_thp_drain_once(void)
 }
 
 static inline int madoki_window_expand_boundary_consume_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_test_seed_expand_right_once(void)
 {
 	return -EOPNOTSUPP;
 }

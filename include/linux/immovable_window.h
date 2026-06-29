@@ -1287,17 +1287,29 @@ struct madoki_zone {
 	unsigned long window_expand_boundary_candidate_eligible;
 	/* #71C6: immediate boundary candidates passing expand policy. */
 	unsigned long window_expand_boundary_candidate_free_suitable;
-	/* #71C6: boundary candidates with exact-order free buddy. */
+	/* #73F: boundary candidates with usable buddy order >= request order. */
 	unsigned long window_expand_boundary_candidate_selected;
-	/* #71C6: exact boundary candidates selected for counted expansion. */
+	/* #73F: usable boundary candidates selected for counted expansion. */
 	unsigned long window_expand_boundary_candidate_reject_no_boundary;
 	/* #71C6: candidate checks skipped because no adjacent boundary exists. */
 	unsigned long window_expand_boundary_candidate_reject_not_eligible;
 	/* #71C6: immediate boundary failed expand policy. */
 	unsigned long window_expand_boundary_candidate_reject_wrong_migratetype;
-	/* #71C6: exact-order boundary buddy was on the wrong free list. */
+	/* #73F: suitable-order boundary buddy was on the wrong free list. */
 	unsigned long window_expand_boundary_candidate_reject_no_suitable_buddy;
-	/* #71C6: no exact-order free buddy in an eligible boundary. */
+	/* #73F: no free buddy with order >= request in an eligible boundary. */
+	unsigned long window_expand_boundary_candidate_reject_cross_pageblock_buddy;
+	/* #73G: suitable buddy crossed outside the single target pageblock. */
+	unsigned long window_expand_boundary_candidate_reject_order_gt_pageblock;
+	/* #73G: requested/selected boundary buddy order exceeded pageblock order. */
+	unsigned long window_expand_boundary_candidate_reject_wrong_mt;
+	/* #73G: contained suitable buddy existed only on the wrong migratetype. */
+	unsigned long window_expand_boundary_candidate_reject_not_clean_movable;
+	/* #73G: immediate boundary was not clean MOVABLE. */
+	unsigned long window_expand_boundary_candidate_reject_no_contained_buddy;
+	/* #73G: no pageblock-contained MOVABLE buddy satisfied the request. */
+	unsigned long window_expand_boundary_candidate_contained_buddy_suitable;
+	/* #73G: contained MOVABLE buddy order >= request was selected. */
 	unsigned long window_expand_boundary_success;
 	/* #71C6: counted expansions selected by immediate boundary lookup. */
 	unsigned long window_expand_boundary_reprotect_reached;
@@ -1520,6 +1532,40 @@ struct madoki_zone {
 	/* #73C: expanded allocations committed after bounds update. */
 	unsigned long window_expand_alloc_after_bounds_failed;
 	/* #73C: expanded target allocation failed after bounds update. */
+	unsigned long window_expand_bounds_rollback;
+	/* #73G: expansion attempts that chose rollback after bounds update. */
+	unsigned long window_expand_bounds_rollback_success;
+	/* #73G: bounds rollback attempts that restored metadata cleanly. */
+	unsigned long window_expand_bounds_rollback_failed;
+	/* #73G: bounds rollback attempts that left repair to metadata rebuild. */
+	unsigned long window_expand_metadata_attach_success;
+	/* #73G: newly expanded pageblock became valid unmovable metadata supply. */
+	unsigned long window_expand_metadata_attach_failed;
+	/* #73G: expanded pageblock stayed non-supply after bounds update. */
+	unsigned long window_expand_selected_alloc_wrong_pageblock;
+	/* #73G: returned expanded allocation was outside selected target block. */
+	unsigned long window_expand_selected_alloc_failed_after_bounds;
+	/* #73G: selected target was unavailable after bounds update/repair. */
+	u32 window_expand_last_target_pb;
+	/* #73G: most recent selected expansion target pageblock. */
+	u32 window_expand_last_buddy_order;
+	/* #73G: most recent selected contained buddy order. */
+	u32 window_expand_last_buddy_start_pb;
+	/* #73G: most recent selected buddy start pageblock. */
+	u32 window_expand_last_buddy_end_pb;
+	/* #73G: most recent selected buddy end pageblock. */
+	u32 window_expand_last_right_pb_before;
+	/* #73G: right boundary before most recent right expansion. */
+	u32 window_expand_last_right_pb_after;
+	/* #73G: right boundary after most recent right expansion. */
+	unsigned long window_expand_last_target_start_pfn;
+	/* #73G: selected target start PFN. */
+	unsigned long window_expand_last_target_end_pfn;
+	/* #73G: selected target end PFN. */
+	unsigned long window_expand_last_alloc_pfn;
+	/* #73G: PFN returned by most recent expanded allocation. */
+	bool window_expand_last_alloc_in_selected_pageblock;
+	/* #73G: most recent expanded allocation stayed inside selected block. */
 	unsigned long window_expand_crossed_movable_pageblocks;
 	/* #73C: MOVABLE-clean intermediate pageblocks crossed by expansion. */
 	unsigned long window_expand_reject_intermediate_unmovable;
@@ -1570,6 +1616,28 @@ struct madoki_zone {
 	/* #73E: inventory targets with acceptable intermediate crossing. */
 	unsigned long window_expand_inventory_found_target;
 	/* #73E: inventory targets satisfying policy and buddy requirements. */
+	unsigned long window_expand_inventory_cross_pageblock_buddy;
+	/* #73G: inventory rejects where only a crossing MOVABLE buddy fit. */
+	unsigned long test_seed_expand_right_attempted;
+	/* #73G: debug right-expansion seed attempts. */
+	unsigned long test_seed_expand_right_success;
+	/* #73G: debug right-expansion seed installations. */
+	unsigned long test_seed_expand_right_failed;
+	/* #73G: debug right-expansion seed attempts with no install. */
+	u32 test_seed_expand_right_target_pb;
+	/* #73G: seeded right target pageblock. */
+	u32 test_seed_expand_right_buddy_order;
+	/* #73G: seeded target contained buddy order. */
+	u32 test_seed_expand_right_buddy_start_pb;
+	/* #73G: seeded contained buddy start pageblock. */
+	u32 test_seed_expand_right_buddy_end_pb;
+	/* #73G: seeded contained buddy end pageblock. */
+	u32 test_seed_expand_right_right_before;
+	/* #73G: seeded window right boundary before expansion. */
+	unsigned long test_seed_expand_right_target_start_pfn;
+	/* #73G: seeded target start PFN. */
+	unsigned long test_seed_expand_right_target_end_pfn;
+	/* #73G: seeded target end PFN. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
