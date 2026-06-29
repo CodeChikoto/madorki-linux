@@ -1126,6 +1126,12 @@ struct madoki_zone {
 	/* Stale extent invalidation attempts from bulk refill diagnostics. */
 	unsigned long bulk_extent_stale_invalidate_success;
 	/* Stale extent invalidation attempts that made metadata unselectable. */
+	unsigned long bulk_extent_stale_invalidate_failed_lock;
+	/* Stale extent invalidations that could not take the required lock. */
+	unsigned long bulk_extent_stale_invalidate_failed_not_found;
+	/* Stale extent invalidations with no matching interval node. */
+	unsigned long bulk_extent_stale_mark_unusable;
+	/* Stale extent invalidations that marked an interval unusable. */
 	unsigned long bulk_extent_stale_invalidate_skipped;
 	/* Stale extent invalidation attempts skipped without a metadata update. */
 	unsigned long bulk_extent_empty_invalidate_attempt;
@@ -1140,6 +1146,10 @@ struct madoki_zone {
 	/* Bulk-unusable intervals intentionally left linked but unselectable. */
 	unsigned long bulk_extent_invalidated_still_selectable;
 	/* Bulk candidates selected after matching invalidated/unusable metadata. */
+	unsigned long bulk_extent_reselect_success;
+	/* Bulk selections that found usable supply after a prior invalidation. */
+	unsigned long bulk_extent_reselect_failed;
+	/* Bulk selections that still found no usable supply after invalidation. */
 	bool bulk_madoki_last_candidate_valid;
 	/* True when the previous bulk refill candidate range is cached. */
 	u32 bulk_madoki_last_candidate_start_pb;
@@ -1536,6 +1546,30 @@ struct madoki_zone {
 	/* #73D: logical expansion rejected an out-of-zone intermediate. */
 	unsigned long window_expand_intermediate_reject_unmanaged;
 	/* #73D: logical expansion rejected an unmanaged intermediate. */
+	unsigned long window_expand_inventory_runs;
+	/* #73E: read-only expansion target inventory reports generated. */
+	unsigned long window_expand_inventory_left_checked;
+	/* #73E: left-side inventory pageblocks checked. */
+	unsigned long window_expand_inventory_right_checked;
+	/* #73E: right-side inventory pageblocks checked. */
+	unsigned long window_expand_inventory_nearest_distance;
+	/* #73E: most recent nearest inventory target distance. */
+	unsigned long window_expand_inventory_no_buddy;
+	/* #73E: inventory rejects with no buddy in the candidate pageblock. */
+	unsigned long window_expand_inventory_order_too_small;
+	/* #73E: inventory rejects where largest buddy order was too small. */
+	unsigned long window_expand_inventory_wrong_migratetype;
+	/* #73E: inventory rejects due to wrong buddy or pageblock migratetype. */
+	unsigned long window_expand_inventory_not_clean;
+	/* #73E: inventory rejects due to non-clean pageblock state. */
+	unsigned long window_expand_inventory_special;
+	/* #73E: inventory rejects due to special migratetype/pageblock state. */
+	unsigned long window_expand_inventory_zone_or_unmanaged;
+	/* #73E: inventory rejects due to zone/range/unmanaged state. */
+	unsigned long window_expand_inventory_crossing_ok;
+	/* #73E: inventory targets with acceptable intermediate crossing. */
+	unsigned long window_expand_inventory_found_target;
+	/* #73E: inventory targets satisfying policy and buddy requirements. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
@@ -1767,6 +1801,16 @@ struct madoki_zone {
 	/* #73D: explicit internal refresh trigger attempts. */
 	unsigned long window_internal_refresh_scan_pageblocks;
 	/* #73D: pageblocks scanned by internal refresh. */
+	unsigned long window_internal_refresh_full_scans;
+	/* #73E: refresh scans that covered the full current window. */
+	unsigned long window_internal_refresh_cursor_wraps;
+	/* #73E: refresh cursor wraps while scanning the current window. */
+	unsigned long window_internal_refresh_scan_budget_exhausted;
+	/* #73E: refresh scans stopped by the scan pageblock budget. */
+	unsigned long window_internal_refresh_adopt_budget_exhausted;
+	/* #73E: refresh candidates skipped after adopt budget exhaustion. */
+	unsigned long window_internal_refresh_scan_coverage_pageblocks;
+	/* #73E: cumulative pageblock coverage of refresh-only scans. */
 	unsigned long window_internal_refresh_seen_free_movable;
 	/* #73D: fully-free MOVABLE pageblocks seen by internal refresh. */
 	unsigned long window_internal_refresh_reprotect_success;
@@ -1775,6 +1819,8 @@ struct madoki_zone {
 	/* #73D: refresh candidates that failed re-protection. */
 	unsigned long window_internal_refresh_extent_dirty;
 	/* #73D: refresh successes that dirtied extent metadata. */
+	unsigned long window_internal_refresh_extent_visible;
+	/* #73E: refresh successes visible after interval rebuild. */
 	unsigned long window_internal_refresh_no_candidate;
 	/* #73D: refresh runs that found no candidate. */
 	unsigned long window_internal_refresh_budget_exhausted;

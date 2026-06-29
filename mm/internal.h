@@ -94,6 +94,8 @@ extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
+extern u32 madoki_window_internal_refresh_scan_budget_pageblocks;
+extern u32 madoki_window_internal_refresh_adopt_budget_pageblocks;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
@@ -121,6 +123,8 @@ int madoki_window_expand_boundary_prepare_once(void);
 int madoki_window_expand_boundary_drain_once(void);
 int madoki_window_expand_boundary_thp_drain_once(void);
 int madoki_window_expand_boundary_consume_once(void);
+struct seq_file;
+int madoki_window_expand_target_inventory_show(struct seq_file *m);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
 						unsigned long pbindex,

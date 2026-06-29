@@ -61,6 +61,7 @@
 #include <linux/cacheinfo.h>
 #include <linux/pgalloc_tag.h>
 #include <linux/rbtree.h>
+#include <linux/seq_file.h>
 #include <asm/div64.h>
 #include "internal.h"
 #include "shuffle.h"
@@ -476,6 +477,8 @@ bool madoki_window_movable_exclude_enabled __read_mostly;
 bool madoki_window_pageblock_guard_enabled __read_mostly;
 u32 madoki_window_movable_evict_budget_pages __read_mostly = 512;
 u32 madoki_window_movable_evict_batch_pages __read_mostly = 64;
+u32 madoki_window_internal_refresh_scan_budget_pageblocks __read_mostly = 256;
+u32 madoki_window_internal_refresh_adopt_budget_pageblocks __read_mostly = 16;
 static struct task_struct *madoki_window_expand_boundary_consume_task;
 static struct zone *madoki_window_expand_boundary_consume_zone;
 
@@ -757,6 +760,46 @@ static void madoki_interval_tree_clear_locked(struct madoki_zone *mz)
 	mz->bulk_madoki_last_candidate_valid = false;
 	mz->bulk_madoki_last_depleted_valid = false;
 	mz->bulk_madoki_last_invalidated_valid = false;
+}
+
+static void madoki_interval_recompute_max_locked(struct madoki_zone *mz)
+{
+	struct madoki_interval *mi;
+	u32 max = 0;
+
+	lockdep_assert_held(mz->lock);
+
+	for (mi = madoki_interval_first(mz); mi; mi = madoki_interval_next(mi))
+		if (mi->nr_pageblocks > max)
+			max = mi->nr_pageblocks;
+	mz->max_interval_len = max;
+}
+
+static bool madoki_interval_remove_one_locked(struct madoki_zone *mz,
+					      struct madoki_interval *mi)
+{
+	bool removed_max;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mi || mi->start_pb > mi->end_pb ||
+	    mi->nr_pageblocks != mi->end_pb - mi->start_pb + 1)
+		return false;
+
+	removed_max = mi->nr_pageblocks == mz->max_interval_len;
+	rb_erase(&mi->rb, &mz->interval_root);
+	if (mz->nr_intervals)
+		mz->nr_intervals--;
+	if (mz->total_interval_pageblocks >= mi->nr_pageblocks)
+		mz->total_interval_pageblocks -= mi->nr_pageblocks;
+	else
+		mz->total_interval_pageblocks = 0;
+	kfree(mi);
+	mz->tree_extent_remove++;
+	if (removed_max)
+		madoki_interval_recompute_max_locked(mz);
+
+	return true;
 }
 
 static void madoki_zone_metadata_refresh_locked(struct madoki_zone *mz)
@@ -1643,6 +1686,9 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->bulk_extent_candidate_skipped_empty = 0;
 	mz->bulk_extent_stale_invalidate_attempt = 0;
 	mz->bulk_extent_stale_invalidate_success = 0;
+	mz->bulk_extent_stale_invalidate_failed_lock = 0;
+	mz->bulk_extent_stale_invalidate_failed_not_found = 0;
+	mz->bulk_extent_stale_mark_unusable = 0;
 	mz->bulk_extent_stale_invalidate_skipped = 0;
 	mz->bulk_extent_empty_invalidate_attempt = 0;
 	mz->bulk_extent_empty_invalidate_success = 0;
@@ -1650,6 +1696,8 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->bulk_extent_tree_remove_failed = 0;
 	mz->bulk_extent_unusable_still_linked = 0;
 	mz->bulk_extent_invalidated_still_selectable = 0;
+	mz->bulk_extent_reselect_success = 0;
+	mz->bulk_extent_reselect_failed = 0;
 	mz->bulk_madoki_last_candidate_valid = false;
 	mz->bulk_madoki_last_candidate_start_pb = 0;
 	mz->bulk_madoki_last_candidate_end_pb = 0;
@@ -1852,6 +1900,18 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_expand_intermediate_reject_special = 0;
 	mz->window_expand_intermediate_reject_zone = 0;
 	mz->window_expand_intermediate_reject_unmanaged = 0;
+	mz->window_expand_inventory_runs = 0;
+	mz->window_expand_inventory_left_checked = 0;
+	mz->window_expand_inventory_right_checked = 0;
+	mz->window_expand_inventory_nearest_distance = 0;
+	mz->window_expand_inventory_no_buddy = 0;
+	mz->window_expand_inventory_order_too_small = 0;
+	mz->window_expand_inventory_wrong_migratetype = 0;
+	mz->window_expand_inventory_not_clean = 0;
+	mz->window_expand_inventory_special = 0;
+	mz->window_expand_inventory_zone_or_unmanaged = 0;
+	mz->window_expand_inventory_crossing_ok = 0;
+	mz->window_expand_inventory_found_target = 0;
 	mz->window_expand_boundary_residual_free = 0;
 	mz->window_expand_boundary_residual_movable_lru_base = 0;
 	mz->window_expand_boundary_residual_lru_dirty_writeback = 0;
@@ -1976,10 +2036,16 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_adopt_retry_alloc_failed = 0;
 	mz->window_internal_refresh_attempts = 0;
 	mz->window_internal_refresh_scan_pageblocks = 0;
+	mz->window_internal_refresh_full_scans = 0;
+	mz->window_internal_refresh_cursor_wraps = 0;
+	mz->window_internal_refresh_scan_budget_exhausted = 0;
+	mz->window_internal_refresh_adopt_budget_exhausted = 0;
+	mz->window_internal_refresh_scan_coverage_pageblocks = 0;
 	mz->window_internal_refresh_seen_free_movable = 0;
 	mz->window_internal_refresh_reprotect_success = 0;
 	mz->window_internal_refresh_reprotect_failed = 0;
 	mz->window_internal_refresh_extent_dirty = 0;
+	mz->window_internal_refresh_extent_visible = 0;
 	mz->window_internal_refresh_no_candidate = 0;
 	mz->window_internal_refresh_budget_exhausted = 0;
 	mz->window_internal_refresh_cursor_pfn = 0;
@@ -2531,6 +2597,121 @@ madoki_interval_find_covering_locked(struct madoki_zone *mz,
 	return NULL;
 }
 
+enum madoki_interval_remove_range_result {
+	MADOKI_INTERVAL_RANGE_REMOVE_FAILED,
+	MADOKI_INTERVAL_RANGE_REMOVED,
+	MADOKI_INTERVAL_RANGE_SHRUNK,
+	MADOKI_INTERVAL_RANGE_SPLIT,
+};
+
+static void madoki_interval_set_range_locked(struct madoki_zone *mz,
+					     struct madoki_interval *mi,
+					     u32 start_pb, u32 end_pb,
+					     unsigned long flags)
+{
+	unsigned long unused_end_pfn;
+
+	lockdep_assert_held(mz->lock);
+
+	mi->start_pb = start_pb;
+	mi->end_pb = end_pb;
+	mi->nr_pageblocks = end_pb - start_pb + 1;
+	madoki_pageblock_pfn_range(mz, start_pb, &mi->start_pfn,
+				   &unused_end_pfn);
+	mi->end_pfn = min(mz->base_pfn +
+			  (((unsigned long)end_pb + 1) << pageblock_order),
+			  mz->zone_end_pfn);
+	mi->flags = flags;
+}
+
+static struct madoki_interval *
+madoki_interval_alloc_range_locked(struct madoki_zone *mz, u32 start_pb,
+				   u32 end_pb, unsigned long flags)
+{
+	struct madoki_interval *mi;
+
+	lockdep_assert_held(mz->lock);
+
+	mi = kzalloc(sizeof(*mi), GFP_ATOMIC);
+	if (!mi)
+		return NULL;
+
+	madoki_interval_set_range_locked(mz, mi, start_pb, end_pb, flags);
+	return mi;
+}
+
+static enum madoki_interval_remove_range_result
+madoki_interval_remove_range_locked(struct madoki_zone *mz,
+				    u32 start_pb, u32 end_pb)
+{
+	struct madoki_interval *mi, *left = NULL, *right = NULL;
+	enum madoki_interval_remove_range_result result;
+	unsigned long flags;
+	u32 old_start, old_end;
+	int ret;
+
+	lockdep_assert_held(mz->lock);
+
+	mi = madoki_interval_find_covering_locked(mz, start_pb, end_pb);
+	if (!mi)
+		return MADOKI_INTERVAL_RANGE_REMOVE_FAILED;
+
+	old_start = mi->start_pb;
+	old_end = mi->end_pb;
+	flags = mi->flags;
+
+	if (start_pb > old_start) {
+		left = madoki_interval_alloc_range_locked(mz, old_start,
+							  start_pb - 1,
+							  flags);
+		if (!left)
+			goto dirty;
+	}
+
+	if (end_pb < old_end) {
+		right = madoki_interval_alloc_range_locked(mz, end_pb + 1,
+							   old_end, flags);
+		if (!right)
+			goto dirty;
+	}
+
+	if (!madoki_interval_remove_one_locked(mz, mi))
+		goto dirty;
+
+	result = left && right ? MADOKI_INTERVAL_RANGE_SPLIT :
+		 (left || right ? MADOKI_INTERVAL_RANGE_SHRUNK :
+		  MADOKI_INTERVAL_RANGE_REMOVED);
+
+	if (left) {
+		ret = madoki_interval_insert_locked(mz, left);
+		if (ret)
+			goto insert_failed;
+		left = NULL;
+	}
+	if (right) {
+		ret = madoki_interval_insert_locked(mz, right);
+		if (ret)
+			goto insert_failed;
+		right = NULL;
+	}
+	if (result == MADOKI_INTERVAL_RANGE_SPLIT)
+		mz->tree_extent_split++;
+
+	return result;
+
+insert_failed:
+	madoki_mark_intervals_dirty_locked(mz);
+	kfree(left);
+	kfree(right);
+	return MADOKI_INTERVAL_RANGE_REMOVE_FAILED;
+
+dirty:
+	madoki_mark_intervals_dirty_locked(mz);
+	kfree(left);
+	kfree(right);
+	return MADOKI_INTERVAL_RANGE_REMOVE_FAILED;
+}
+
 static unsigned long madoki_bulk_range_flags_locked(struct madoki_zone *mz,
 						    u32 start_pb, u32 end_pb)
 {
@@ -2560,18 +2741,61 @@ static void madoki_note_bulk_invalidate_skipped_locked(struct madoki_zone *mz,
 	if (reason == MADOKI_BULK_INVALIDATE_STALE) {
 		mz->bulk_extent_stale_invalidate_attempt++;
 		mz->bulk_extent_stale_invalidate_skipped++;
+		mz->bulk_extent_stale_invalidate_failed_not_found++;
 	}
 	mz->bulk_extent_invalidate_skipped_not_tracked++;
 }
 
-static void madoki_extent_invalidate_for_bulk_locked(struct madoki_zone *mz,
-		u32 start_pb, u32 end_pb,
-		enum madoki_bulk_invalidate_reason reason)
+static bool madoki_bulk_last_candidate_overlaps(struct madoki_zone *mz,
+						u32 start_pb, u32 end_pb)
+{
+	u32 candidate_start = mz->bulk_madoki_last_candidate_start_pb;
+	u32 candidate_end = mz->bulk_madoki_last_candidate_end_pb;
+
+	return madoki_bulk_range_overlaps(candidate_start, candidate_end,
+					  start_pb, end_pb);
+}
+
+static bool madoki_bulk_last_depleted_overlaps(struct madoki_zone *mz,
+					       u32 start_pb, u32 end_pb)
+{
+	u32 depleted_start = mz->bulk_madoki_last_depleted_start_pb;
+	u32 depleted_end = mz->bulk_madoki_last_depleted_end_pb;
+
+	return madoki_bulk_range_overlaps(depleted_start, depleted_end,
+					  start_pb, end_pb);
+}
+
+static void madoki_bulk_consume_selected_range_locked(struct madoki_zone *mz,
+						      u32 start_pb,
+						      u32 end_pb)
+{
+	enum madoki_interval_remove_range_result result;
+
+	lockdep_assert_held(mz->lock);
+
+	mz->bulk_madoki_last_invalidated_valid = true;
+	mz->bulk_madoki_last_invalidated_start_pb = start_pb;
+	mz->bulk_madoki_last_invalidated_end_pb = end_pb;
+
+	result = madoki_interval_remove_range_locked(mz, start_pb, end_pb);
+	if (result == MADOKI_INTERVAL_RANGE_REMOVE_FAILED)
+		madoki_mark_intervals_dirty_locked(mz);
+
+	if (mz->bulk_madoki_last_candidate_valid &&
+	    madoki_bulk_last_candidate_overlaps(mz, start_pb, end_pb))
+		mz->bulk_madoki_last_candidate_valid = false;
+	if (mz->bulk_madoki_last_depleted_valid &&
+	    madoki_bulk_last_depleted_overlaps(mz, start_pb, end_pb))
+		mz->bulk_madoki_last_depleted_valid = false;
+}
+
+static bool
+madoki_bulk_invalidate_locked(struct madoki_zone *mz, u32 start_pb, u32 end_pb,
+			      enum madoki_bulk_invalidate_reason reason)
 {
 	struct madoki_interval *mi;
-	unsigned long reason_flag;
-	bool already_reason;
-	bool already_unusable;
+	enum madoki_interval_remove_range_result result;
 
 	lockdep_assert_held(mz->lock);
 
@@ -2580,57 +2804,95 @@ static void madoki_extent_invalidate_for_bulk_locked(struct madoki_zone *mz,
 	else
 		mz->bulk_extent_empty_invalidate_attempt++;
 
-	if (!madoki_bulk_hotpath_invalidation_enabled()) {
-		if (reason == MADOKI_BULK_INVALIDATE_STALE)
-			mz->bulk_extent_stale_invalidate_skipped++;
-		return;
-	}
-
 	if (!mz->initialized || madoki_window_is_empty(mz) ||
 	    start_pb > end_pb) {
 		mz->bulk_extent_invalidate_failed++;
 		if (reason == MADOKI_BULK_INVALIDATE_STALE)
 			mz->bulk_extent_stale_invalidate_skipped++;
-		return;
+		return false;
 	}
 
 	mi = madoki_interval_find_covering_locked(mz, start_pb, end_pb);
 	if (!mi) {
+		bool same_candidate;
+		bool same_depleted;
+
 		mz->bulk_extent_invalidate_skipped_not_tracked++;
 		if (reason == MADOKI_BULK_INVALIDATE_STALE)
-			mz->bulk_extent_stale_invalidate_skipped++;
-		return;
+			mz->bulk_extent_stale_invalidate_failed_not_found++;
+		same_candidate = madoki_bulk_last_candidate_overlaps(mz, start_pb, end_pb);
+		same_depleted = madoki_bulk_last_depleted_overlaps(mz, start_pb, end_pb);
+		if (mz->bulk_madoki_last_candidate_valid && same_candidate)
+			mz->bulk_madoki_last_candidate_valid = false;
+		if (mz->bulk_madoki_last_depleted_valid && same_depleted)
+			mz->bulk_madoki_last_depleted_valid = false;
+		if (reason == MADOKI_BULK_INVALIDATE_STALE) {
+			mz->bulk_madoki_last_invalidated_valid = true;
+			mz->bulk_madoki_last_invalidated_start_pb = start_pb;
+			mz->bulk_madoki_last_invalidated_end_pb = end_pb;
+			mz->bulk_extent_stale_invalidated++;
+			mz->bulk_extent_stale_invalidate_success++;
+			return true;
+		}
+		return false;
 	}
 
 	mz->bulk_madoki_last_invalidated_valid = true;
-	mz->bulk_madoki_last_invalidated_start_pb = mi->start_pb;
-	mz->bulk_madoki_last_invalidated_end_pb = mi->end_pb;
+	mz->bulk_madoki_last_invalidated_start_pb = start_pb;
+	mz->bulk_madoki_last_invalidated_end_pb = end_pb;
 
-	reason_flag = reason == MADOKI_BULK_INVALIDATE_STALE ?
-		      MADOKI_INTERVAL_F_BULK_STALE :
-		      MADOKI_INTERVAL_F_BULK_EMPTY;
-	already_reason = mi->flags & reason_flag;
-	already_unusable = mi->flags & MADOKI_INTERVAL_F_BULK_UNUSABLE;
-
-	if (already_reason) {
-		if (reason == MADOKI_BULK_INVALIDATE_STALE)
-			mz->bulk_extent_stale_invalidate_skipped++;
-		return;
+	result = madoki_interval_remove_range_locked(mz, start_pb, end_pb);
+	if (result == MADOKI_INTERVAL_RANGE_REMOVE_FAILED) {
+		mz->bulk_extent_invalidate_failed++;
+		mz->bulk_extent_tree_remove_failed++;
+		return false;
 	}
 
-	mi->flags |= MADOKI_INTERVAL_F_BULK_UNUSABLE |
-		     MADOKI_INTERVAL_F_BULK_INVALIDATED | reason_flag;
+	mz->bulk_extent_invalidate_removed++;
+	mz->bulk_extent_tree_remove_success++;
+	if (result == MADOKI_INTERVAL_RANGE_SHRUNK)
+		mz->bulk_extent_invalidate_shrunk++;
+	else if (result == MADOKI_INTERVAL_RANGE_SPLIT)
+		mz->bulk_extent_invalidate_split++;
+	if (mz->bulk_madoki_last_candidate_valid &&
+	    madoki_bulk_range_overlaps(mz->bulk_madoki_last_candidate_start_pb,
+				       mz->bulk_madoki_last_candidate_end_pb,
+				       mz->bulk_madoki_last_invalidated_start_pb,
+				       mz->bulk_madoki_last_invalidated_end_pb))
+		mz->bulk_madoki_last_candidate_valid = false;
+	if (mz->bulk_madoki_last_depleted_valid &&
+	    madoki_bulk_range_overlaps(mz->bulk_madoki_last_depleted_start_pb,
+				       mz->bulk_madoki_last_depleted_end_pb,
+				       mz->bulk_madoki_last_invalidated_start_pb,
+				       mz->bulk_madoki_last_invalidated_end_pb))
+		mz->bulk_madoki_last_depleted_valid = false;
 	if (reason == MADOKI_BULK_INVALIDATE_STALE) {
 		mz->bulk_extent_stale_invalidated++;
 		mz->bulk_extent_stale_invalidate_success++;
+		mz->bulk_extent_stale_removed++;
 	} else {
 		mz->bulk_extent_empty_invalidated++;
 		mz->bulk_extent_empty_invalidate_success++;
+		mz->bulk_extent_empty_removed++;
 	}
-	if (!already_unusable) {
-		mz->bulk_extent_invalidate_marked_unusable++;
-		mz->bulk_extent_unusable_still_linked++;
-	}
+
+	return true;
+}
+
+static bool madoki_bulk_invalidate_empty_locked(struct madoki_zone *mz,
+						u32 start_pb, u32 end_pb)
+{
+	enum madoki_bulk_invalidate_reason reason = MADOKI_BULK_INVALIDATE_EMPTY;
+
+	return madoki_bulk_invalidate_locked(mz, start_pb, end_pb, reason);
+}
+
+static bool madoki_bulk_invalidate_stale_locked(struct madoki_zone *mz,
+						u32 start_pb, u32 end_pb)
+{
+	enum madoki_bulk_invalidate_reason reason = MADOKI_BULK_INVALIDATE_STALE;
+
+	return madoki_bulk_invalidate_locked(mz, start_pb, end_pb, reason);
 }
 
 static unsigned long madoki_bulk_range_unselectable_flags_locked(
@@ -2735,11 +2997,11 @@ static void madoki_note_bulk_extent_empty_detail_locked(struct madoki_zone *mz,
 	lockdep_assert_held(mz->lock);
 
 	mz->bulk_extent_select_none++;
-	mz->bulk_extent_empty_left_in_tree++;
 	mz->bulk_extent_refresh_needed++;
 	if (mz->bulk_madoki_last_candidate_valid) {
 		u32 start_pb = mz->bulk_madoki_last_candidate_start_pb;
 		u32 end_pb = mz->bulk_madoki_last_candidate_end_pb;
+		bool invalidated;
 
 		mz->bulk_madoki_extent_depleted++;
 		mz->bulk_extent_depleted_during_batch++;
@@ -2747,8 +3009,10 @@ static void madoki_note_bulk_extent_empty_detail_locked(struct madoki_zone *mz,
 		mz->bulk_madoki_last_depleted_valid = true;
 		mz->bulk_madoki_last_depleted_start_pb = start_pb;
 		mz->bulk_madoki_last_depleted_end_pb = end_pb;
-		madoki_extent_invalidate_for_bulk_locked(mz, start_pb,
-				end_pb, MADOKI_BULK_INVALIDATE_EMPTY);
+		invalidated = madoki_bulk_invalidate_empty_locked(mz, start_pb,
+								  end_pb);
+		if (!invalidated)
+			mz->bulk_extent_empty_left_in_tree++;
 		mz->bulk_madoki_last_candidate_valid = false;
 	}
 	if (mz->bulk_madoki_last_depleted_valid)
@@ -2774,19 +3038,26 @@ static void madoki_note_bulk_stale_detail_locked(struct madoki_zone *mz,
 
 	mz->bulk_extent_select_none++;
 	mz->bulk_extent_stale_detected++;
-	mz->bulk_extent_stale_left_in_tree++;
 	mz->bulk_extent_refresh_needed++;
 	mz->bulk_fail_stale_metadata++;
 	if (mz->bulk_madoki_last_candidate_valid) {
-		madoki_extent_invalidate_for_bulk_locked(mz,
-				mz->bulk_madoki_last_candidate_start_pb,
-				mz->bulk_madoki_last_candidate_end_pb,
-				MADOKI_BULK_INVALIDATE_STALE);
+		u32 start_pb = mz->bulk_madoki_last_candidate_start_pb;
+		u32 end_pb = mz->bulk_madoki_last_candidate_end_pb;
+		bool invalidated;
+
+		invalidated = madoki_bulk_invalidate_stale_locked(mz, start_pb,
+								  end_pb);
+		if (!invalidated)
+			mz->bulk_extent_stale_left_in_tree++;
 	} else if (mz->bulk_madoki_last_depleted_valid) {
-		madoki_extent_invalidate_for_bulk_locked(mz,
-				mz->bulk_madoki_last_depleted_start_pb,
-				mz->bulk_madoki_last_depleted_end_pb,
-				MADOKI_BULK_INVALIDATE_STALE);
+		u32 start_pb = mz->bulk_madoki_last_depleted_start_pb;
+		u32 end_pb = mz->bulk_madoki_last_depleted_end_pb;
+		bool invalidated;
+
+		invalidated = madoki_bulk_invalidate_stale_locked(mz, start_pb,
+								  end_pb);
+		if (!invalidated)
+			mz->bulk_extent_stale_left_in_tree++;
 	} else {
 		madoki_note_bulk_invalidate_skipped_locked(mz,
 				MADOKI_BULK_INVALIDATE_STALE);
@@ -3065,7 +3336,8 @@ static void madoki_note_final_fallback(struct zone *zone, bool after_evac_fail,
 
 #define MADOKI_WINDOW_SCAN_LIMIT		32
 #define MADOKI_WINDOW_INTERNAL_ADOPT_SCAN_LIMIT	32
-#define MADOKI_WINDOW_INTERNAL_REFRESH_PAGEBLOCKS 32
+#define MADOKI_WINDOW_INTERNAL_REFRESH_SCAN_MAX_PAGEBLOCKS 4096U
+#define MADOKI_WINDOW_INTERNAL_REFRESH_ADOPT_MAX_PAGEBLOCKS 256U
 #define MADOKI_FALLBACK_FILTER_SCAN_LIMIT	32
 #define MADOKI_WINDOW_EXPAND_PAGEBLOCKS		MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT
 #define MADOKI_WINDOW_SHRINK_PAGEBLOCKS		4
@@ -4112,6 +4384,506 @@ madoki_select_boundary_expand_locked(struct zone *zone, struct madoki_zone *mz,
 	}
 
 	return false;
+}
+
+enum madoki_expand_inventory_reject {
+	MADOKI_EXPAND_INVENTORY_NONE = 0,
+	MADOKI_EXPAND_INVENTORY_SCAN_LIMIT,
+	MADOKI_EXPAND_INVENTORY_NO_BUDDY,
+	MADOKI_EXPAND_INVENTORY_ORDER_TOO_SMALL,
+	MADOKI_EXPAND_INVENTORY_WRONG_MIGRATETYPE,
+	MADOKI_EXPAND_INVENTORY_NOT_CLEAN,
+	MADOKI_EXPAND_INVENTORY_SPECIAL,
+	MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED,
+};
+
+struct madoki_expand_inventory_result {
+	bool found;
+	bool crossing_ok;
+	bool has_buddy;
+	u32 pb;
+	u32 distance;
+	enum madoki_pageblock_state state;
+	int migratetype;
+	unsigned int largest_order;
+	int largest_migratetype;
+	enum madoki_expand_inventory_reject reject;
+};
+
+struct madoki_expand_inventory_buddy {
+	bool found;
+	bool has_movable;
+	unsigned int largest_order;
+	unsigned int largest_movable_order;
+	int largest_migratetype;
+};
+
+static const char *
+madoki_expand_inventory_reject_name(enum madoki_expand_inventory_reject reject)
+{
+	switch (reject) {
+	case MADOKI_EXPAND_INVENTORY_NONE:
+		return "none";
+	case MADOKI_EXPAND_INVENTORY_SCAN_LIMIT:
+		return "scan_limit";
+	case MADOKI_EXPAND_INVENTORY_NO_BUDDY:
+		return "no_buddy";
+	case MADOKI_EXPAND_INVENTORY_ORDER_TOO_SMALL:
+		return "buddy_too_small";
+	case MADOKI_EXPAND_INVENTORY_WRONG_MIGRATETYPE:
+		return "wrong_migratetype";
+	case MADOKI_EXPAND_INVENTORY_NOT_CLEAN:
+		return "not_clean";
+	case MADOKI_EXPAND_INVENTORY_SPECIAL:
+		return "special";
+	case MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED:
+		return "zone_or_unmanaged";
+	default:
+		return "unknown";
+	}
+}
+
+static const char *
+madoki_expand_inventory_state_name(enum madoki_pageblock_state state)
+{
+	switch (state) {
+	case MADOKI_PAGEBLOCK_UNCLASSIFIED:
+		return "unclassified";
+	case MADOKI_PAGEBLOCK_MOVABLE_CLEAN:
+		return "movable_clean";
+	case MADOKI_PAGEBLOCK_HYBRID:
+		return "hybrid";
+	case MADOKI_PAGEBLOCK_IMMOVABLE_TARGET:
+		return "immovable_target";
+	default:
+		return "unknown";
+	}
+}
+
+static const char *madoki_expand_inventory_mt_name(int mt)
+{
+	if (mt >= 0 && mt < MIGRATE_TYPES)
+		return migratetype_names[mt];
+	return "invalid";
+}
+
+static void
+madoki_expand_inventory_account_locked(struct madoki_zone *mz,
+				       enum madoki_expand_inventory_reject reject,
+				       bool found, bool crossing_ok,
+				       u32 distance)
+{
+	lockdep_assert_held(mz->lock);
+
+	if (found) {
+		mz->window_expand_inventory_found_target++;
+		if (crossing_ok)
+			mz->window_expand_inventory_crossing_ok++;
+		if (!mz->window_expand_inventory_nearest_distance ||
+		    distance < mz->window_expand_inventory_nearest_distance)
+			mz->window_expand_inventory_nearest_distance = distance;
+		return;
+	}
+
+	switch (reject) {
+	case MADOKI_EXPAND_INVENTORY_NO_BUDDY:
+		mz->window_expand_inventory_no_buddy++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_ORDER_TOO_SMALL:
+		mz->window_expand_inventory_order_too_small++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_WRONG_MIGRATETYPE:
+		mz->window_expand_inventory_wrong_migratetype++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_NOT_CLEAN:
+		mz->window_expand_inventory_not_clean++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_SPECIAL:
+		mz->window_expand_inventory_special++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED:
+		mz->window_expand_inventory_zone_or_unmanaged++;
+		break;
+	case MADOKI_EXPAND_INVENTORY_SCAN_LIMIT:
+	case MADOKI_EXPAND_INVENTORY_NONE:
+	default:
+		break;
+	}
+}
+
+static bool
+madoki_inv_target_policy_locked(struct zone *zone, struct madoki_zone *mz,
+				u32 pb, struct madoki_expand_inventory_result *res,
+				enum madoki_expand_inventory_reject *reject)
+{
+	struct page *page;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!madoki_managed_zone(zone) ||
+	    !madoki_pageblock_valid_locked(zone, mz, pb, &page)) {
+		*reject = MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED;
+		return false;
+	}
+
+	res->migratetype = get_pageblock_migratetype(page);
+	if (madoki_pageblock_mt_special(res->migratetype)) {
+		*reject = MADOKI_EXPAND_INVENTORY_SPECIAL;
+		return false;
+	}
+
+	if (res->migratetype != MIGRATE_MOVABLE) {
+		*reject = MADOKI_EXPAND_INVENTORY_WRONG_MIGRATETYPE;
+		return false;
+	}
+
+	if (madoki_pageblock_state_locked(zone, pb, &res->state)) {
+		*reject = MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED;
+		return false;
+	}
+
+	if (res->state != MADOKI_PAGEBLOCK_MOVABLE_CLEAN) {
+		*reject = MADOKI_EXPAND_INVENTORY_NOT_CLEAN;
+		return false;
+	}
+
+	*reject = MADOKI_EXPAND_INVENTORY_NONE;
+	return true;
+}
+
+static bool
+madoki_inv_intermediate_ok_locked(struct zone *zone, struct madoki_zone *mz,
+				  u32 pb,
+				  enum madoki_expand_inventory_reject *reject)
+{
+	enum madoki_pageblock_state state;
+	struct page *page;
+	int mt;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!madoki_managed_zone(zone) ||
+	    !madoki_pageblock_valid_locked(zone, mz, pb, &page)) {
+		*reject = MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED;
+		return false;
+	}
+
+	mt = get_pageblock_migratetype(page);
+	if (madoki_pageblock_mt_special(mt)) {
+		*reject = MADOKI_EXPAND_INVENTORY_SPECIAL;
+		return false;
+	}
+
+	if (mt != MIGRATE_MOVABLE && mt != MIGRATE_UNMOVABLE &&
+	    mt != MIGRATE_RECLAIMABLE) {
+		*reject = MADOKI_EXPAND_INVENTORY_SPECIAL;
+		return false;
+	}
+
+	if (madoki_pageblock_state_locked(zone, pb, &state)) {
+		*reject = MADOKI_EXPAND_INVENTORY_ZONE_OR_UNMANAGED;
+		return false;
+	}
+
+	if (mt == MIGRATE_RECLAIMABLE ||
+	    state == MADOKI_PAGEBLOCK_MOVABLE_CLEAN ||
+	    state == MADOKI_PAGEBLOCK_HYBRID ||
+	    state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET) {
+		*reject = MADOKI_EXPAND_INVENTORY_NONE;
+		return true;
+	}
+
+	*reject = MADOKI_EXPAND_INVENTORY_NOT_CLEAN;
+	return false;
+}
+
+static bool
+madoki_expand_inventory_crossing_ok_locked(struct zone *zone,
+					   struct madoki_zone *mz,
+					   u32 target_pb,
+					   enum madoki_expand_inventory_reject *reject)
+{
+	u32 pb;
+
+	lockdep_assert_held(mz->lock);
+
+	if (mz->window_empty) {
+		*reject = MADOKI_EXPAND_INVENTORY_NONE;
+		return true;
+	}
+
+	if (target_pb < mz->window_left_pb) {
+		for (pb = target_pb + 1; pb < mz->window_left_pb; pb++) {
+			bool ok;
+
+			ok = madoki_inv_intermediate_ok_locked(zone, mz, pb, reject);
+			if (!ok)
+				return false;
+		}
+	} else if (target_pb > mz->window_right_pb) {
+		for (pb = mz->window_right_pb + 1; pb < target_pb; pb++) {
+			bool ok;
+
+			ok = madoki_inv_intermediate_ok_locked(zone, mz, pb, reject);
+			if (!ok)
+				return false;
+		}
+	}
+
+	*reject = MADOKI_EXPAND_INVENTORY_NONE;
+	return true;
+}
+
+static bool
+madoki_inv_largest_buddy_locked(struct zone *zone, struct madoki_zone *mz,
+				u32 pb, struct madoki_expand_inventory_buddy *buddy)
+{
+	unsigned long pfn, end_pfn;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	memset(buddy, 0, sizeof(*buddy));
+	buddy->largest_migratetype = MIGRATE_TYPES;
+	if (pb >= mz->nr_pageblocks)
+		return false;
+
+	madoki_pageblock_pfn_range(mz, pb, &pfn, &end_pfn);
+	for (; pfn < end_pfn; pfn++) {
+		struct page *page = pfn_to_online_page(pfn);
+		unsigned int order;
+		int mt;
+
+		if (!page || page_zone(page) != zone || !PageBuddy(page))
+			continue;
+
+		order = buddy_order(page);
+		mt = get_pageblock_migratetype(page);
+		if (!buddy->found || order > buddy->largest_order) {
+			buddy->largest_order = order;
+			buddy->largest_migratetype = mt;
+			buddy->found = true;
+		}
+		if (mt == MIGRATE_MOVABLE) {
+			if (!buddy->has_movable ||
+			    order > buddy->largest_movable_order)
+				buddy->largest_movable_order = order;
+			buddy->has_movable = true;
+		}
+	}
+
+	return buddy->found;
+}
+
+static void
+madoki_expand_inventory_eval_locked(struct zone *zone, struct madoki_zone *mz,
+				    u32 pb, u32 distance, unsigned int order,
+				    struct madoki_expand_inventory_result *res)
+{
+	enum madoki_expand_inventory_reject reject =
+		MADOKI_EXPAND_INVENTORY_NONE;
+	struct madoki_expand_inventory_buddy buddy;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	memset(res, 0, sizeof(*res));
+	res->pb = pb;
+	res->distance = distance;
+	res->migratetype = MIGRATE_TYPES;
+	res->largest_migratetype = MIGRATE_TYPES;
+	res->reject = MADOKI_EXPAND_INVENTORY_SCAN_LIMIT;
+
+	if (!madoki_inv_target_policy_locked(zone, mz, pb, res, &reject)) {
+		res->reject = reject;
+		return;
+	}
+
+	res->crossing_ok =
+		madoki_expand_inventory_crossing_ok_locked(zone, mz, pb,
+							   &reject);
+	if (!res->crossing_ok) {
+		res->reject = reject;
+		return;
+	}
+
+	res->has_buddy = madoki_inv_largest_buddy_locked(zone, mz, pb,
+							 &buddy);
+	if (!res->has_buddy) {
+		res->reject = MADOKI_EXPAND_INVENTORY_NO_BUDDY;
+		return;
+	}
+	res->largest_order = buddy.largest_order;
+	res->largest_migratetype = buddy.largest_migratetype;
+
+	if (!buddy.has_movable || buddy.largest_movable_order < order) {
+		if (res->largest_order >= order)
+			res->reject = MADOKI_EXPAND_INVENTORY_WRONG_MIGRATETYPE;
+		else
+			res->reject = MADOKI_EXPAND_INVENTORY_ORDER_TOO_SMALL;
+		return;
+	}
+
+	res->found = true;
+	res->reject = MADOKI_EXPAND_INVENTORY_NONE;
+}
+
+static void
+madoki_expand_inventory_print_result(struct seq_file *m, const char *label,
+				     unsigned int order,
+				     const struct madoki_expand_inventory_result *res)
+{
+	if (!res->found) {
+		seq_printf(m,
+			   "    %s_order_%u: found=0 reason=%s last_pb=%u distance=%u state=%s mt=%s has_buddy=%u largest_order=%u largest_mt=%s crossing_ok=%u\n",
+			   label, order,
+			   madoki_expand_inventory_reject_name(res->reject),
+			   res->pb, res->distance,
+			   madoki_expand_inventory_state_name(res->state),
+			   madoki_expand_inventory_mt_name(res->migratetype),
+			   res->has_buddy, res->largest_order,
+			   madoki_expand_inventory_mt_name(res->largest_migratetype),
+			   res->crossing_ok);
+		return;
+	}
+
+	seq_printf(m,
+		   "    %s_order_%u: found=1 pb=%u distance=%u state=%s mt=%s largest_order=%u largest_mt=%s crossing_ok=1\n",
+		   label, order, res->pb, res->distance,
+		   madoki_expand_inventory_state_name(res->state),
+		   madoki_expand_inventory_mt_name(res->migratetype),
+		   res->largest_order,
+		   madoki_expand_inventory_mt_name(res->largest_migratetype));
+}
+
+static void
+madoki_expand_inventory_scan_side_locked(struct seq_file *m, struct zone *zone,
+					 struct madoki_zone *mz,
+					 const char *label, bool left_side)
+{
+	static const unsigned int orders[] = { 0, 3, pageblock_order };
+	struct madoki_expand_inventory_result targets[ARRAY_SIZE(orders)];
+	struct madoki_expand_inventory_result nearest_buddy = {};
+	u32 distance;
+	unsigned int i;
+	u32 checked = 0;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	for (i = 0; i < ARRAY_SIZE(orders); i++)
+		targets[i].reject = MADOKI_EXPAND_INVENTORY_SCAN_LIMIT;
+
+	for (distance = 1; distance <= MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT;
+	     distance++) {
+		struct madoki_expand_inventory_buddy buddy;
+		u32 pb;
+
+		if (left_side) {
+			if (mz->window_left_pb < distance)
+				break;
+			pb = mz->window_left_pb - distance;
+			mz->window_expand_inventory_left_checked++;
+		} else {
+			if (mz->window_right_pb + distance >= mz->nr_pageblocks)
+				break;
+			pb = mz->window_right_pb + distance;
+			mz->window_expand_inventory_right_checked++;
+		}
+		checked++;
+
+		if (!nearest_buddy.has_buddy &&
+		    madoki_inv_largest_buddy_locked(zone, mz, pb, &buddy)) {
+			nearest_buddy.has_buddy = true;
+			nearest_buddy.pb = pb;
+			nearest_buddy.distance = distance;
+			nearest_buddy.largest_order = buddy.largest_order;
+			nearest_buddy.largest_migratetype =
+				buddy.largest_migratetype;
+		}
+
+		for (i = 0; i < ARRAY_SIZE(orders); i++) {
+			struct madoki_expand_inventory_result cur;
+
+			if (targets[i].found)
+				continue;
+			madoki_expand_inventory_eval_locked(zone, mz, pb,
+							    distance,
+							    orders[i], &cur);
+			madoki_expand_inventory_account_locked(mz, cur.reject,
+							       cur.found,
+							       cur.crossing_ok,
+							       distance);
+			if (cur.found ||
+			    targets[i].reject == MADOKI_EXPAND_INVENTORY_SCAN_LIMIT)
+				targets[i] = cur;
+		}
+	}
+
+	seq_printf(m, "  %s:\n", label);
+	seq_printf(m, "    boundary_pb=%u scan_limit_pageblocks=%u checked=%u\n",
+		   left_side ? mz->window_left_pb : mz->window_right_pb,
+		   MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT, checked);
+	if (nearest_buddy.has_buddy)
+		seq_printf(m,
+			   "    nearest_buddy: pb=%u distance=%u largest_order=%u mt=%s\n",
+			   nearest_buddy.pb, nearest_buddy.distance,
+			   nearest_buddy.largest_order,
+			   madoki_expand_inventory_mt_name(nearest_buddy.largest_migratetype));
+	else
+		seq_puts(m, "    nearest_buddy: none\n");
+
+	for (i = 0; i < ARRAY_SIZE(orders); i++)
+		madoki_expand_inventory_print_result(m, label, orders[i],
+						     &targets[i]);
+}
+
+int madoki_window_expand_target_inventory_show(struct seq_file *m)
+{
+	pg_data_t *pgdat;
+
+	seq_puts(m, "Madoki window expand target inventory\n");
+	seq_printf(m, "global_scan_limit_pageblocks=%u\n",
+		   MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT);
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			mz->window_expand_inventory_runs++;
+			mz->window_expand_inventory_nearest_distance = 0;
+			seq_printf(m, "node=%d zone=%s initialized=%u\n",
+				   zone_to_nid(zone), zone->name,
+				   mz->initialized);
+			if (!mz->initialized || mz->window_empty) {
+				seq_puts(m, "  window: empty\n");
+				spin_unlock(mz->lock);
+				spin_unlock_irqrestore(&zone->lock, flags);
+				continue;
+			}
+			seq_printf(m,
+				   "  window: left_pb=%u right_pb=%u nr_pageblocks=%u\n",
+				   mz->window_left_pb, mz->window_right_pb,
+				   mz->nr_pageblocks);
+			madoki_expand_inventory_scan_side_locked(m, zone, mz,
+								 "left", true);
+			madoki_expand_inventory_scan_side_locked(m, zone, mz,
+								 "right", false);
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+		}
+	}
+
+	return 0;
 }
 
 static void
@@ -6269,6 +7041,9 @@ get_page_from_free_area_prefer_madoki_bulk(struct zone *zone,
 	bool first_in_window = false;
 	bool saw_in_window = false;
 	bool saw_unselectable = false;
+	bool reselect_after_invalidate = false;
+	u32 invalidated_start_pb = 0;
+	u32 invalidated_end_pb = 0;
 	enum madoki_bulk_candidate_reject reject = MADOKI_BULK_REJECT_NONE;
 	unsigned int scanned = 0;
 
@@ -6288,8 +7063,16 @@ get_page_from_free_area_prefer_madoki_bulk(struct zone *zone,
 	madoki_shrink_window_locked(zone, mz);
 	madoki_note_bulk_madoki_refill_attempt(mz);
 	mz->bulk_extent_select_attempt++;
+	if (mz->bulk_madoki_last_invalidated_valid) {
+		reselect_after_invalidate = true;
+		invalidated_start_pb = mz->bulk_madoki_last_invalidated_start_pb;
+		invalidated_end_pb = mz->bulk_madoki_last_invalidated_end_pb;
+		mz->bulk_extent_reselect_after_invalidate++;
+	}
 	if (madoki_window_is_empty(mz)) {
 		mz->bulk_extent_select_none++;
+		if (reselect_after_invalidate)
+			mz->bulk_extent_reselect_failed++;
 		madoki_note_bulk_madoki_refill_no_candidate(mz,
 					MADOKI_BULK_FAIL_WINDOW_EMPTY);
 		if (pick)
@@ -6334,6 +7117,18 @@ get_page_from_free_area_prefer_madoki_bulk(struct zone *zone,
 								      start_pb,
 								      end_pb,
 								      &reject)) {
+			if (reselect_after_invalidate) {
+				if (madoki_bulk_range_overlaps(start_pb, end_pb,
+							       invalidated_start_pb,
+							       invalidated_end_pb)) {
+					mz->bulk_extent_reselect_failed++;
+					mz->bulk_extent_selected_invalidated++;
+					mz->bulk_extent_invalidated_still_selectable++;
+				} else {
+					mz->bulk_extent_reselect_success++;
+					mz->bulk_madoki_last_invalidated_valid = false;
+				}
+			}
 			if (pick) {
 				madoki_free_page_pick_set(pick, page, start_pb,
 							  end_pb, order,
@@ -6343,6 +7138,9 @@ get_page_from_free_area_prefer_madoki_bulk(struct zone *zone,
 			}
 			madoki_note_bulk_extent_select_success_locked(mz,
 					start_pb, end_pb, order);
+			madoki_bulk_consume_selected_range_locked(mz,
+								  start_pb,
+								  end_pb);
 			spin_unlock(mz->lock);
 			return page;
 		}
@@ -6394,6 +7192,8 @@ next:
 		madoki_note_bulk_madoki_refill_no_candidate(mz,
 					MADOKI_BULK_FAIL_UNKNOWN);
 	}
+	if (reselect_after_invalidate)
+		mz->bulk_extent_reselect_failed++;
 	if (pick)
 		pick->madoki_preferred_failed = true;
 	spin_unlock(mz->lock);
@@ -14289,26 +15089,30 @@ madoki_pageblock_fully_free_movable_locked(struct zone *zone,
 
 static unsigned long
 madoki_window_internal_refresh_zone(struct zone *zone,
-				    unsigned long *remaining_budget)
+				    unsigned long *remaining_scan_budget,
+				    unsigned long *remaining_adopt_budget)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
 	unsigned long cursor_pfn, window_start_pfn, window_end_pfn;
 	unsigned long ignored_pfn;
 	unsigned long refresh_cursor;
-	unsigned long scan_limit, scanned = 0;
+	unsigned long scan_limit, scanned = 0, window_pageblocks;
 	unsigned long reprotected_total = 0;
 	bool saw_candidate = false;
+	bool wrapped = false;
 	u32 left_pb, right_pb, pb;
 
 	spin_lock_irqsave(mz->lock, flags);
 	mz->window_internal_refresh_attempts++;
 	madoki_note_adopt_source_locked(mz, MADOKI_ADOPT_SOURCE_REFRESH);
-	if (!mz->initialized || mz->window_empty || !*remaining_budget) {
-		if (!*remaining_budget)
+	if (!mz->initialized || mz->window_empty || !*remaining_scan_budget) {
+		if (!*remaining_scan_budget) {
+			mz->window_internal_refresh_scan_budget_exhausted++;
 			mz->window_internal_refresh_budget_exhausted++;
-		else
+		} else {
 			mz->window_internal_refresh_no_candidate++;
+		}
 		spin_unlock_irqrestore(mz->lock, flags);
 		return 0;
 	}
@@ -14330,58 +15134,60 @@ madoki_window_internal_refresh_zone(struct zone *zone,
 	if (pb < left_pb || pb > right_pb)
 		pb = left_pb;
 
-	scan_limit = DIV_ROUND_UP(*remaining_budget, pageblock_nr_pages);
-	if (!scan_limit)
-		scan_limit = 1;
-	scan_limit = min_t(unsigned long, scan_limit,
-			   right_pb - left_pb + 1);
-	scan_limit = min_t(unsigned long, scan_limit,
-			   MADOKI_WINDOW_INTERNAL_REFRESH_PAGEBLOCKS);
+	window_pageblocks = right_pb - left_pb + 1;
+	scan_limit = min_t(unsigned long, *remaining_scan_budget,
+			   window_pageblocks);
 	spin_unlock_irqrestore(mz->lock, flags);
 
-	while (*remaining_budget && scanned < scan_limit) {
+	while (*remaining_scan_budget && scanned < scan_limit) {
 		unsigned long before, reprotected;
 		bool candidate;
 
-		if (pb > right_pb)
+		if (pb > right_pb) {
 			pb = left_pb;
+			wrapped = true;
+		}
 
 		spin_lock_irqsave(&zone->lock, flags);
 		spin_lock(mz->lock);
 		mz->window_internal_refresh_scan_pageblocks++;
+		mz->window_internal_refresh_scan_coverage_pageblocks++;
 		candidate = madoki_pageblock_fully_free_movable_locked(zone, mz,
 								       pb);
 		if (candidate) {
 			saw_candidate = true;
 			mz->window_internal_refresh_seen_free_movable++;
 			madoki_note_adopt_candidate_locked(mz, 1, false);
-			before = mz->window_pageblock_guard_reprotect_success;
-			madoki_pageblock_guard_reprotect_one_locked(zone, mz, pb,
-								    false);
-			reprotected =
-				mz->window_pageblock_guard_reprotect_success -
-				before;
-			if (reprotected) {
-				mz->window_internal_refresh_reprotect_success +=
-					reprotected;
-				mz->window_internal_refresh_extent_dirty +=
-					reprotected;
-				reprotected_total += reprotected;
-				madoki_note_adopt_reprotect_locked(mz,
-								   reprotected,
-								   0);
+			if (*remaining_adopt_budget) {
+				(*remaining_adopt_budget)--;
+				before = mz->window_pageblock_guard_reprotect_success;
+				madoki_pageblock_guard_reprotect_one_locked(zone,
+									    mz, pb,
+									    false);
+				reprotected =
+					mz->window_pageblock_guard_reprotect_success -
+					before;
+				if (reprotected) {
+					mz->window_internal_refresh_reprotect_success +=
+						reprotected;
+					mz->window_internal_refresh_extent_dirty +=
+						reprotected;
+					reprotected_total += reprotected;
+					madoki_note_adopt_reprotect_locked(mz,
+									   reprotected,
+									   0);
+				} else {
+					mz->window_internal_refresh_reprotect_failed++;
+					madoki_note_adopt_reprotect_locked(mz, 0, 1);
+				}
 			} else {
-				mz->window_internal_refresh_reprotect_failed++;
-				madoki_note_adopt_reprotect_locked(mz, 0, 1);
+				mz->window_internal_refresh_adopt_budget_exhausted++;
 			}
 		}
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
 
-		if (*remaining_budget > pageblock_nr_pages)
-			*remaining_budget -= pageblock_nr_pages;
-		else
-			*remaining_budget = 0;
+		(*remaining_scan_budget)--;
 		scanned++;
 		pb++;
 		cond_resched();
@@ -14390,8 +15196,14 @@ madoki_window_internal_refresh_zone(struct zone *zone,
 	spin_lock_irqsave(mz->lock, flags);
 	if (!saw_candidate)
 		mz->window_internal_refresh_no_candidate++;
-	if (!*remaining_budget)
+	if (scanned >= window_pageblocks)
+		mz->window_internal_refresh_full_scans++;
+	if (wrapped)
+		mz->window_internal_refresh_cursor_wraps++;
+	if (!*remaining_scan_budget && scanned < window_pageblocks) {
+		mz->window_internal_refresh_scan_budget_exhausted++;
 		mz->window_internal_refresh_budget_exhausted++;
+	}
 	if (mz->initialized && !mz->window_empty) {
 		if (pb > mz->window_right_pb)
 			pb = mz->window_left_pb;
@@ -14402,8 +15214,11 @@ madoki_window_internal_refresh_zone(struct zone *zone,
 
 	if (reprotected_total && !madoki_rebuild_intervals_if_dirty(mz)) {
 		spin_lock_irqsave(mz->lock, flags);
-		if (mz->initialized)
+		if (mz->initialized) {
 			mz->window_adopt_extent_visible += reprotected_total;
+			mz->window_internal_refresh_extent_visible +=
+				reprotected_total;
+		}
 		spin_unlock_irqrestore(mz->lock, flags);
 	}
 
@@ -14633,13 +15448,17 @@ out:
 
 int madoki_window_internal_refresh_once(void)
 {
-	unsigned long budget;
+	unsigned long scan_budget;
+	unsigned long adopt_budget;
 	pg_data_t *pgdat;
 
-	budget = min_t(unsigned long,
-		       READ_ONCE(madoki_window_movable_evict_budget_pages),
-		       MADOKI_WINDOW_MOVABLE_EVICT_MAX_BUDGET_PAGES);
-	if (!budget)
+	scan_budget = min_t(unsigned long,
+			    READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks),
+			    MADOKI_WINDOW_INTERNAL_REFRESH_SCAN_MAX_PAGEBLOCKS);
+	adopt_budget = min_t(unsigned long,
+			     READ_ONCE(madoki_window_internal_refresh_adopt_budget_pageblocks),
+			     MADOKI_WINDOW_INTERNAL_REFRESH_ADOPT_MAX_PAGEBLOCKS);
+	if (!scan_budget)
 		return 0;
 
 	mutex_lock(&madoki_window_movable_evict_mutex);
@@ -14651,8 +15470,9 @@ int madoki_window_internal_refresh_once(void)
 			if (!madoki_managed_zone(zone))
 				continue;
 
-			madoki_window_internal_refresh_zone(zone, &budget);
-			if (!budget)
+			madoki_window_internal_refresh_zone(zone, &scan_budget,
+							    &adopt_budget);
+			if (!scan_budget)
 				goto out;
 		}
 	}
