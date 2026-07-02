@@ -2702,7 +2702,7 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_expand_right_buddy_end_pb,
 		   mz->test_seed_expand_right_right_before);
 	seq_printf(m,
-		   "  test_seed_append_right: attempted=%lu success=%lu failed=%lu existing_window=[%u,%u] target_pb=%u target_pfn=[%lu,%lu) buddy_order=%u buddy_pb=[%u,%u] blocks_before=%lu extents_before=%lu target_clean_movable=%lu has_contained_buddy=%lu\n",
+		   "  test_seed_append_right: attempted=%lu success=%lu failed=%lu existing_window=[%u,%u] target_pb=%u target_pfn=[%lu,%lu) buddy_order=%u buddy_pb=[%u,%u] second_target_pb=%u second_target_pfn=[%lu,%lu) second_buddy_order=%u second_buddy_pb=[%u,%u] blocks_before=%lu extents_before=%lu target_clean_movable=%lu has_contained_buddy=%lu second_target_clean_movable=%lu second_has_contained_buddy=%lu two_targets=%lu\n",
 		   mz->test_seed_append_right_attempted,
 		   mz->test_seed_append_right_success,
 		   mz->test_seed_append_right_failed,
@@ -2714,10 +2714,19 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_append_right_buddy_order,
 		   mz->test_seed_append_right_buddy_start_pb,
 		   mz->test_seed_append_right_buddy_end_pb,
+		   mz->test_seed_append_right_second_target_pb,
+		   mz->test_seed_append_right_second_target_start_pfn,
+		   mz->test_seed_append_right_second_target_end_pfn,
+		   mz->test_seed_append_right_second_buddy_order,
+		   mz->test_seed_append_right_second_buddy_start_pb,
+		   mz->test_seed_append_right_second_buddy_end_pb,
 		   mz->test_seed_append_right_blocks_before,
 		   mz->test_seed_append_right_extents_before,
 		   mz->test_seed_append_right_target_clean_movable,
-		   mz->test_seed_append_right_has_contained_buddy);
+		   mz->test_seed_append_right_has_contained_buddy,
+		   mz->test_seed_append_right_second_target_clean_movable,
+		   mz->test_seed_append_right_second_has_contained_buddy,
+		   mz->test_seed_append_right_two_targets);
 	seq_printf(m,
 		   "  last_expand_selected: target_pb=%u target_pfn=[%lu,%lu) requested_order=%u selected_order=%u buddy_order=%u buddy_pb=[%u,%u] selected_pb=[%u,%u] selected_pfn=[%lu,%lu) right_before=%u right_after=%u alloc_pfn=%lu alloc_in_target=%u event_seq=%lu trigger_phase=%u workload_success=%lu debug_success=%lu\n",
 		   mz->window_expand_last_target_pb,
@@ -2740,6 +2749,20 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_last_trigger_phase,
 		   mz->window_expand_success_workload_phase,
 		   mz->window_expand_success_debug_trigger_phase);
+	seq_printf(m,
+		   "  expanded_supply: seen=%lu remaining_pages_attached=%lu consumed=%lu allocated_from_metadata=%lu allocated_from_previous=%lu previous_pb=[%u,%u] last_consumed_pb=[%u,%u] bulk_attempted=%lu bulk_success=%lu bulk_pages=%lu\n",
+		   mz->expanded_block_supply_seen,
+		   mz->window_expand_remaining_pages_attached,
+		   mz->expanded_block_supply_consumed,
+		   mz->allocated_from_expanded_metadata,
+		   mz->allocated_from_previous_expand_supply,
+		   mz->window_expand_previous_supply_start_pb,
+		   mz->window_expand_previous_supply_end_pb,
+		   mz->window_expand_last_consumed_supply_start_pb,
+		   mz->window_expand_last_consumed_supply_end_pb,
+		   mz->bulk_refill_from_expanded_block_attempted,
+		   mz->bulk_refill_from_expanded_block_success,
+		   mz->bulk_refill_from_expanded_block_pages);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -4258,6 +4281,30 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_expand_old_metadata_preserved);
 	seq_printf(m, "    window_expand_new_target_metadata_attached: %lu\n",
 		   mz->window_expand_new_target_metadata_attached);
+	seq_printf(m, "    window_expand_remaining_pages_attached: %lu\n",
+		   mz->window_expand_remaining_pages_attached);
+	seq_printf(m, "    expanded_block_supply_seen: %lu\n",
+		   mz->expanded_block_supply_seen);
+	seq_printf(m, "    expanded_block_supply_consumed: %lu\n",
+		   mz->expanded_block_supply_consumed);
+	seq_printf(m, "    allocated_from_expanded_metadata: %lu\n",
+		   mz->allocated_from_expanded_metadata);
+	seq_printf(m, "    allocated_from_previous_expand_supply: %lu\n",
+		   mz->allocated_from_previous_expand_supply);
+	seq_printf(m, "    bulk_refill_from_expanded_block_attempted: %lu\n",
+		   mz->bulk_refill_from_expanded_block_attempted);
+	seq_printf(m, "    bulk_refill_from_expanded_block_success: %lu\n",
+		   mz->bulk_refill_from_expanded_block_success);
+	seq_printf(m, "    bulk_refill_from_expanded_block_pages: %lu\n",
+		   mz->bulk_refill_from_expanded_block_pages);
+	seq_printf(m, "    window_expand_previous_supply_start_pb: %u\n",
+		   mz->window_expand_previous_supply_start_pb);
+	seq_printf(m, "    window_expand_previous_supply_end_pb: %u\n",
+		   mz->window_expand_previous_supply_end_pb);
+	seq_printf(m, "    window_expand_last_consumed_supply_start_pb: %u\n",
+		   mz->window_expand_last_consumed_supply_start_pb);
+	seq_printf(m, "    window_expand_last_consumed_supply_end_pb: %u\n",
+		   mz->window_expand_last_consumed_supply_end_pb);
 	seq_printf(m, "    window_expand_last_target_pb: %u\n",
 		   mz->window_expand_last_target_pb);
 	seq_printf(m, "    window_expand_last_buddy_order: %u\n",
@@ -4392,6 +4439,24 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_append_right_target_clean_movable);
 	seq_printf(m, "    test_seed_append_right_has_contained_buddy: %lu\n",
 		   mz->test_seed_append_right_has_contained_buddy);
+	seq_printf(m, "    test_seed_append_right_second_target_pb: %u\n",
+		   mz->test_seed_append_right_second_target_pb);
+	seq_printf(m, "    test_seed_append_right_second_buddy_order: %u\n",
+		   mz->test_seed_append_right_second_buddy_order);
+	seq_printf(m, "    test_seed_append_right_second_buddy_start_pb: %u\n",
+		   mz->test_seed_append_right_second_buddy_start_pb);
+	seq_printf(m, "    test_seed_append_right_second_buddy_end_pb: %u\n",
+		   mz->test_seed_append_right_second_buddy_end_pb);
+	seq_printf(m, "    test_seed_append_right_second_target_start_pfn: %lu\n",
+		   mz->test_seed_append_right_second_target_start_pfn);
+	seq_printf(m, "    test_seed_append_right_second_target_end_pfn: %lu\n",
+		   mz->test_seed_append_right_second_target_end_pfn);
+	seq_printf(m, "    test_seed_append_right_second_target_clean_movable: %lu\n",
+		   mz->test_seed_append_right_second_target_clean_movable);
+	seq_printf(m, "    test_seed_append_right_second_has_contained_buddy: %lu\n",
+		   mz->test_seed_append_right_second_has_contained_buddy);
+	seq_printf(m, "    test_seed_append_right_two_targets: %lu\n",
+		   mz->test_seed_append_right_two_targets);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -5410,6 +5475,36 @@ madoki_window_expand_debug_trigger_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_window_expand_reuse_previous_supply_once_write(struct file *file,
+						      const char __user *buf,
+						      size_t count,
+						      loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_expand_reuse_previous_supply_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_expand_reuse_previous_supply_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_expand_reuse_previous_supply_once_write,
+	.llseek = noop_llseek,
+};
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -5591,6 +5686,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_expand_debug_trigger_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_debug_trigger_once_fops);
+	debugfs_create_file("window_expand_reuse_previous_supply_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_expand_reuse_previous_supply_once_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);

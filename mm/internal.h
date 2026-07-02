@@ -125,6 +125,7 @@ int madoki_window_expand_boundary_drain_once(void);
 int madoki_window_expand_boundary_thp_drain_once(void);
 int madoki_window_expand_boundary_consume_once(void);
 int madoki_window_expand_debug_trigger_once(void);
+int madoki_window_expand_reuse_previous_supply_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -256,6 +257,11 @@ static inline int madoki_window_expand_boundary_consume_once(void)
 }
 
 static inline int madoki_window_expand_debug_trigger_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_window_expand_reuse_previous_supply_once(void)
 {
 	return -EOPNOTSUPP;
 }

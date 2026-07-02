@@ -1584,6 +1584,30 @@ struct madoki_zone {
 	/* #73H: append expansion preserved pre-existing metadata supply. */
 	unsigned long window_expand_new_target_metadata_attached;
 	/* #73H: append expansion attached metadata to the new target. */
+	unsigned long window_expand_remaining_pages_attached;
+	/* #73I: residual free pages visible after expanded metadata attach. */
+	unsigned long expanded_block_supply_seen;
+	/* #73I: expanded pageblock retained reusable free supply. */
+	unsigned long expanded_block_supply_consumed;
+	/* #73I: later allocation consumed supply from an expanded pageblock. */
+	unsigned long allocated_from_expanded_metadata;
+	/* #73I: allocation came from metadata attached by expansion. */
+	unsigned long allocated_from_previous_expand_supply;
+	/* #73I: allocation came from the most recently recorded expanded supply. */
+	unsigned long bulk_refill_from_expanded_block_attempted;
+	/* #73I: explicit refill attempts against expanded supply. */
+	unsigned long bulk_refill_from_expanded_block_success;
+	/* #73I: explicit refill successes against expanded supply. */
+	unsigned long bulk_refill_from_expanded_block_pages;
+	/* #73I: pages consumed by explicit refill from expanded supply. */
+	u32 window_expand_previous_supply_start_pb;
+	/* #73I: first pageblock of latest expanded supply with residual pages. */
+	u32 window_expand_previous_supply_end_pb;
+	/* #73I: last pageblock of latest expanded supply with residual pages. */
+	u32 window_expand_last_consumed_supply_start_pb;
+	/* #73I: first pageblock of latest expanded supply consumption. */
+	u32 window_expand_last_consumed_supply_end_pb;
+	/* #73I: last pageblock of latest expanded supply consumption. */
 	u32 window_expand_last_target_pb;
 	/* #73G: most recent selected expansion target pageblock. */
 	u32 window_expand_last_buddy_order;
@@ -1718,6 +1742,24 @@ struct madoki_zone {
 	/* #73H: seeded append target verified clean MOVABLE. */
 	unsigned long test_seed_append_right_has_contained_buddy;
 	/* #73H: seeded append target had a contained MOVABLE buddy. */
+	u32 test_seed_append_right_second_target_pb;
+	/* #73I: second seeded append target immediately after the first. */
+	u32 test_seed_append_right_second_buddy_order;
+	/* #73I: second seeded target contained MOVABLE buddy order. */
+	u32 test_seed_append_right_second_buddy_start_pb;
+	/* #73I: second seeded contained buddy start pageblock. */
+	u32 test_seed_append_right_second_buddy_end_pb;
+	/* #73I: second seeded contained buddy end pageblock. */
+	unsigned long test_seed_append_right_second_target_start_pfn;
+	/* #73I: second seeded append target start PFN. */
+	unsigned long test_seed_append_right_second_target_end_pfn;
+	/* #73I: second seeded append target end PFN. */
+	unsigned long test_seed_append_right_second_target_clean_movable;
+	/* #73I: second seeded append target verified clean MOVABLE. */
+	unsigned long test_seed_append_right_second_has_contained_buddy;
+	/* #73I: second seeded append target had a contained MOVABLE buddy. */
+	unsigned long test_seed_append_right_two_targets;
+	/* #73I: seed installed two consecutive clean right targets. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
