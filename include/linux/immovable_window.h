@@ -1825,6 +1825,90 @@ struct madoki_zone {
 	/* #73A: shrink operations that removed at least one left boundary block. */
 	unsigned long window_shrink_right_success;
 	/* #73A: shrink operations that removed at least one right boundary block. */
+	unsigned long window_shrink_attempted;
+	/* #73J: validation-controlled conservative shrink attempts. */
+	unsigned long window_shrink_right_attempted;
+	/* #73J: validation-controlled right-edge shrink attempts. */
+	unsigned long window_shrink_refused_uncertain;
+	/* #73J: conservative shrink refusals for uncertain classification. */
+	unsigned long window_shrink_refused_live_metadata;
+	/* #73J: shrink refused while right edge still had hard metadata. */
+	unsigned long window_shrink_refused_live_immovable;
+	/* #73J: shrink refused while right edge had immovable pages. */
+	unsigned long window_shrink_refused_unknown_page;
+	/* #73J: shrink refused due to unknown/unsafe page classification. */
+	unsigned long window_shrink_extent_update_success;
+	/* #73J: right shrink updated window/extent metadata consistently. */
+	unsigned long window_shrink_extent_update_failed;
+	/* #73J: right shrink failed metadata/window consistency update. */
+	unsigned long window_shrink_removed_block_seen;
+	/* #73J: right shrink removed an explicitly released pageblock. */
+	unsigned long window_shrink_removed_block_reused_as_metadata;
+	/* #73J: removed block still appeared as hard metadata after shrink. */
+	unsigned long window_shrink_stale_after_shrink;
+	/* #73J: post-shrink check observed stale interval state. */
+	unsigned long window_shrink_blocks_covered_after_shrink;
+	/* #73J: metadata pageblocks counted after the most recent shrink. */
+	unsigned long window_shrink_release_right_attempted;
+	/* #73J: validation releases of right-edge expanded metadata. */
+	unsigned long window_shrink_release_right_success;
+	/* #73J: right-edge release returned a fully free block to MOVABLE. */
+	unsigned long window_shrink_release_right_failed;
+	/* #73J: right-edge release was refused or failed. */
+	u32 window_shrink_last_right_before;
+	/* #73J: right boundary before the most recent right shrink. */
+	u32 window_shrink_last_right_after;
+	/* #73J: right boundary after the most recent right shrink. */
+	u32 window_shrink_last_removed_pb;
+	/* #73J: pageblock removed by the most recent right shrink. */
+	u32 window_shrink_last_released_pb;
+	/* #73J: pageblock released before right shrink. */
+	unsigned long movable_page_seen;
+	/* #73J: movable pages seen by live pageblock classifier. */
+	unsigned long movable_page_excluded_from_immovable_window;
+	/* #73J: movable pages excluded from hard immovable accounting. */
+	unsigned long movable_only_pageblock_seen;
+	/* #73J: pageblocks with movable pages and no hard immovable pages. */
+	unsigned long movable_only_pageblock_excluded;
+	/* #73J: movable-only pageblocks excluded from hard blockers. */
+	unsigned long unknown_page_seen;
+	/* #73J: unknown/unsafe pages seen by classifier. */
+	unsigned long unknown_page_blocks_shrink;
+	/* #73J: pageblocks where unknown pages block shrink. */
+	unsigned long immovable_page_seen;
+	/* #73J: hard immovable/unsafe pages seen by classifier. */
+	unsigned long immovable_page_blocks_shrink;
+	/* #73J: pageblocks where hard immovable pages block shrink. */
+	unsigned long free_page_seen;
+	/* #73J: free pages seen by classifier. */
+	unsigned long free_page_nonblocking_seen;
+	/* #73J: free pages counted as nonblocking for shrink. */
+	u32 movable_exclusion_last_pb;
+	/* #73J: most recent pageblock classified for movable exclusion. */
+	unsigned long movable_exclusion_last_free_pages;
+	unsigned long movable_exclusion_last_movable_pages;
+	unsigned long movable_exclusion_last_immovable_pages;
+	unsigned long movable_exclusion_last_unknown_pages;
+	unsigned long migration_dryrun_attempted;
+	/* #73J: migration direction dry-run attempts. */
+	unsigned long migration_dryrun_success;
+	/* #73J: dry-run plans with a safe outside-window destination. */
+	unsigned long migration_dryrun_no_destination;
+	/* #73J: dry-run plans blocked by no safe destination. */
+	unsigned long migration_dryrun_source_movable_pages;
+	/* #73J: movable pages in dry-run source pageblocks. */
+	unsigned long migration_dryrun_dest_outside_window;
+	/* #73J: dry-run destinations selected outside the Madoki window. */
+	unsigned long migration_dryrun_dest_inside_window_rejected;
+	/* #73J: candidate destinations rejected because they were inside window. */
+	unsigned long migration_required_for_shrink;
+	/* #73J: shrink would require migrating movable pages first. */
+	unsigned long migration_not_attempted_in_73J;
+	/* #73J: real page migration intentionally not attempted. */
+	u32 migration_dryrun_last_source_pb;
+	/* #73J: source pageblock selected by latest migration dry-run. */
+	u32 migration_dryrun_last_dest_pb;
+	/* #73J: destination pageblock selected by latest migration dry-run. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;

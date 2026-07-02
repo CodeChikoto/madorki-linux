@@ -2763,6 +2763,48 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->bulk_refill_from_expanded_block_attempted,
 		   mz->bulk_refill_from_expanded_block_success,
 		   mz->bulk_refill_from_expanded_block_pages);
+	seq_printf(m,
+		   "  shrink_73j: attempted=%lu right_attempted=%lu success=%lu right_success=%lu release_attempted=%lu release_success=%lu release_failed=%lu last_right=%u->%u removed_pb=%u released_pb=%u blocks_after=%lu stale_after=%lu removed_reused_metadata=%lu\n",
+		   mz->window_shrink_attempted,
+		   mz->window_shrink_right_attempted,
+		   mz->window_shrink_success,
+		   mz->window_shrink_right_success,
+		   mz->window_shrink_release_right_attempted,
+		   mz->window_shrink_release_right_success,
+		   mz->window_shrink_release_right_failed,
+		   mz->window_shrink_last_right_before,
+		   mz->window_shrink_last_right_after,
+		   mz->window_shrink_last_removed_pb,
+		   mz->window_shrink_last_released_pb,
+		   mz->window_shrink_blocks_covered_after_shrink,
+		   mz->window_shrink_stale_after_shrink,
+		   mz->window_shrink_removed_block_reused_as_metadata);
+	seq_printf(m,
+		   "  movable_exclusion_73j: movable_pages=%lu excluded_pages=%lu movable_only_seen=%lu movable_only_excluded=%lu unknown_pages=%lu immovable_pages=%lu free_pages=%lu last_pb=%u last_counts free=%lu movable=%lu immovable=%lu unknown=%lu\n",
+		   mz->movable_page_seen,
+		   mz->movable_page_excluded_from_immovable_window,
+		   mz->movable_only_pageblock_seen,
+		   mz->movable_only_pageblock_excluded,
+		   mz->unknown_page_seen,
+		   mz->immovable_page_seen,
+		   mz->free_page_seen,
+		   mz->movable_exclusion_last_pb,
+		   mz->movable_exclusion_last_free_pages,
+		   mz->movable_exclusion_last_movable_pages,
+		   mz->movable_exclusion_last_immovable_pages,
+		   mz->movable_exclusion_last_unknown_pages);
+	seq_printf(m,
+		   "  migration_dryrun_73j: attempted=%lu success=%lu no_destination=%lu source_movable_pages=%lu dest_outside_window=%lu dest_inside_window_rejected=%lu migration_required_for_shrink=%lu real_migration_not_attempted=%lu source_pb=%u dest_pb=%u\n",
+		   mz->migration_dryrun_attempted,
+		   mz->migration_dryrun_success,
+		   mz->migration_dryrun_no_destination,
+		   mz->migration_dryrun_source_movable_pages,
+		   mz->migration_dryrun_dest_outside_window,
+		   mz->migration_dryrun_dest_inside_window_rejected,
+		   mz->migration_required_for_shrink,
+		   mz->migration_not_attempted_in_73J,
+		   mz->migration_dryrun_last_source_pb,
+		   mz->migration_dryrun_last_dest_pb);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -4533,6 +4575,94 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_shrink_left_success);
 	seq_printf(m, "    window_shrink_right_success: %lu\n",
 		   mz->window_shrink_right_success);
+	seq_printf(m, "    window_shrink_attempted: %lu\n",
+		   mz->window_shrink_attempted);
+	seq_printf(m, "    window_shrink_right_attempted: %lu\n",
+		   mz->window_shrink_right_attempted);
+	seq_printf(m, "    window_shrink_refused_uncertain: %lu\n",
+		   mz->window_shrink_refused_uncertain);
+	seq_printf(m, "    window_shrink_refused_live_metadata: %lu\n",
+		   mz->window_shrink_refused_live_metadata);
+	seq_printf(m, "    window_shrink_refused_live_immovable: %lu\n",
+		   mz->window_shrink_refused_live_immovable);
+	seq_printf(m, "    window_shrink_refused_unknown_page: %lu\n",
+		   mz->window_shrink_refused_unknown_page);
+	seq_printf(m, "    window_shrink_extent_update_success: %lu\n",
+		   mz->window_shrink_extent_update_success);
+	seq_printf(m, "    window_shrink_extent_update_failed: %lu\n",
+		   mz->window_shrink_extent_update_failed);
+	seq_printf(m, "    window_shrink_removed_block_seen: %lu\n",
+		   mz->window_shrink_removed_block_seen);
+	seq_printf(m, "    window_shrink_removed_block_reused_as_metadata: %lu\n",
+		   mz->window_shrink_removed_block_reused_as_metadata);
+	seq_printf(m, "    window_shrink_stale_after_shrink: %lu\n",
+		   mz->window_shrink_stale_after_shrink);
+	seq_printf(m, "    window_shrink_blocks_covered_after_shrink: %lu\n",
+		   mz->window_shrink_blocks_covered_after_shrink);
+	seq_printf(m, "    window_shrink_release_right_attempted: %lu\n",
+		   mz->window_shrink_release_right_attempted);
+	seq_printf(m, "    window_shrink_release_right_success: %lu\n",
+		   mz->window_shrink_release_right_success);
+	seq_printf(m, "    window_shrink_release_right_failed: %lu\n",
+		   mz->window_shrink_release_right_failed);
+	seq_printf(m, "    window_shrink_last_right_before: %u\n",
+		   mz->window_shrink_last_right_before);
+	seq_printf(m, "    window_shrink_last_right_after: %u\n",
+		   mz->window_shrink_last_right_after);
+	seq_printf(m, "    window_shrink_last_removed_pb: %u\n",
+		   mz->window_shrink_last_removed_pb);
+	seq_printf(m, "    window_shrink_last_released_pb: %u\n",
+		   mz->window_shrink_last_released_pb);
+	seq_printf(m, "    movable_page_seen: %lu\n",
+		   mz->movable_page_seen);
+	seq_printf(m, "    movable_page_excluded_from_immovable_window: %lu\n",
+		   mz->movable_page_excluded_from_immovable_window);
+	seq_printf(m, "    movable_only_pageblock_seen: %lu\n",
+		   mz->movable_only_pageblock_seen);
+	seq_printf(m, "    movable_only_pageblock_excluded: %lu\n",
+		   mz->movable_only_pageblock_excluded);
+	seq_printf(m, "    unknown_page_seen: %lu\n",
+		   mz->unknown_page_seen);
+	seq_printf(m, "    unknown_page_blocks_shrink: %lu\n",
+		   mz->unknown_page_blocks_shrink);
+	seq_printf(m, "    immovable_page_seen: %lu\n",
+		   mz->immovable_page_seen);
+	seq_printf(m, "    immovable_page_blocks_shrink: %lu\n",
+		   mz->immovable_page_blocks_shrink);
+	seq_printf(m, "    free_page_seen: %lu\n",
+		   mz->free_page_seen);
+	seq_printf(m, "    free_page_nonblocking_seen: %lu\n",
+		   mz->free_page_nonblocking_seen);
+	seq_printf(m, "    movable_exclusion_last_pb: %u\n",
+		   mz->movable_exclusion_last_pb);
+	seq_printf(m, "    movable_exclusion_last_free_pages: %lu\n",
+		   mz->movable_exclusion_last_free_pages);
+	seq_printf(m, "    movable_exclusion_last_movable_pages: %lu\n",
+		   mz->movable_exclusion_last_movable_pages);
+	seq_printf(m, "    movable_exclusion_last_immovable_pages: %lu\n",
+		   mz->movable_exclusion_last_immovable_pages);
+	seq_printf(m, "    movable_exclusion_last_unknown_pages: %lu\n",
+		   mz->movable_exclusion_last_unknown_pages);
+	seq_printf(m, "    migration_dryrun_attempted: %lu\n",
+		   mz->migration_dryrun_attempted);
+	seq_printf(m, "    migration_dryrun_success: %lu\n",
+		   mz->migration_dryrun_success);
+	seq_printf(m, "    migration_dryrun_no_destination: %lu\n",
+		   mz->migration_dryrun_no_destination);
+	seq_printf(m, "    migration_dryrun_source_movable_pages: %lu\n",
+		   mz->migration_dryrun_source_movable_pages);
+	seq_printf(m, "    migration_dryrun_dest_outside_window: %lu\n",
+		   mz->migration_dryrun_dest_outside_window);
+	seq_printf(m, "    migration_dryrun_dest_inside_window_rejected: %lu\n",
+		   mz->migration_dryrun_dest_inside_window_rejected);
+	seq_printf(m, "    migration_required_for_shrink: %lu\n",
+		   mz->migration_required_for_shrink);
+	seq_printf(m, "    migration_not_attempted_in_73J: %lu\n",
+		   mz->migration_not_attempted_in_73J);
+	seq_printf(m, "    migration_dryrun_last_source_pb: %u\n",
+		   mz->migration_dryrun_last_source_pb);
+	seq_printf(m, "    migration_dryrun_last_dest_pb: %u\n",
+		   mz->migration_dryrun_last_dest_pb);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5505,6 +5635,122 @@ madoki_window_expand_reuse_previous_supply_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_window_shrink_release_right_once_write(struct file *file,
+					      const char __user *buf,
+					      size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_shrink_release_right_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_shrink_release_right_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_shrink_release_right_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_window_shrink_right_once_write(struct file *file,
+				      const char __user *buf,
+				      size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_window_shrink_right_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_window_shrink_right_once_fops = {
+	.open = simple_open,
+	.write = madoki_window_shrink_right_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_movable_exclusion_scan_once_write(struct file *file,
+					 const char __user *buf,
+					 size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_movable_exclusion_scan_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_movable_exclusion_scan_once_fops = {
+	.open = simple_open,
+	.write = madoki_movable_exclusion_scan_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_migration_dryrun_once_write(struct file *file,
+				   const char __user *buf,
+				   size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_migration_dryrun_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_migration_dryrun_once_fops = {
+	.open = simple_open,
+	.write = madoki_migration_dryrun_once_write,
+	.llseek = noop_llseek,
+};
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -5689,6 +5935,18 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_expand_reuse_previous_supply_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_expand_reuse_previous_supply_once_fops);
+	debugfs_create_file("window_shrink_release_right_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_shrink_release_right_once_fops);
+	debugfs_create_file("window_shrink_right_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_shrink_right_once_fops);
+	debugfs_create_file("movable_exclusion_scan_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_movable_exclusion_scan_once_fops);
+	debugfs_create_file("migration_dryrun_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_migration_dryrun_once_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);
