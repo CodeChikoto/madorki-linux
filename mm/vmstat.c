@@ -4737,6 +4737,98 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->migration_dryrun_dest_uses_madoki_metadata_rejected);
 	seq_printf(m, "    migration_not_attempted_real: %lu\n",
 		   mz->migration_not_attempted_real);
+	seq_printf(m, "    boundary_migration_attempted: %lu\n",
+		   mz->boundary_migration_attempted);
+	seq_printf(m, "    boundary_migration_success: %lu\n",
+		   mz->boundary_migration_success);
+	seq_printf(m, "    boundary_migration_source_is_current_right: %lu\n",
+		   mz->boundary_migration_source_is_current_right);
+	seq_printf(m, "    boundary_migration_source_not_current_right_rejected: %lu\n",
+		   mz->boundary_migration_source_not_current_right_rejected);
+	seq_printf(m, "    boundary_migration_source_pages_scanned: %lu\n",
+		   mz->boundary_migration_source_pages_scanned);
+	seq_printf(m, "    boundary_migration_source_movable_pages: %lu\n",
+		   mz->boundary_migration_source_movable_pages);
+	seq_printf(m, "    boundary_migration_source_free_pages: %lu\n",
+		   mz->boundary_migration_source_free_pages);
+	seq_printf(m, "    boundary_migration_source_unsafe_pages: %lu\n",
+		   mz->boundary_migration_source_unsafe_pages);
+	seq_printf(m, "    boundary_migration_isolated_pages: %lu\n",
+		   mz->boundary_migration_isolated_pages);
+	seq_printf(m, "    boundary_migration_isolate_failed: %lu\n",
+		   mz->boundary_migration_isolate_failed);
+	seq_printf(m, "    boundary_migration_pages_attempted: %lu\n",
+		   mz->boundary_migration_pages_attempted);
+	seq_printf(m, "    boundary_migration_pages_succeeded: %lu\n",
+		   mz->boundary_migration_pages_succeeded);
+	seq_printf(m, "    boundary_migration_pages_failed: %lu\n",
+		   mz->boundary_migration_pages_failed);
+	seq_printf(m, "    boundary_migration_putback_pages: %lu\n",
+		   mz->boundary_migration_putback_pages);
+	seq_printf(m, "    boundary_migration_left_isolated_pages: %lu\n",
+		   mz->boundary_migration_left_isolated_pages);
+	seq_printf(m, "    boundary_migration_dest_outside_window: %lu\n",
+		   mz->boundary_migration_dest_outside_window);
+	seq_printf(m, "    boundary_migration_dest_inside_window_rejected: %lu\n",
+		   mz->boundary_migration_dest_inside_window_rejected);
+	seq_printf(m, "    boundary_migration_dest_is_source_rejected: %lu\n",
+		   mz->boundary_migration_dest_is_source_rejected);
+	seq_printf(m, "    boundary_migration_dest_madoki_metadata_rejected: %lu\n",
+		   mz->boundary_migration_dest_madoki_metadata_rejected);
+	seq_printf(m, "    boundary_migration_dest_selected_metadata_rejected: %lu\n",
+		   mz->boundary_migration_dest_selected_metadata_rejected);
+	seq_printf(m, "    boundary_migration_dest_no_safe_page: %lu\n",
+		   mz->boundary_migration_dest_no_safe_page);
+	seq_printf(m, "    boundary_migration_source_empty_after: %lu\n",
+		   mz->boundary_migration_source_empty_after);
+	seq_printf(m, "    boundary_migration_source_free_after: %lu\n",
+		   mz->boundary_migration_source_free_after);
+	seq_printf(m, "    boundary_migration_source_still_live_movable_after: %lu\n",
+		   mz->boundary_migration_source_still_live_movable_after);
+	seq_printf(m, "    boundary_migration_no_unknown_after: %lu\n",
+		   mz->boundary_migration_no_unknown_after);
+	seq_printf(m, "    boundary_migration_no_immovable_after: %lu\n",
+		   mz->boundary_migration_no_immovable_after);
+	seq_printf(m, "    boundary_migration_no_metadata_after: %lu\n",
+		   mz->boundary_migration_no_metadata_after);
+	seq_printf(m, "    boundary_migration_last_source_pb: %u\n",
+		   mz->boundary_migration_last_source_pb);
+	seq_printf(m, "    boundary_migration_dest_pb_last: %u\n",
+		   mz->boundary_migration_dest_pb_last);
+	seq_printf(m, "    boundary_migration_dest_pb_min: %u\n",
+		   mz->boundary_migration_dest_pb_min);
+	seq_printf(m, "    boundary_migration_dest_pb_max: %u\n",
+		   mz->boundary_migration_dest_pb_max);
+	seq_printf(m, "    boundary_migration_dest_pbs_seen: %lu\n",
+		   mz->boundary_migration_dest_pbs_seen);
+	seq_printf(m, "    boundary_migration_dest_all_outside_window: %lu\n",
+		   mz->boundary_migration_dest_all_outside_window);
+	seq_printf(m, "    boundary_migration_dest_any_inside_window: %lu\n",
+		   mz->boundary_migration_dest_any_inside_window);
+	seq_printf(m, "    boundary_migration_dest_any_source_pb: %lu\n",
+		   mz->boundary_migration_dest_any_source_pb);
+	seq_printf(m, "    boundary_migration_dest_any_madoki_metadata: %lu\n",
+		   mz->boundary_migration_dest_any_madoki_metadata);
+	seq_printf(m, "    shrink_after_migration_attempted: %lu\n",
+		   mz->shrink_after_migration_attempted);
+	seq_printf(m, "    shrink_after_migration_success: %lu\n",
+		   mz->shrink_after_migration_success);
+	seq_printf(m, "    shrink_after_migration_source_pb: %u\n",
+		   mz->shrink_after_migration_source_pb);
+	seq_printf(m, "    shrink_after_migration_old_right: %u\n",
+		   mz->shrink_after_migration_old_right);
+	seq_printf(m, "    shrink_after_migration_new_right: %u\n",
+		   mz->shrink_after_migration_new_right);
+	seq_printf(m, "    shrink_after_migration_removed_block_no_coverage: %lu\n",
+		   mz->shrink_after_migration_removed_block_no_coverage);
+	seq_printf(m, "    shrink_after_migration_removed_block_no_live_movable: %lu\n",
+		   mz->shrink_after_migration_removed_block_no_live_movable);
+	seq_printf(m, "    shrink_after_migration_removed_block_no_metadata: %lu\n",
+		   mz->shrink_after_migration_removed_block_no_metadata);
+	seq_printf(m, "    shrink_after_migration_stale: %lu\n",
+		   mz->shrink_after_migration_stale);
+	seq_printf(m, "    shrink_after_migration_check_passed: %lu\n",
+		   mz->shrink_after_migration_check_passed);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5854,6 +5946,93 @@ madoki_boundary_movable_seed_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_boundary_real_migration_once_write(struct file *file,
+					  const char __user *buf,
+					  size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_real_migration_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_real_migration_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_real_migration_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_shrink_after_migration_right_once_write(struct file *file,
+					       const char __user *buf,
+					       size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_shrink_after_migration_right_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_shrink_after_migration_right_once_fops = {
+	.open = simple_open,
+	.write = madoki_shrink_after_migration_right_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_boundary_migrate_then_shrink_once_write(struct file *file,
+					       const char __user *buf,
+					       size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_migrate_then_shrink_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_migrate_then_shrink_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_migrate_then_shrink_once_write,
+	.llseek = noop_llseek,
+};
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -6053,6 +6232,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("boundary_movable_seed_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_boundary_movable_seed_once_fops);
+	debugfs_create_file("boundary_real_migration_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_real_migration_once_fops);
+	debugfs_create_file("shrink_after_migration_right_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_shrink_after_migration_right_once_fops);
+	debugfs_create_file("boundary_migrate_then_shrink_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_migrate_then_shrink_once_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);

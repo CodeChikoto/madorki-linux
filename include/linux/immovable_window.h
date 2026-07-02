@@ -1953,6 +1953,98 @@ struct madoki_zone {
 	/* #73K: destination candidates rejected for Madoki metadata/supply. */
 	unsigned long migration_not_attempted_real;
 	/* #73K: real page migration intentionally not attempted. */
+	unsigned long boundary_migration_attempted;
+	/* #73L: bounded real current-right-boundary migration attempts. */
+	unsigned long boundary_migration_success;
+	/* #73L: bounded real migrations that made the boundary shrink-safe. */
+	unsigned long boundary_migration_source_is_current_right;
+	/* #73L: migration source matched the current right boundary. */
+	unsigned long boundary_migration_source_not_current_right_rejected;
+	/* #73L: migration source was rejected for not being current right. */
+	unsigned long boundary_migration_source_pages_scanned;
+	/* #73L: source boundary pages classified for real migration. */
+	unsigned long boundary_migration_source_movable_pages;
+	/* #73L: movable pages found in the source boundary. */
+	unsigned long boundary_migration_source_free_pages;
+	/* #73L: free pages found in the source boundary. */
+	unsigned long boundary_migration_source_unsafe_pages;
+	/* #73L: unsafe/non-movable source pages that block migration. */
+	unsigned long boundary_migration_isolated_pages;
+	/* #73L: source pages isolated for real migration. */
+	unsigned long boundary_migration_isolate_failed;
+	/* #73L: source pages that failed isolation. */
+	unsigned long boundary_migration_pages_attempted;
+	/* #73L: source pages passed to migrate_pages(). */
+	unsigned long boundary_migration_pages_succeeded;
+	/* #73L: source pages migrated successfully. */
+	unsigned long boundary_migration_pages_failed;
+	/* #73L: source pages not migrated successfully. */
+	unsigned long boundary_migration_putback_pages;
+	/* #73L: isolated source pages put back after failure. */
+	unsigned long boundary_migration_left_isolated_pages;
+	/* #73L: source pages left isolated after the helper returned. */
+	unsigned long boundary_migration_dest_outside_window;
+	/* #73L: accepted destination pages outside the current window. */
+	unsigned long boundary_migration_dest_inside_window_rejected;
+	/* #73L: destination candidates rejected for being inside window. */
+	unsigned long boundary_migration_dest_is_source_rejected;
+	/* #73L: destination candidates rejected for matching source. */
+	unsigned long boundary_migration_dest_madoki_metadata_rejected;
+	/* #73L: destination candidates rejected for Madoki metadata. */
+	unsigned long boundary_migration_dest_selected_metadata_rejected;
+	/* #73L: destinations rejected for selected/consumed Madoki supply. */
+	unsigned long boundary_migration_dest_no_safe_page;
+	/* #73L: migration aborted because no safe destination was found. */
+	unsigned long boundary_migration_source_empty_after;
+	/* #73L: source boundary had no live pages after migration. */
+	unsigned long boundary_migration_source_free_after;
+	/* #73L: source boundary was fully free after migration. */
+	unsigned long boundary_migration_source_still_live_movable_after;
+	/* #73L: live movable pages still in source after migration. */
+	unsigned long boundary_migration_no_unknown_after;
+	/* #73L: post-migration source had no unknown pages. */
+	unsigned long boundary_migration_no_immovable_after;
+	/* #73L: post-migration source had no immovable/unsafe pages. */
+	unsigned long boundary_migration_no_metadata_after;
+	/* #73L: post-migration source had no Madoki metadata coverage. */
+	u32 boundary_migration_last_source_pb;
+	/* #73L: latest real migration source pageblock. */
+	u32 boundary_migration_dest_pb_last;
+	/* #73L: most recent accepted destination pageblock. */
+	u32 boundary_migration_dest_pb_min;
+	/* #73L: minimum accepted destination pageblock. */
+	u32 boundary_migration_dest_pb_max;
+	/* #73L: maximum accepted destination pageblock. */
+	unsigned long boundary_migration_dest_pbs_seen;
+	/* #73L: accepted destination pageblock observations. */
+	unsigned long boundary_migration_dest_all_outside_window;
+	/* #73L: migrations whose accepted destinations were all outside. */
+	unsigned long boundary_migration_dest_any_inside_window;
+	/* #73L: accepted destinations observed inside the current window. */
+	unsigned long boundary_migration_dest_any_source_pb;
+	/* #73L: accepted destinations observed in the source pageblock. */
+	unsigned long boundary_migration_dest_any_madoki_metadata;
+	/* #73L: accepted destinations observed on Madoki metadata. */
+	unsigned long shrink_after_migration_attempted;
+	/* #73L: right-shrink attempts after bounded real migration. */
+	unsigned long shrink_after_migration_success;
+	/* #73L: post-migration right shrinks that succeeded. */
+	u32 shrink_after_migration_source_pb;
+	/* #73L: migrated source pageblock used for post-migration shrink. */
+	u32 shrink_after_migration_old_right;
+	/* #73L: right boundary before post-migration shrink. */
+	u32 shrink_after_migration_new_right;
+	/* #73L: right boundary after post-migration shrink. */
+	unsigned long shrink_after_migration_removed_block_no_coverage;
+	/* #73L: removed block had no Madoki coverage. */
+	unsigned long shrink_after_migration_removed_block_no_live_movable;
+	/* #73L: removed block had no live movable pages. */
+	unsigned long shrink_after_migration_removed_block_no_metadata;
+	/* #73L: removed block had no metadata classification. */
+	unsigned long shrink_after_migration_stale;
+	/* #73L: post-migration shrink left stale interval state. */
+	unsigned long shrink_after_migration_check_passed;
+	/* #73L: post-migration shrink rebuild/check completed cleanly. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;
