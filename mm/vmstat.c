@@ -2805,6 +2805,36 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->migration_not_attempted_in_73J,
 		   mz->migration_dryrun_last_source_pb,
 		   mz->migration_dryrun_last_dest_pb);
+	seq_printf(m,
+		   "  shrink_73k: candidate_scanned=%lu empty_success=%lu free_success=%lu seen_movable_nonblocking=%lu pending_migration_movable=%lu refused_live_movable=%lu refused_consumed_supply=%lu removed_no_coverage=%lu live_movable_not_removed=%lu\n",
+		   mz->shrink_candidate_scanned,
+		   mz->shrink_empty_boundary_success,
+		   mz->shrink_free_boundary_success,
+		   mz->shrink_seen_movable_nonblocking,
+		   mz->shrink_pending_migration_movable,
+		   mz->shrink_refused_live_movable_without_migration,
+		   mz->shrink_refused_consumed_supply,
+		   mz->shrink_removed_block_has_no_coverage,
+		   mz->shrink_live_movable_not_removed);
+	seq_printf(m,
+		   "  boundary_movable_73k: seed_attempted=%lu seed_success=%lu seed_failed=%lu left_pb=%u right_pb=%u source_movable_pages=%lu\n",
+		   mz->boundary_movable_seed_attempted,
+		   mz->boundary_movable_seed_success,
+		   mz->boundary_movable_seed_failed,
+		   mz->boundary_movable_seed_left_pb,
+		   mz->boundary_movable_seed_right_pb,
+		   mz->boundary_movable_seed_source_movable_pages);
+	seq_printf(m,
+		   "  boundary_migration_dryrun_73k: attempted=%lu success=%lu source_is_current=%lu source_not_current_rejected=%lu dest_is_source_rejected=%lu dest_metadata_rejected=%lu real_migration_not_attempted=%lu source_pb=%u dest_pb=%u\n",
+		   mz->migration_dryrun_boundary_attempted,
+		   mz->migration_dryrun_boundary_success,
+		   mz->migration_dryrun_source_is_current_boundary,
+		   mz->migration_dryrun_source_not_current_boundary_rejected,
+		   mz->migration_dryrun_dest_is_source_rejected,
+		   mz->migration_dryrun_dest_uses_madoki_metadata_rejected,
+		   mz->migration_not_attempted_real,
+		   mz->migration_dryrun_last_source_pb,
+		   mz->migration_dryrun_last_dest_pb);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -4663,6 +4693,50 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->migration_dryrun_last_source_pb);
 	seq_printf(m, "    migration_dryrun_last_dest_pb: %u\n",
 		   mz->migration_dryrun_last_dest_pb);
+	seq_printf(m, "    shrink_candidate_scanned: %lu\n",
+		   mz->shrink_candidate_scanned);
+	seq_printf(m, "    shrink_empty_boundary_success: %lu\n",
+		   mz->shrink_empty_boundary_success);
+	seq_printf(m, "    shrink_free_boundary_success: %lu\n",
+		   mz->shrink_free_boundary_success);
+	seq_printf(m, "    shrink_seen_movable_nonblocking: %lu\n",
+		   mz->shrink_seen_movable_nonblocking);
+	seq_printf(m, "    shrink_pending_migration_movable: %lu\n",
+		   mz->shrink_pending_migration_movable);
+	seq_printf(m, "    shrink_refused_live_movable_without_migration: %lu\n",
+		   mz->shrink_refused_live_movable_without_migration);
+	seq_printf(m, "    shrink_refused_consumed_supply: %lu\n",
+		   mz->shrink_refused_consumed_supply);
+	seq_printf(m, "    shrink_removed_block_has_no_coverage: %lu\n",
+		   mz->shrink_removed_block_has_no_coverage);
+	seq_printf(m, "    shrink_live_movable_not_removed: %lu\n",
+		   mz->shrink_live_movable_not_removed);
+	seq_printf(m, "    boundary_movable_seed_attempted: %lu\n",
+		   mz->boundary_movable_seed_attempted);
+	seq_printf(m, "    boundary_movable_seed_success: %lu\n",
+		   mz->boundary_movable_seed_success);
+	seq_printf(m, "    boundary_movable_seed_failed: %lu\n",
+		   mz->boundary_movable_seed_failed);
+	seq_printf(m, "    boundary_movable_seed_left_pb: %u\n",
+		   mz->boundary_movable_seed_left_pb);
+	seq_printf(m, "    boundary_movable_seed_right_pb: %u\n",
+		   mz->boundary_movable_seed_right_pb);
+	seq_printf(m, "    boundary_movable_seed_source_movable_pages: %lu\n",
+		   mz->boundary_movable_seed_source_movable_pages);
+	seq_printf(m, "    migration_dryrun_boundary_attempted: %lu\n",
+		   mz->migration_dryrun_boundary_attempted);
+	seq_printf(m, "    migration_dryrun_boundary_success: %lu\n",
+		   mz->migration_dryrun_boundary_success);
+	seq_printf(m, "    migration_dryrun_source_is_current_boundary: %lu\n",
+		   mz->migration_dryrun_source_is_current_boundary);
+	seq_printf(m, "    migration_dryrun_source_not_current_boundary_rejected: %lu\n",
+		   mz->migration_dryrun_source_not_current_boundary_rejected);
+	seq_printf(m, "    migration_dryrun_dest_is_source_rejected: %lu\n",
+		   mz->migration_dryrun_dest_is_source_rejected);
+	seq_printf(m, "    migration_dryrun_dest_uses_madoki_metadata_rejected: %lu\n",
+		   mz->migration_dryrun_dest_uses_madoki_metadata_rejected);
+	seq_printf(m, "    migration_not_attempted_real: %lu\n",
+		   mz->migration_not_attempted_real);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5751,6 +5825,35 @@ madoki_migration_dryrun_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_boundary_movable_seed_once_write(struct file *file,
+					const char __user *buf,
+					size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_movable_seed_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_movable_seed_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_movable_seed_once_write,
+	.llseek = noop_llseek,
+};
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -5947,6 +6050,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("migration_dryrun_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_migration_dryrun_once_fops);
+	debugfs_create_file("boundary_movable_seed_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_movable_seed_once_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);

@@ -1909,6 +1909,50 @@ struct madoki_zone {
 	/* #73J: source pageblock selected by latest migration dry-run. */
 	u32 migration_dryrun_last_dest_pb;
 	/* #73J: destination pageblock selected by latest migration dry-run. */
+	unsigned long shrink_candidate_scanned;
+	/* #73K: current right-boundary shrink candidates classified. */
+	unsigned long shrink_empty_boundary_success;
+	/* #73K: successful right shrinks of an empty/free boundary. */
+	unsigned long shrink_free_boundary_success;
+	/* #73K: successful right shrinks where the removed boundary was free. */
+	unsigned long shrink_seen_movable_nonblocking;
+	/* #73K: movable pages seen as non-hard-immovable boundary contents. */
+	unsigned long shrink_pending_migration_movable;
+	/* #73K: right boundary needs migration before it can be removed. */
+	unsigned long shrink_refused_live_movable_without_migration;
+	/* #73K: right shrink refused live movable pages with no migration. */
+	unsigned long shrink_refused_consumed_supply;
+	/* #73K: right shrink refused consumed expanded supply. */
+	unsigned long shrink_removed_block_has_no_coverage;
+	/* #73K: removed right boundary no longer has Madoki coverage. */
+	unsigned long shrink_live_movable_not_removed;
+	/* #73K: live movable boundary was kept inside the window. */
+	unsigned long boundary_movable_seed_attempted;
+	/* #73K: planning-only movable-boundary seed attempts. */
+	unsigned long boundary_movable_seed_success;
+	/* #73K: planning windows with a live movable right boundary. */
+	unsigned long boundary_movable_seed_failed;
+	/* #73K: planning-only movable-boundary seed failures. */
+	u32 boundary_movable_seed_left_pb;
+	/* #73K: left metadata anchor for the latest planning window. */
+	u32 boundary_movable_seed_right_pb;
+	/* #73K: live movable right boundary for the latest planning window. */
+	unsigned long boundary_movable_seed_source_movable_pages;
+	/* #73K: movable pages in the seeded right boundary. */
+	unsigned long migration_dryrun_boundary_attempted;
+	/* #73K: boundary-bound migration dry-run attempts. */
+	unsigned long migration_dryrun_boundary_success;
+	/* #73K: boundary-bound dry-runs with a safe destination. */
+	unsigned long migration_dryrun_source_is_current_boundary;
+	/* #73K: dry-run source matched current right boundary. */
+	unsigned long migration_dryrun_source_not_current_boundary_rejected;
+	/* #73K: non-current-boundary migration sources rejected. */
+	unsigned long migration_dryrun_dest_is_source_rejected;
+	/* #73K: destination candidates rejected for matching source. */
+	unsigned long migration_dryrun_dest_uses_madoki_metadata_rejected;
+	/* #73K: destination candidates rejected for Madoki metadata/supply. */
+	unsigned long migration_not_attempted_real;
+	/* #73K: real page migration intentionally not attempted. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;
