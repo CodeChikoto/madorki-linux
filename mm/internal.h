@@ -134,6 +134,9 @@ int madoki_boundary_movable_seed_once(void);
 int madoki_boundary_real_migration_once(void);
 int madoki_shrink_after_migration_right_once(void);
 int madoki_boundary_migrate_then_shrink_once(void);
+int madoki_boundary_guarded_migrate_shrink_once(void);
+int madoki_boundary_guarded_migrate_shrink_repeated_once(void);
+int madoki_boundary_refusal_branches_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -310,6 +313,21 @@ static inline int madoki_shrink_after_migration_right_once(void)
 }
 
 static inline int madoki_boundary_migrate_then_shrink_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_guarded_migrate_shrink_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_guarded_migrate_shrink_repeated_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_refusal_branches_once(void)
 {
 	return -EOPNOTSUPP;
 }

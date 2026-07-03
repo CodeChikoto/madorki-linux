@@ -144,6 +144,20 @@ enum madoki_boundary_thp_reject_reason {
 	MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED,
 };
 
+enum madoki_boundary_state_machine_state {
+	MADOKI_BOUNDARY_STATE_IDLE = 0,
+	MADOKI_BOUNDARY_STATE_BOUNDARY_CLASSIFIED,
+	MADOKI_BOUNDARY_STATE_SHRINK_REFUSED_PENDING_MIGRATION,
+	MADOKI_BOUNDARY_STATE_MIGRATION_PLANNED,
+	MADOKI_BOUNDARY_STATE_MIGRATION_ACTIVE,
+	MADOKI_BOUNDARY_STATE_MIGRATION_DONE,
+	MADOKI_BOUNDARY_STATE_BOUNDARY_RECLASSIFIED,
+	MADOKI_BOUNDARY_STATE_SHRINK_ACTIVE,
+	MADOKI_BOUNDARY_STATE_SHRINK_DONE,
+	MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL,
+	MADOKI_BOUNDARY_STATE_FAILED_INTERNAL,
+};
+
 struct madoki_boundary_pending_exact {
 	bool valid;
 	u64 attempt;
@@ -2045,6 +2059,146 @@ struct madoki_zone {
 	/* #73L: post-migration shrink left stale interval state. */
 	unsigned long shrink_after_migration_check_passed;
 	/* #73L: post-migration shrink rebuild/check completed cleanly. */
+	enum madoki_boundary_state_machine_state boundary_state_current;
+	/* #73M: latest guarded boundary migrate-shrink state. */
+	u64 boundary_state_run_id;
+	/* #73M: monotonically increasing guarded state-machine run id. */
+	bool boundary_state_run_active;
+	/* #73M: true only while a guarded state-machine run is live. */
+	bool boundary_guard_in_progress;
+	/* #73M: guarded sequence is currently blocking validation re-entry. */
+	unsigned long boundary_state_run_started;
+	/* #73M: guarded state-machine runs started. */
+	unsigned long boundary_state_run_completed;
+	/* #73M: guarded state-machine runs completed successfully. */
+	unsigned long boundary_state_run_aborted_expected;
+	/* #73M: runs aborted through an expected refusal branch. */
+	unsigned long boundary_state_run_failed_internal;
+	/* #73M: runs failed due to internal validation failure. */
+	unsigned long boundary_state_invalid_transition;
+	/* #73M: invalid guarded state-machine transitions observed. */
+	u32 boundary_state_source_pb;
+	/* #73M: source pageblock for the latest guarded run. */
+	u32 boundary_state_old_left;
+	/* #73M: left boundary before latest guarded run. */
+	u32 boundary_state_old_right;
+	/* #73M: right boundary before latest guarded run. */
+	u32 boundary_state_new_left;
+	/* #73M: left boundary after latest guarded run. */
+	u32 boundary_state_new_right;
+	/* #73M: right boundary after latest guarded run. */
+	unsigned long boundary_state_source_is_current_right;
+	/* #73M: source was the current right boundary. */
+	unsigned long boundary_state_shrink_source_matches_migration_source;
+	/* #73M: shrink used the same pageblock migrated in the run. */
+	unsigned long boundary_state_stale_active_after_return;
+	/* #73M: run/guard active state leaked after helper return. */
+	unsigned long boundary_state_left_isolated_after_return;
+	/* #73M: isolated pages remained after helper return. */
+	unsigned long boundary_guarded_sequence_attempted;
+	/* #73M: guarded classify/refuse/migrate/reclassify/shrink attempts. */
+	unsigned long boundary_guarded_sequence_success;
+	/* #73M: guarded sequences that completed safely. */
+	unsigned long boundary_guard_active;
+	/* #73M: times the guarded sequence guard was activated. */
+	unsigned long boundary_guard_released;
+	/* #73M: times the guarded sequence guard was released. */
+	unsigned long boundary_repollution_checked;
+	/* #73M: post-migration source reclassification checks. */
+	unsigned long boundary_repollution_seen_before_shrink;
+	/* #73M: live/unsafe source contents seen before guarded shrink. */
+	unsigned long boundary_repollution_caused_shrink_refusal;
+	/* #73M: guarded shrink refused due to source repollution. */
+	unsigned long boundary_no_repollution_before_shrink;
+	/* #73M: post-migration source stayed shrink-safe. */
+	unsigned long boundary_reclassify_immediate_after_migration;
+	/* #73M: source reclassified immediately after migration. */
+	unsigned long boundary_reclassify_safe_for_shrink;
+	/* #73M: reclassified source was safe for shrink. */
+	unsigned long boundary_reclassify_not_safe_for_shrink;
+	/* #73M: reclassified source was not safe for shrink. */
+	unsigned long shrink_refused_expected_total;
+	/* #73M: expected shrink refusals in guarded validation. */
+	unsigned long shrink_refused_policy_total;
+	/* #73M: policy shrink refusals, distinct from internal failures. */
+	unsigned long shrink_failed_internal_total;
+	/* #73M: internal shrink failures in guarded validation. */
+	unsigned long migration_refused_expected_total;
+	/* #73M: expected migration refusals in guarded validation. */
+	unsigned long migration_failed_internal_total;
+	/* #73M: internal migration failures in guarded validation. */
+	unsigned long migrate_shrink_expected_refusal_before_migration;
+	/* #73M: direct shrink refused live movable source before migration. */
+	unsigned long migrate_shrink_internal_failure;
+	/* #73M: guarded migrate-shrink internal failures. */
+	unsigned long legacy_window_shrink_failed_ignored_for_pass;
+	/* #73M: legacy window_shrink_failed increments that are expected. */
+	unsigned long legacy_counter_semantics_documented;
+	/* #73M: split counter semantics are validation-visible. */
+	unsigned long guarded_migrate_shrink_cycle_attempted;
+	/* #73M: guarded migrate-shrink cycles attempted. */
+	unsigned long guarded_migrate_shrink_cycle_success;
+	/* #73M: guarded migrate-shrink cycles completed safely. */
+	unsigned long guarded_migrate_shrink_cycle_failed;
+	/* #73M: guarded migrate-shrink cycles failed. */
+	unsigned long guarded_migrate_shrink_distinct_source_pbs;
+	/* #73M: distinct consecutive source pageblocks completed. */
+	u32 guarded_migrate_shrink_source_pb_last;
+	/* #73M: latest guarded migrate-shrink source pageblock. */
+	u32 guarded_migrate_shrink_old_right_last;
+	/* #73M: latest guarded migrate-shrink old right boundary. */
+	u32 guarded_migrate_shrink_new_right_last;
+	/* #73M: latest guarded migrate-shrink new right boundary. */
+	unsigned long guarded_migrate_shrink_pages_attempted_total;
+	/* #73M: pages passed to migration in guarded cycles. */
+	unsigned long guarded_migrate_shrink_pages_succeeded_total;
+	/* #73M: pages migrated successfully in guarded cycles. */
+	unsigned long guarded_migrate_shrink_pages_failed_total;
+	/* #73M: pages failed in guarded cycles. */
+	unsigned long guarded_migrate_shrink_left_isolated_pages;
+	/* #73M: isolated pages left after guarded cycles. */
+	unsigned long guarded_migrate_shrink_removed_block_no_coverage;
+	/* #73M: removed source block had no Madoki coverage. */
+	unsigned long guarded_migrate_shrink_removed_block_no_metadata;
+	/* #73M: removed source block had no metadata state. */
+	unsigned long guarded_migrate_shrink_removed_block_no_live_movable;
+	/* #73M: removed source block had no live movable pages. */
+	unsigned long guarded_migrate_shrink_check_passed;
+	/* #73M: rebuild/check passed after guarded cycles. */
+	unsigned long guarded_migrate_shrink_stale_after;
+	/* #73M: stale state observed after guarded cycles. */
+	unsigned long refusal_branch_live_movable_shrink_tested;
+	/* #73M: direct live movable shrink refusal branch tested. */
+	unsigned long refusal_branch_metadata_shrink_tested;
+	/* #73M: metadata-boundary shrink refusal branch tested. */
+	unsigned long refusal_branch_consumed_supply_shrink_tested;
+	/* #73M: consumed-supply shrink refusal branch tested. */
+	unsigned long refusal_branch_unknown_tested;
+	/* #73M: unknown/unsafe refusal branch tested. */
+	unsigned long refusal_branch_immovable_tested;
+	/* #73M: live immovable refusal branch tested. */
+	unsigned long refusal_branch_unsupported_migration_tested;
+	/* #73M: unsupported migration refusal branch tested. */
+	unsigned long migration_refused_unknown;
+	/* #73M: migration refused unknown/unsafe source pages. */
+	unsigned long migration_refused_immovable;
+	/* #73M: migration refused live immovable source pages. */
+	unsigned long migration_refused_metadata;
+	/* #73M: migration refused Madoki metadata source pageblocks. */
+	unsigned long migration_refused_consumed_supply;
+	/* #73M: migration refused consumed expanded supply source. */
+	unsigned long migration_refused_pinned;
+	/* #73M: migration refused pinned source pages. */
+	unsigned long migration_refused_non_lru;
+	/* #73M: migration refused non-LRU source pages. */
+	unsigned long migration_refused_large_folio;
+	/* #73M: migration refused large folio source pages. */
+	unsigned long migration_refused_dirty_writeback;
+	/* #73M: migration refused dirty/writeback source pages. */
+	unsigned long migration_refused_unsupported_folio;
+	/* #73M: migration refused unsupported source folios. */
+	unsigned long migration_unsupported_left_isolated_pages;
+	/* #73M: isolated pages left after unsupported migration refusal. */
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;

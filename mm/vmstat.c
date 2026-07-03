@@ -1763,6 +1763,23 @@ static const char * const madoki_boundary_thp_reject_names[] = {
 	[MADOKI_BOUNDARY_THP_REJECT_SPLIT_UNSUPPORTED] = "split_unsupported",
 };
 
+static const char * const madoki_boundary_state_machine_names[] = {
+	[MADOKI_BOUNDARY_STATE_IDLE] = "IDLE",
+	[MADOKI_BOUNDARY_STATE_BOUNDARY_CLASSIFIED] = "BOUNDARY_CLASSIFIED",
+	[MADOKI_BOUNDARY_STATE_SHRINK_REFUSED_PENDING_MIGRATION] =
+		"SHRINK_REFUSED_PENDING_MIGRATION",
+	[MADOKI_BOUNDARY_STATE_MIGRATION_PLANNED] = "MIGRATION_PLANNED",
+	[MADOKI_BOUNDARY_STATE_MIGRATION_ACTIVE] = "MIGRATION_ACTIVE",
+	[MADOKI_BOUNDARY_STATE_MIGRATION_DONE] = "MIGRATION_DONE",
+	[MADOKI_BOUNDARY_STATE_BOUNDARY_RECLASSIFIED] =
+		"BOUNDARY_RECLASSIFIED",
+	[MADOKI_BOUNDARY_STATE_SHRINK_ACTIVE] = "SHRINK_ACTIVE",
+	[MADOKI_BOUNDARY_STATE_SHRINK_DONE] = "SHRINK_DONE",
+	[MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL] =
+		"ABORTED_EXPECTED_REFUSAL",
+	[MADOKI_BOUNDARY_STATE_FAILED_INTERNAL] = "FAILED_INTERNAL",
+};
+
 static const char *madoki_boundary_residual_name(unsigned int idx)
 {
 	if (idx < ARRAY_SIZE(madoki_boundary_residual_names) &&
@@ -1815,6 +1832,15 @@ static const char *madoki_boundary_thp_reject_name(unsigned int reason)
 		return madoki_boundary_thp_reject_names[reason];
 
 	return "invalid";
+}
+
+static const char *madoki_boundary_state_machine_name(unsigned int state)
+{
+	if (state < ARRAY_SIZE(madoki_boundary_state_machine_names) &&
+	    madoki_boundary_state_machine_names[state])
+		return madoki_boundary_state_machine_names[state];
+
+	return "UNKNOWN";
 }
 
 #define MADOKI_DEBUG_DENSITY_BUCKETS	6
@@ -2835,6 +2861,50 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->migration_not_attempted_real,
 		   mz->migration_dryrun_last_source_pb,
 		   mz->migration_dryrun_last_dest_pb);
+	seq_printf(m,
+		   "  boundary_state_73m: run_id=%llu state=%s active=%u guard_active=%u started=%lu completed=%lu aborted_expected=%lu failed_internal=%lu invalid_transition=%lu source_pb=%u old=[%u,%u] new=[%u,%u] source_is_current_right=%lu shrink_source_matches_migration_source=%lu stale_active_after_return=%lu left_isolated_after_return=%lu\n",
+		   (unsigned long long)mz->boundary_state_run_id,
+		   madoki_boundary_state_machine_name(mz->boundary_state_current),
+		   mz->boundary_state_run_active ? 1 : 0,
+		   mz->boundary_guard_in_progress ? 1 : 0,
+		   mz->boundary_state_run_started,
+		   mz->boundary_state_run_completed,
+		   mz->boundary_state_run_aborted_expected,
+		   mz->boundary_state_run_failed_internal,
+		   mz->boundary_state_invalid_transition,
+		   mz->boundary_state_source_pb,
+		   mz->boundary_state_old_left,
+		   mz->boundary_state_old_right,
+		   mz->boundary_state_new_left,
+		   mz->boundary_state_new_right,
+		   mz->boundary_state_source_is_current_right,
+		   mz->boundary_state_shrink_source_matches_migration_source,
+		   mz->boundary_state_stale_active_after_return,
+		   mz->boundary_state_left_isolated_after_return);
+	seq_printf(m,
+		   "  guarded_migrate_shrink_73m: sequence_attempted=%lu sequence_success=%lu cycle_attempted=%lu cycle_success=%lu cycle_failed=%lu distinct_source_pbs=%lu source_pb_last=%u right=%u->%u pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_passed=%lu stale_after=%lu no_repollution=%lu repollution_seen=%lu reclassify_safe=%lu reclassify_not_safe=%lu\n",
+		   mz->boundary_guarded_sequence_attempted,
+		   mz->boundary_guarded_sequence_success,
+		   mz->guarded_migrate_shrink_cycle_attempted,
+		   mz->guarded_migrate_shrink_cycle_success,
+		   mz->guarded_migrate_shrink_cycle_failed,
+		   mz->guarded_migrate_shrink_distinct_source_pbs,
+		   mz->guarded_migrate_shrink_source_pb_last,
+		   mz->guarded_migrate_shrink_old_right_last,
+		   mz->guarded_migrate_shrink_new_right_last,
+		   mz->guarded_migrate_shrink_pages_attempted_total,
+		   mz->guarded_migrate_shrink_pages_succeeded_total,
+		   mz->guarded_migrate_shrink_pages_failed_total,
+		   mz->guarded_migrate_shrink_left_isolated_pages,
+		   mz->guarded_migrate_shrink_removed_block_no_coverage,
+		   mz->guarded_migrate_shrink_removed_block_no_metadata,
+		   mz->guarded_migrate_shrink_removed_block_no_live_movable,
+		   mz->guarded_migrate_shrink_check_passed,
+		   mz->guarded_migrate_shrink_stale_after,
+		   mz->boundary_no_repollution_before_shrink,
+		   mz->boundary_repollution_seen_before_shrink,
+		   mz->boundary_reclassify_safe_for_shrink,
+		   mz->boundary_reclassify_not_safe_for_shrink);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -4829,6 +4899,147 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->shrink_after_migration_stale);
 	seq_printf(m, "    shrink_after_migration_check_passed: %lu\n",
 		   mz->shrink_after_migration_check_passed);
+	seq_puts(m, "  boundary_state_73m:\n");
+	seq_printf(m, "    boundary_state_run_id: %llu\n",
+		   (unsigned long long)mz->boundary_state_run_id);
+	seq_printf(m, "    boundary_state_current: %s\n",
+		   madoki_boundary_state_machine_name(mz->boundary_state_current));
+	seq_printf(m, "    boundary_state_run_active: %u\n",
+		   mz->boundary_state_run_active ? 1 : 0);
+	seq_printf(m, "    boundary_guard_in_progress: %u\n",
+		   mz->boundary_guard_in_progress ? 1 : 0);
+	seq_printf(m, "    boundary_state_run_started: %lu\n",
+		   mz->boundary_state_run_started);
+	seq_printf(m, "    boundary_state_run_completed: %lu\n",
+		   mz->boundary_state_run_completed);
+	seq_printf(m, "    boundary_state_run_aborted_expected: %lu\n",
+		   mz->boundary_state_run_aborted_expected);
+	seq_printf(m, "    boundary_state_run_failed_internal: %lu\n",
+		   mz->boundary_state_run_failed_internal);
+	seq_printf(m, "    boundary_state_invalid_transition: %lu\n",
+		   mz->boundary_state_invalid_transition);
+	seq_printf(m, "    boundary_state_source_pb: %u\n",
+		   mz->boundary_state_source_pb);
+	seq_printf(m, "    boundary_state_old_left: %u\n",
+		   mz->boundary_state_old_left);
+	seq_printf(m, "    boundary_state_old_right: %u\n",
+		   mz->boundary_state_old_right);
+	seq_printf(m, "    boundary_state_new_left: %u\n",
+		   mz->boundary_state_new_left);
+	seq_printf(m, "    boundary_state_new_right: %u\n",
+		   mz->boundary_state_new_right);
+	seq_printf(m, "    boundary_state_source_is_current_right: %lu\n",
+		   mz->boundary_state_source_is_current_right);
+	seq_printf(m, "    boundary_state_shrink_source_matches_migration_source: %lu\n",
+		   mz->boundary_state_shrink_source_matches_migration_source);
+	seq_printf(m, "    boundary_state_stale_active_after_return: %lu\n",
+		   mz->boundary_state_stale_active_after_return);
+	seq_printf(m, "    boundary_state_left_isolated_after_return: %lu\n",
+		   mz->boundary_state_left_isolated_after_return);
+	seq_printf(m, "    boundary_guarded_sequence_attempted: %lu\n",
+		   mz->boundary_guarded_sequence_attempted);
+	seq_printf(m, "    boundary_guarded_sequence_success: %lu\n",
+		   mz->boundary_guarded_sequence_success);
+	seq_printf(m, "    boundary_guard_active: %lu\n",
+		   mz->boundary_guard_active);
+	seq_printf(m, "    boundary_guard_released: %lu\n",
+		   mz->boundary_guard_released);
+	seq_printf(m, "    boundary_repollution_checked: %lu\n",
+		   mz->boundary_repollution_checked);
+	seq_printf(m, "    boundary_repollution_seen_before_shrink: %lu\n",
+		   mz->boundary_repollution_seen_before_shrink);
+	seq_printf(m, "    boundary_repollution_caused_shrink_refusal: %lu\n",
+		   mz->boundary_repollution_caused_shrink_refusal);
+	seq_printf(m, "    boundary_no_repollution_before_shrink: %lu\n",
+		   mz->boundary_no_repollution_before_shrink);
+	seq_printf(m, "    boundary_reclassify_immediate_after_migration: %lu\n",
+		   mz->boundary_reclassify_immediate_after_migration);
+	seq_printf(m, "    boundary_reclassify_safe_for_shrink: %lu\n",
+		   mz->boundary_reclassify_safe_for_shrink);
+	seq_printf(m, "    boundary_reclassify_not_safe_for_shrink: %lu\n",
+		   mz->boundary_reclassify_not_safe_for_shrink);
+	seq_printf(m, "    shrink_refused_expected_total: %lu\n",
+		   mz->shrink_refused_expected_total);
+	seq_printf(m, "    shrink_refused_policy_total: %lu\n",
+		   mz->shrink_refused_policy_total);
+	seq_printf(m, "    shrink_failed_internal_total: %lu\n",
+		   mz->shrink_failed_internal_total);
+	seq_printf(m, "    migration_refused_expected_total: %lu\n",
+		   mz->migration_refused_expected_total);
+	seq_printf(m, "    migration_failed_internal_total: %lu\n",
+		   mz->migration_failed_internal_total);
+	seq_printf(m, "    migrate_shrink_expected_refusal_before_migration: %lu\n",
+		   mz->migrate_shrink_expected_refusal_before_migration);
+	seq_printf(m, "    migrate_shrink_internal_failure: %lu\n",
+		   mz->migrate_shrink_internal_failure);
+	seq_printf(m, "    legacy_window_shrink_failed_ignored_for_pass: %lu\n",
+		   mz->legacy_window_shrink_failed_ignored_for_pass);
+	seq_printf(m, "    legacy_counter_semantics_documented: %lu\n",
+		   mz->legacy_counter_semantics_documented);
+	seq_printf(m, "    guarded_migrate_shrink_cycle_attempted: %lu\n",
+		   mz->guarded_migrate_shrink_cycle_attempted);
+	seq_printf(m, "    guarded_migrate_shrink_cycle_success: %lu\n",
+		   mz->guarded_migrate_shrink_cycle_success);
+	seq_printf(m, "    guarded_migrate_shrink_cycle_failed: %lu\n",
+		   mz->guarded_migrate_shrink_cycle_failed);
+	seq_printf(m, "    guarded_migrate_shrink_distinct_source_pbs: %lu\n",
+		   mz->guarded_migrate_shrink_distinct_source_pbs);
+	seq_printf(m, "    guarded_migrate_shrink_source_pb_last: %u\n",
+		   mz->guarded_migrate_shrink_source_pb_last);
+	seq_printf(m, "    guarded_migrate_shrink_old_right_last: %u\n",
+		   mz->guarded_migrate_shrink_old_right_last);
+	seq_printf(m, "    guarded_migrate_shrink_new_right_last: %u\n",
+		   mz->guarded_migrate_shrink_new_right_last);
+	seq_printf(m, "    guarded_migrate_shrink_pages_attempted_total: %lu\n",
+		   mz->guarded_migrate_shrink_pages_attempted_total);
+	seq_printf(m, "    guarded_migrate_shrink_pages_succeeded_total: %lu\n",
+		   mz->guarded_migrate_shrink_pages_succeeded_total);
+	seq_printf(m, "    guarded_migrate_shrink_pages_failed_total: %lu\n",
+		   mz->guarded_migrate_shrink_pages_failed_total);
+	seq_printf(m, "    guarded_migrate_shrink_left_isolated_pages: %lu\n",
+		   mz->guarded_migrate_shrink_left_isolated_pages);
+	seq_printf(m, "    guarded_migrate_shrink_removed_block_no_coverage: %lu\n",
+		   mz->guarded_migrate_shrink_removed_block_no_coverage);
+	seq_printf(m, "    guarded_migrate_shrink_removed_block_no_metadata: %lu\n",
+		   mz->guarded_migrate_shrink_removed_block_no_metadata);
+	seq_printf(m, "    guarded_migrate_shrink_removed_block_no_live_movable: %lu\n",
+		   mz->guarded_migrate_shrink_removed_block_no_live_movable);
+	seq_printf(m, "    guarded_migrate_shrink_check_passed: %lu\n",
+		   mz->guarded_migrate_shrink_check_passed);
+	seq_printf(m, "    guarded_migrate_shrink_stale_after: %lu\n",
+		   mz->guarded_migrate_shrink_stale_after);
+	seq_printf(m, "    refusal_branch_live_movable_shrink_tested: %lu\n",
+		   mz->refusal_branch_live_movable_shrink_tested);
+	seq_printf(m, "    refusal_branch_metadata_shrink_tested: %lu\n",
+		   mz->refusal_branch_metadata_shrink_tested);
+	seq_printf(m, "    refusal_branch_consumed_supply_shrink_tested: %lu\n",
+		   mz->refusal_branch_consumed_supply_shrink_tested);
+	seq_printf(m, "    refusal_branch_unknown_tested: %lu\n",
+		   mz->refusal_branch_unknown_tested);
+	seq_printf(m, "    refusal_branch_immovable_tested: %lu\n",
+		   mz->refusal_branch_immovable_tested);
+	seq_printf(m, "    refusal_branch_unsupported_migration_tested: %lu\n",
+		   mz->refusal_branch_unsupported_migration_tested);
+	seq_printf(m, "    migration_refused_unknown: %lu\n",
+		   mz->migration_refused_unknown);
+	seq_printf(m, "    migration_refused_immovable: %lu\n",
+		   mz->migration_refused_immovable);
+	seq_printf(m, "    migration_refused_metadata: %lu\n",
+		   mz->migration_refused_metadata);
+	seq_printf(m, "    migration_refused_consumed_supply: %lu\n",
+		   mz->migration_refused_consumed_supply);
+	seq_printf(m, "    migration_refused_pinned: %lu\n",
+		   mz->migration_refused_pinned);
+	seq_printf(m, "    migration_refused_non_lru: %lu\n",
+		   mz->migration_refused_non_lru);
+	seq_printf(m, "    migration_refused_large_folio: %lu\n",
+		   mz->migration_refused_large_folio);
+	seq_printf(m, "    migration_refused_dirty_writeback: %lu\n",
+		   mz->migration_refused_dirty_writeback);
+	seq_printf(m, "    migration_refused_unsupported_folio: %lu\n",
+		   mz->migration_refused_unsupported_folio);
+	seq_printf(m, "    migration_unsupported_left_isolated_pages: %lu\n",
+		   mz->migration_unsupported_left_isolated_pages);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -6033,6 +6244,94 @@ madoki_boundary_migrate_then_shrink_once_fops = {
 	.llseek = noop_llseek,
 };
 
+static ssize_t
+madoki_boundary_guarded_migrate_shrink_once_write(struct file *file,
+						  const char __user *buf,
+						  size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_guarded_migrate_shrink_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_guarded_migrate_shrink_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_guarded_migrate_shrink_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_boundary_guarded_migrate_shrink_repeated_once_write(struct file *file,
+							   const char __user *buf,
+							   size_t count,
+							   loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_guarded_migrate_shrink_repeated_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_guarded_migrate_shrink_repeated_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_guarded_migrate_shrink_repeated_once_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t
+madoki_boundary_refusal_branches_once_write(struct file *file,
+					    const char __user *buf,
+					    size_t count, loff_t *ppos)
+{
+	bool trigger;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &trigger);
+	if (ret)
+		return ret;
+
+	if (!trigger)
+		return count;
+
+	ret = madoki_boundary_refusal_branches_once();
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations
+madoki_boundary_refusal_branches_once_fops = {
+	.open = simple_open,
+	.write = madoki_boundary_refusal_branches_once_write,
+	.llseek = noop_llseek,
+};
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -6241,6 +6540,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("boundary_migrate_then_shrink_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_boundary_migrate_then_shrink_once_fops);
+	debugfs_create_file("boundary_guarded_migrate_shrink_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_guarded_migrate_shrink_once_fops);
+	debugfs_create_file("boundary_guarded_migrate_shrink_repeated_once",
+			    0200, madoki_debug_root, NULL,
+			    &madoki_boundary_guarded_migrate_shrink_repeated_once_fops);
+	debugfs_create_file("boundary_refusal_branches_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_refusal_branches_once_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);
