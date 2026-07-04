@@ -1791,10 +1791,14 @@ static const char * const madoki_boundary_worker_event_names[] = {
 	[MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_DONE] = "CLASSIFY_DONE",
 	[MADOKI_BOUNDARY_WORKER_EVENT_DIRECT_SHRINK_REFUSED_PENDING_MIGRATION] =
 		"DIRECT_SHRINK_REFUSED_PENDING_MIGRATION",
+	[MADOKI_BOUNDARY_WORKER_EVENT_GUARD_ACQUIRED] = "GUARD_ACQUIRED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_GUARD_RELEASED] = "GUARD_RELEASED",
 	[MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_BEGIN] = "MIGRATION_BEGIN",
 	[MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE] = "MIGRATION_DONE",
 	[MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_BEGIN] = "RECLASSIFY_BEGIN",
 	[MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_DONE] = "RECLASSIFY_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_REPOLLUTION_SEEN] = "REPOLLUTION_SEEN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RETRY_BACKOFF] = "RETRY_BACKOFF",
 	[MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_BEGIN] = "SHRINK_BEGIN",
 	[MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_DONE] = "SHRINK_DONE",
 	[MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT] = "EXPECTED_ABORT",
@@ -4935,6 +4939,38 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_migration_dest_any_source_pb);
 	seq_printf(m, "    boundary_migration_dest_any_madoki_metadata: %lu\n",
 		   mz->boundary_migration_dest_any_madoki_metadata);
+	seq_printf(m, "    boundary_migration_accepted_dest_count_last: %lu\n",
+		   mz->boundary_migration_accepted_dest_count_last);
+	seq_printf(m, "    boundary_migration_accepted_dest_pb_last: %u\n",
+		   mz->boundary_migration_accepted_dest_pb_last);
+	seq_printf(m, "    boundary_migration_accepted_dest_pb_min: %u\n",
+		   mz->boundary_migration_accepted_dest_pb_min);
+	seq_printf(m, "    boundary_migration_accepted_dest_pb_max: %u\n",
+		   mz->boundary_migration_accepted_dest_pb_max);
+	seq_printf(m, "    boundary_migration_accepted_all_outside_last: %lu\n",
+		   mz->boundary_migration_accepted_all_outside_last);
+	seq_printf(m, "    boundary_migration_accepted_any_inside_last: %lu\n",
+		   mz->boundary_migration_accepted_any_inside_last);
+	seq_printf(m, "    boundary_migration_accepted_any_source_last: %lu\n",
+		   mz->boundary_migration_accepted_any_source_last);
+	seq_printf(m, "    boundary_migration_accepted_any_metadata_last: %lu\n",
+		   mz->boundary_migration_accepted_any_metadata_last);
+	seq_printf(m, "    boundary_migration_accepted_any_selected_last: %lu\n",
+		   mz->boundary_migration_accepted_any_selected_last);
+	seq_printf(m, "    boundary_migration_accepted_any_consumed_last: %lu\n",
+		   mz->boundary_migration_accepted_any_consumed_last);
+	seq_printf(m, "    boundary_migration_accepted_window_left_last: %u\n",
+		   mz->boundary_migration_accepted_window_left_last);
+	seq_printf(m, "    boundary_migration_accepted_window_right_last: %u\n",
+		   mz->boundary_migration_accepted_window_right_last);
+	seq_printf(m, "    boundary_migration_accepted_direction_left_last: %lu\n",
+		   mz->boundary_migration_accepted_direction_left_last);
+	seq_printf(m, "    boundary_migration_accepted_direction_right_last: %lu\n",
+		   mz->boundary_migration_accepted_direction_right_last);
+	seq_printf(m, "    boundary_migration_accepted_direction_mixed_last: %lu\n",
+		   mz->boundary_migration_accepted_direction_mixed_last);
+	seq_printf(m, "    boundary_migration_accepted_direction_unknown_last: %lu\n",
+		   mz->boundary_migration_accepted_direction_unknown_last);
 	seq_printf(m, "    shrink_after_migration_attempted: %lu\n",
 		   mz->shrink_after_migration_attempted);
 	seq_printf(m, "    shrink_after_migration_success: %lu\n",
@@ -5163,6 +5199,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_eventlog_bad_run_id);
 	seq_printf(m, "    boundary_eventlog_bad_sequence: %lu\n",
 		   mz->boundary_eventlog_bad_sequence);
+	seq_printf(m, "    boundary_eventlog_schema_version: %lu\n",
+		   mz->boundary_eventlog_schema_version);
+	seq_printf(m, "    boundary_eventlog_missing_required_event: %lu\n",
+		   mz->boundary_eventlog_missing_required_event);
+	seq_printf(m, "    boundary_eventlog_summary_mismatch: %lu\n",
+		   mz->boundary_eventlog_summary_mismatch);
+	seq_printf(m, "    boundary_eventlog_retry_events_seen: %lu\n",
+		   mz->boundary_eventlog_retry_events_seen);
+	seq_printf(m, "    boundary_eventlog_guard_events_seen: %lu\n",
+		   mz->boundary_eventlog_guard_events_seen);
+	seq_printf(m, "    boundary_eventlog_accepted_dest_events_seen: %lu\n",
+		   mz->boundary_eventlog_accepted_dest_events_seen);
 	seq_printf(m, "    boundary_eventlog_last_run_complete_seen: %lu\n",
 		   mz->boundary_eventlog_last_run_complete_seen);
 	seq_printf(m, "    boundary_eventlog_per_cycle_summary_available: %lu\n",
@@ -5225,10 +5273,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->worker_repollution_seen_under_stress);
 	seq_printf(m, "    worker_repollution_refused_under_stress: %lu\n",
 		   mz->worker_repollution_refused_under_stress);
+	seq_printf(m, "    worker_repollution_retried_under_stress: %lu\n",
+		   mz->worker_repollution_retried_under_stress);
+	seq_printf(m, "    worker_repollution_retry_success_under_stress: %lu\n",
+		   mz->worker_repollution_retry_success_under_stress);
 	seq_printf(m, "    worker_wrong_boundary_shrink_under_stress: %lu\n",
 		   mz->worker_wrong_boundary_shrink_under_stress);
 	seq_printf(m, "    worker_left_isolated_under_stress: %lu\n",
 		   mz->worker_left_isolated_under_stress);
+	seq_printf(m, "    worker_guard_acquired_under_stress: %lu\n",
+		   mz->worker_guard_acquired_under_stress);
+	seq_printf(m, "    worker_guard_released_under_stress: %lu\n",
+		   mz->worker_guard_released_under_stress);
 	seq_printf(m, "    worker_check_passed_under_stress: %lu\n",
 		   mz->worker_check_passed_under_stress);
 	seq_printf(m, "    worker_stale_check_passed_under_stress: %lu\n",
@@ -5265,8 +5321,136 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->worker_migrate_shrink_dest_any_source_pb);
 	seq_printf(m, "    worker_migrate_shrink_dest_any_madoki_metadata: %lu\n",
 		   mz->worker_migrate_shrink_dest_any_madoki_metadata);
+	seq_printf(m, "    worker_migrate_shrink_dest_any_selected_metadata: %lu\n",
+		   mz->worker_migrate_shrink_dest_any_selected_metadata);
+	seq_printf(m, "    worker_migrate_shrink_dest_any_consumed_supply: %lu\n",
+		   mz->worker_migrate_shrink_dest_any_consumed_supply);
 	seq_printf(m, "    worker_migrate_shrink_stale_after: %lu\n",
 		   mz->worker_migrate_shrink_stale_after);
+	seq_printf(m, "    worker_migrate_shrink_eventlog_complete: %lu\n",
+		   mz->worker_migrate_shrink_eventlog_complete);
+	seq_printf(m, "    worker_migrate_shrink_destlog_complete: %lu\n",
+		   mz->worker_migrate_shrink_destlog_complete);
+	seq_printf(m, "    worker_destlog_accepted_only_enabled: %lu\n",
+		   mz->worker_destlog_accepted_only_enabled);
+	seq_printf(m, "    worker_destlog_cycles_recorded: %lu\n",
+		   mz->worker_destlog_cycles_recorded);
+	seq_printf(m, "    worker_destlog_accepted_fields_valid: %lu\n",
+		   mz->worker_destlog_accepted_fields_valid);
+	seq_printf(m, "    worker_destlog_candidate_fields_separate: %lu\n",
+		   mz->worker_destlog_candidate_fields_separate);
+	seq_printf(m, "    worker_destlog_eventlog_matches_summary: %lu\n",
+		   mz->worker_destlog_eventlog_matches_summary);
+	seq_printf(m, "    worker_destlog_ambiguous_range_seen: %lu\n",
+		   mz->worker_destlog_ambiguous_range_seen);
+	seq_printf(m, "    worker_destlog_bad_accepted_inside_window: %lu\n",
+		   mz->worker_destlog_bad_accepted_inside_window);
+	seq_printf(m, "    worker_destlog_bad_accepted_source_pb: %lu\n",
+		   mz->worker_destlog_bad_accepted_source_pb);
+	seq_printf(m, "    worker_destlog_bad_accepted_metadata: %lu\n",
+		   mz->worker_destlog_bad_accepted_metadata);
+	seq_printf(m, "    worker_destlog_bad_accepted_selected_metadata: %lu\n",
+		   mz->worker_destlog_bad_accepted_selected_metadata);
+	seq_printf(m, "    worker_destlog_bad_accepted_consumed_supply: %lu\n",
+		   mz->worker_destlog_bad_accepted_consumed_supply);
+	seq_printf(m, "    migration_direction_recorded: %lu\n",
+		   mz->migration_direction_recorded);
+	seq_printf(m, "    migration_direction_source_is_current_right: %lu\n",
+		   mz->migration_direction_source_is_current_right);
+	seq_printf(m, "    migration_direction_dest_outside_old_window: %lu\n",
+		   mz->migration_direction_dest_outside_old_window);
+	seq_printf(m, "    migration_direction_dest_left_of_window: %lu\n",
+		   mz->migration_direction_dest_left_of_window);
+	seq_printf(m, "    migration_direction_dest_right_of_window: %lu\n",
+		   mz->migration_direction_dest_right_of_window);
+	seq_printf(m, "    migration_direction_dest_mixed: %lu\n",
+		   mz->migration_direction_dest_mixed);
+	seq_printf(m, "    migration_direction_dest_unknown: %lu\n",
+		   mz->migration_direction_dest_unknown);
+	seq_printf(m, "    migration_direction_bad_source: %lu\n",
+		   mz->migration_direction_bad_source);
+	seq_printf(m, "    migration_direction_bad_dest_inside_window: %lu\n",
+		   mz->migration_direction_bad_dest_inside_window);
+	seq_printf(m, "    migration_direction_bad_dest_source: %lu\n",
+		   mz->migration_direction_bad_dest_source);
+	seq_printf(m, "    migration_direction_bad_dest_metadata: %lu\n",
+		   mz->migration_direction_bad_dest_metadata);
+	seq_printf(m, "    shrink_matrix_tested_total: %lu\n",
+		   mz->shrink_matrix_tested_total);
+	seq_printf(m, "    shrink_matrix_empty_success: %lu\n",
+		   mz->shrink_matrix_empty_success);
+	seq_printf(m, "    shrink_matrix_released_success: %lu\n",
+		   mz->shrink_matrix_released_success);
+	seq_printf(m, "    shrink_matrix_live_movable_refused: %lu\n",
+		   mz->shrink_matrix_live_movable_refused);
+	seq_printf(m, "    shrink_matrix_migrated_success: %lu\n",
+		   mz->shrink_matrix_migrated_success);
+	seq_printf(m, "    shrink_matrix_metadata_refused: %lu\n",
+		   mz->shrink_matrix_metadata_refused);
+	seq_printf(m, "    shrink_matrix_consumed_supply_refused: %lu\n",
+		   mz->shrink_matrix_consumed_supply_refused);
+	seq_printf(m, "    shrink_matrix_unknown_refused: %lu\n",
+		   mz->shrink_matrix_unknown_refused);
+	seq_printf(m, "    shrink_matrix_immovable_refused: %lu\n",
+		   mz->shrink_matrix_immovable_refused);
+	seq_printf(m, "    shrink_matrix_stale_generation_refused: %lu\n",
+		   mz->shrink_matrix_stale_generation_refused);
+	seq_printf(m, "    shrink_matrix_repolluted_refused_or_retried: %lu\n",
+		   mz->shrink_matrix_repolluted_refused_or_retried);
+	seq_printf(m, "    shrink_matrix_wrong_success: %lu\n",
+		   mz->shrink_matrix_wrong_success);
+	seq_printf(m, "    shrink_matrix_wrong_refusal_missing: %lu\n",
+		   mz->shrink_matrix_wrong_refusal_missing);
+	seq_printf(m, "    shrink_matrix_removed_no_coverage: %lu\n",
+		   mz->shrink_matrix_removed_no_coverage);
+	seq_printf(m, "    shrink_matrix_removed_no_metadata: %lu\n",
+		   mz->shrink_matrix_removed_no_metadata);
+	seq_printf(m, "    shrink_matrix_removed_no_live_movable: %lu\n",
+		   mz->shrink_matrix_removed_no_live_movable);
+	seq_printf(m, "    shrink_matrix_stale_after: %lu\n",
+		   mz->shrink_matrix_stale_after);
+	seq_printf(m, "    shrink_matrix_check_passed: %lu\n",
+		   mz->shrink_matrix_check_passed);
+	seq_printf(m, "    worker_boundary_guard_attempted: %lu\n",
+		   mz->worker_boundary_guard_attempted);
+	seq_printf(m, "    worker_boundary_guard_acquired: %lu\n",
+		   mz->worker_boundary_guard_acquired);
+	seq_printf(m, "    worker_boundary_guard_released: %lu\n",
+		   mz->worker_boundary_guard_released);
+	seq_printf(m, "    worker_boundary_guard_release_failed: %lu\n",
+		   mz->worker_boundary_guard_release_failed);
+	seq_printf(m, "    worker_boundary_guard_blocked_helper_reuse: %lu\n",
+		   mz->worker_boundary_guard_blocked_helper_reuse);
+	seq_printf(m, "    worker_boundary_guard_repollution_seen: %lu\n",
+		   mz->worker_boundary_guard_repollution_seen);
+	seq_printf(m, "    worker_boundary_guard_repollution_refused: %lu\n",
+		   mz->worker_boundary_guard_repollution_refused);
+	seq_printf(m, "    worker_retry_backoff_enabled: %lu\n",
+		   mz->worker_retry_backoff_enabled);
+	seq_printf(m, "    worker_retry_backoff_attempted: %lu\n",
+		   mz->worker_retry_backoff_attempted);
+	seq_printf(m, "    worker_retry_backoff_success: %lu\n",
+		   mz->worker_retry_backoff_success);
+	seq_printf(m, "    worker_retry_backoff_budget_exhausted: %lu\n",
+		   mz->worker_retry_backoff_budget_exhausted);
+	seq_printf(m, "    worker_retry_backoff_wrong_boundary_refused: %lu\n",
+		   mz->worker_retry_backoff_wrong_boundary_refused);
+	seq_printf(m, "    worker_retry_backoff_double_migrate_prevented: %lu\n",
+		   mz->worker_retry_backoff_double_migrate_prevented);
+	seq_printf(m, "    worker_retry_backoff_double_shrink_prevented: %lu\n",
+		   mz->worker_retry_backoff_double_shrink_prevented);
+	seq_printf(m, "    worker_repollution_retry_attempted: %lu\n",
+		   mz->worker_repollution_retry_attempted);
+	seq_printf(m, "    worker_repollution_retry_success: %lu\n",
+		   mz->worker_repollution_retry_success);
+	seq_printf(m, "    worker_repollution_expected_refusal: %lu\n",
+		   mz->worker_repollution_expected_refusal);
+	seq_printf(m, "    worker_repollution_internal_failure: %lu\n",
+		   mz->worker_repollution_internal_failure);
+	seq_printf(m, "    worker_repollution_expected_refusal_total: %lu\n",
+		   mz->worker_repollution_expected_refusal_total);
+	seq_printf(m, "    worker_retry_budget_expected_refusal_total: %lu\n",
+		   mz->worker_retry_budget_expected_refusal_total);
 	seq_printf(m, "    worker_refused_expected_total: %lu\n",
 		   mz->worker_refused_expected_total);
 	seq_printf(m, "    worker_failed_internal_total: %lu\n",
@@ -5283,6 +5467,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->refusal_branch_wrong_boundary_tested);
 	seq_printf(m, "    refusal_branch_abort_injection_tested: %lu\n",
 		   mz->refusal_branch_abort_injection_tested);
+	seq_printf(m, "    refusal_branch_stale_generation_tested: %lu\n",
+		   mz->refusal_branch_stale_generation_tested);
+	seq_printf(m, "    refusal_branch_repollution_tested: %lu\n",
+		   mz->refusal_branch_repollution_tested);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5770,21 +5958,38 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		const struct madoki_boundary_worker_event *e =
 			&mz->boundary_eventlog[i];
 
-		seq_printf(m,
-			   "  run_id=%llu event_seq=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u result=%d\n",
-			   (unsigned long long)e->run_id,
-			   (unsigned long long)e->event_seq,
+			seq_printf(m,
+				   "  run_id=%llu event_seq=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu result=%d\n",
+				   (unsigned long long)e->run_id,
+				   (unsigned long long)e->event_seq,
 			   e->stamp,
 			   madoki_boundary_worker_event_name(e->event_type),
 			   madoki_boundary_state_machine_name(e->state),
 			   e->old_left, e->old_right, e->source_pb,
-			   e->current_right_pb, e->new_left, e->new_right,
-			   e->window_generation, e->pages_scanned,
-			   e->pages_movable, e->pages_isolated,
-			   e->pages_attempted, e->pages_succeeded,
-			   e->pages_failed, e->left_isolated,
-			   e->dest_pb_last, e->dest_pb_min, e->dest_pb_max,
-			   e->result);
+				   e->current_right_pb, e->new_left, e->new_right,
+				   e->window_generation, e->retry_count,
+				   e->guard_active ? 1 : 0, e->pages_scanned,
+				   e->pages_movable, e->pages_isolated,
+				   e->pages_attempted, e->pages_succeeded,
+				   e->pages_failed, e->left_isolated,
+				   e->dest_pb_last, e->dest_pb_min, e->dest_pb_max,
+				   e->accepted_dest_count,
+				   e->accepted_dest_pb_last,
+				   e->accepted_dest_pb_min,
+				   e->accepted_dest_pb_max,
+				   e->accepted_dest_all_outside_window,
+				   e->accepted_dest_any_inside_window,
+				   e->accepted_dest_any_source_pb,
+				   e->accepted_dest_any_madoki_metadata,
+				   e->accepted_dest_any_selected_metadata,
+				   e->accepted_dest_any_consumed_supply,
+				   e->accepted_dest_window_left,
+				   e->accepted_dest_window_right,
+				   e->accepted_dest_direction_left_count,
+				   e->accepted_dest_direction_right_count,
+				   e->accepted_dest_direction_mixed_count,
+				   e->accepted_dest_direction_unknown_count,
+				   e->result);
 	}
 	spin_unlock_irqrestore(mz->lock, flags);
 }
@@ -5823,17 +6028,35 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		const struct madoki_boundary_worker_cycle_summary *c =
 			&mz->boundary_worker_cycles[idx];
 
-		seq_printf(m,
-			   "  cycle_id=%llu run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
-			   (unsigned long long)c->cycle_id,
-			   (unsigned long long)c->run_id, c->source_pb,
+			seq_printf(m,
+				   "  cycle_id=%llu run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
+				   (unsigned long long)c->cycle_id,
+				   (unsigned long long)c->run_id, c->source_pb,
 			   c->old_left, c->old_right, c->new_left,
-			   c->new_right, c->pages_attempted,
-			   c->pages_succeeded, c->pages_failed,
-			   c->left_isolated, c->dest_pb_min,
-			   c->dest_pb_max, c->dest_all_outside_window,
-			   c->removed_no_coverage, c->removed_no_metadata,
-			   c->removed_no_live_movable, c->result);
+				   c->new_right, c->pages_attempted,
+				   c->pages_succeeded, c->pages_failed,
+				   c->left_isolated, c->dest_pb_min,
+				   c->dest_pb_max, c->dest_all_outside_window,
+				   c->accepted_dest_count,
+				   c->accepted_dest_pb_last,
+				   c->accepted_dest_pb_min,
+				   c->accepted_dest_pb_max,
+				   c->accepted_dest_all_outside_window,
+				   c->accepted_dest_any_inside_window,
+				   c->accepted_dest_any_source_pb,
+				   c->accepted_dest_any_madoki_metadata,
+				   c->accepted_dest_any_selected_metadata,
+				   c->accepted_dest_any_consumed_supply,
+				   c->accepted_dest_window_left,
+				   c->accepted_dest_window_right,
+				   c->accepted_dest_direction_left_count,
+				   c->accepted_dest_direction_right_count,
+				   c->accepted_dest_direction_mixed_count,
+				   c->accepted_dest_direction_unknown_count,
+				   c->eventlog_complete ? 1 : 0,
+				   c->destlog_complete ? 1 : 0,
+				   c->removed_no_coverage, c->removed_no_metadata,
+				   c->removed_no_live_movable, c->result);
 	}
 	spin_unlock_irqrestore(mz->lock, flags);
 }
@@ -6702,6 +6925,12 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_repeated_once,
 				 madoki_boundary_worker_repeated_once);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_retry_once,
 				 madoki_boundary_worker_retry_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_destlog_once,
+				 madoki_boundary_worker_destlog_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_shrink_matrix_once,
+				 madoki_boundary_worker_shrink_matrix_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_repollution_retry_once,
+				 madoki_boundary_worker_repollution_retry_once);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_abort_after_classify_once,
 				 madoki_boundary_worker_abort_after_classify_once);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_abort_after_migration_once,
@@ -6945,6 +7174,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("boundary_worker_retry_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_boundary_worker_retry_once_fops);
+	debugfs_create_file("boundary_worker_destlog_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_destlog_once_fops);
+	debugfs_create_file("boundary_worker_shrink_matrix_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_shrink_matrix_once_fops);
+	debugfs_create_file("boundary_worker_repollution_retry_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_repollution_retry_once_fops);
 	debugfs_create_file("boundary_worker_abort_after_classify_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_boundary_worker_abort_after_classify_once_fops);

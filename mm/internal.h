@@ -140,6 +140,9 @@ int madoki_boundary_refusal_branches_once(void);
 int madoki_boundary_worker_queue_once(void);
 int madoki_boundary_worker_repeated_once(void);
 int madoki_boundary_worker_retry_once(void);
+int madoki_boundary_worker_destlog_once(void);
+int madoki_boundary_worker_shrink_matrix_once(void);
+int madoki_boundary_worker_repollution_retry_once(void);
 int madoki_boundary_worker_abort_after_classify_once(void);
 int madoki_boundary_worker_abort_after_migration_once(void);
 int madoki_boundary_worker_abort_after_reclassify_once(void);
@@ -354,6 +357,21 @@ static inline int madoki_boundary_worker_repeated_once(void)
 }
 
 static inline int madoki_boundary_worker_retry_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_destlog_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_shrink_matrix_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_repollution_retry_once(void)
 {
 	return -EOPNOTSUPP;
 }

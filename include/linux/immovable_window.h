@@ -168,10 +168,14 @@ enum madoki_boundary_worker_event_type {
 	MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_BEGIN,
 	MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_DONE,
 	MADOKI_BOUNDARY_WORKER_EVENT_DIRECT_SHRINK_REFUSED_PENDING_MIGRATION,
+	MADOKI_BOUNDARY_WORKER_EVENT_GUARD_ACQUIRED,
+	MADOKI_BOUNDARY_WORKER_EVENT_GUARD_RELEASED,
 	MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_BEGIN,
 	MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE,
 	MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_BEGIN,
 	MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_REPOLLUTION_SEEN,
+	MADOKI_BOUNDARY_WORKER_EVENT_RETRY_BACKOFF,
 	MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_BEGIN,
 	MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_DONE,
 	MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT,
@@ -184,11 +188,12 @@ enum madoki_boundary_worker_abort_stage {
 	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_CLASSIFY,
 	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_MIGRATION,
 	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_RECLASSIFY,
+	MADOKI_BOUNDARY_WORKER_ABORT_REPOLLUTE_AFTER_MIGRATION,
 	MADOKI_BOUNDARY_WORKER_ABORT_WRONG_BOUNDARY,
 };
 
-#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	512U
-#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	16U
+#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	2048U
+#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	32U
 
 struct madoki_boundary_worker_event {
 	u64 run_id;
@@ -203,6 +208,8 @@ struct madoki_boundary_worker_event {
 	u32 new_left;
 	u32 new_right;
 	unsigned long window_generation;
+	unsigned int retry_count;
+	bool guard_active;
 	unsigned long pages_scanned;
 	unsigned long pages_movable;
 	unsigned long pages_isolated;
@@ -213,6 +220,22 @@ struct madoki_boundary_worker_event {
 	u32 dest_pb_last;
 	u32 dest_pb_min;
 	u32 dest_pb_max;
+	unsigned long accepted_dest_count;
+	u32 accepted_dest_pb_last;
+	u32 accepted_dest_pb_min;
+	u32 accepted_dest_pb_max;
+	unsigned long accepted_dest_all_outside_window;
+	unsigned long accepted_dest_any_inside_window;
+	unsigned long accepted_dest_any_source_pb;
+	unsigned long accepted_dest_any_madoki_metadata;
+	unsigned long accepted_dest_any_selected_metadata;
+	unsigned long accepted_dest_any_consumed_supply;
+	u32 accepted_dest_window_left;
+	u32 accepted_dest_window_right;
+	unsigned long accepted_dest_direction_left_count;
+	unsigned long accepted_dest_direction_right_count;
+	unsigned long accepted_dest_direction_mixed_count;
+	unsigned long accepted_dest_direction_unknown_count;
 	int result;
 };
 
@@ -231,6 +254,24 @@ struct madoki_boundary_worker_cycle_summary {
 	u32 dest_pb_min;
 	u32 dest_pb_max;
 	unsigned long dest_all_outside_window;
+	unsigned long accepted_dest_count;
+	u32 accepted_dest_pb_last;
+	u32 accepted_dest_pb_min;
+	u32 accepted_dest_pb_max;
+	unsigned long accepted_dest_all_outside_window;
+	unsigned long accepted_dest_any_inside_window;
+	unsigned long accepted_dest_any_source_pb;
+	unsigned long accepted_dest_any_madoki_metadata;
+	unsigned long accepted_dest_any_selected_metadata;
+	unsigned long accepted_dest_any_consumed_supply;
+	u32 accepted_dest_window_left;
+	u32 accepted_dest_window_right;
+	unsigned long accepted_dest_direction_left_count;
+	unsigned long accepted_dest_direction_right_count;
+	unsigned long accepted_dest_direction_mixed_count;
+	unsigned long accepted_dest_direction_unknown_count;
+	bool eventlog_complete;
+	bool destlog_complete;
 	unsigned long removed_no_coverage;
 	unsigned long removed_no_metadata;
 	unsigned long removed_no_live_movable;
@@ -2118,6 +2159,22 @@ struct madoki_zone {
 	/* #73L: accepted destinations observed in the source pageblock. */
 	unsigned long boundary_migration_dest_any_madoki_metadata;
 	/* #73L: accepted destinations observed on Madoki metadata. */
+	unsigned long boundary_migration_accepted_dest_count_last;
+	u32 boundary_migration_accepted_dest_pb_last;
+	u32 boundary_migration_accepted_dest_pb_min;
+	u32 boundary_migration_accepted_dest_pb_max;
+	unsigned long boundary_migration_accepted_all_outside_last;
+	unsigned long boundary_migration_accepted_any_inside_last;
+	unsigned long boundary_migration_accepted_any_source_last;
+	unsigned long boundary_migration_accepted_any_metadata_last;
+	unsigned long boundary_migration_accepted_any_selected_last;
+	unsigned long boundary_migration_accepted_any_consumed_last;
+	u32 boundary_migration_accepted_window_left_last;
+	u32 boundary_migration_accepted_window_right_last;
+	unsigned long boundary_migration_accepted_direction_left_last;
+	unsigned long boundary_migration_accepted_direction_right_last;
+	unsigned long boundary_migration_accepted_direction_mixed_last;
+	unsigned long boundary_migration_accepted_direction_unknown_last;
 	unsigned long shrink_after_migration_attempted;
 	/* #73L: right-shrink attempts after bounded real migration. */
 	unsigned long shrink_after_migration_success;
@@ -2321,6 +2378,12 @@ struct madoki_zone {
 	unsigned long boundary_eventlog_overflow_seen;
 	unsigned long boundary_eventlog_bad_run_id;
 	unsigned long boundary_eventlog_bad_sequence;
+	unsigned long boundary_eventlog_schema_version;
+	unsigned long boundary_eventlog_missing_required_event;
+	unsigned long boundary_eventlog_summary_mismatch;
+	unsigned long boundary_eventlog_retry_events_seen;
+	unsigned long boundary_eventlog_guard_events_seen;
+	unsigned long boundary_eventlog_accepted_dest_events_seen;
 	unsigned long boundary_eventlog_last_run_complete_seen;
 	unsigned long boundary_eventlog_per_cycle_summary_available;
 	u64 boundary_eventlog_next_seq;
@@ -2363,8 +2426,12 @@ struct madoki_zone {
 	unsigned long worker_generation_changed_under_stress;
 	unsigned long worker_repollution_seen_under_stress;
 	unsigned long worker_repollution_refused_under_stress;
+	unsigned long worker_repollution_retried_under_stress;
+	unsigned long worker_repollution_retry_success_under_stress;
 	unsigned long worker_wrong_boundary_shrink_under_stress;
 	unsigned long worker_left_isolated_under_stress;
+	unsigned long worker_guard_acquired_under_stress;
+	unsigned long worker_guard_released_under_stress;
 	unsigned long worker_check_passed_under_stress;
 	unsigned long worker_stale_check_passed_under_stress;
 	unsigned long worker_migrate_shrink_cycle_attempted;
@@ -2384,7 +2451,71 @@ struct madoki_zone {
 	unsigned long worker_migrate_shrink_dest_any_inside_window;
 	unsigned long worker_migrate_shrink_dest_any_source_pb;
 	unsigned long worker_migrate_shrink_dest_any_madoki_metadata;
+	unsigned long worker_migrate_shrink_dest_any_selected_metadata;
+	unsigned long worker_migrate_shrink_dest_any_consumed_supply;
 	unsigned long worker_migrate_shrink_stale_after;
+	unsigned long worker_migrate_shrink_eventlog_complete;
+	unsigned long worker_migrate_shrink_destlog_complete;
+	unsigned long worker_destlog_accepted_only_enabled;
+	unsigned long worker_destlog_cycles_recorded;
+	unsigned long worker_destlog_accepted_fields_valid;
+	unsigned long worker_destlog_candidate_fields_separate;
+	unsigned long worker_destlog_eventlog_matches_summary;
+	unsigned long worker_destlog_ambiguous_range_seen;
+	unsigned long worker_destlog_bad_accepted_inside_window;
+	unsigned long worker_destlog_bad_accepted_source_pb;
+	unsigned long worker_destlog_bad_accepted_metadata;
+	unsigned long worker_destlog_bad_accepted_selected_metadata;
+	unsigned long worker_destlog_bad_accepted_consumed_supply;
+	unsigned long migration_direction_recorded;
+	unsigned long migration_direction_source_is_current_right;
+	unsigned long migration_direction_dest_outside_old_window;
+	unsigned long migration_direction_dest_left_of_window;
+	unsigned long migration_direction_dest_right_of_window;
+	unsigned long migration_direction_dest_mixed;
+	unsigned long migration_direction_dest_unknown;
+	unsigned long migration_direction_bad_source;
+	unsigned long migration_direction_bad_dest_inside_window;
+	unsigned long migration_direction_bad_dest_source;
+	unsigned long migration_direction_bad_dest_metadata;
+	unsigned long shrink_matrix_tested_total;
+	unsigned long shrink_matrix_empty_success;
+	unsigned long shrink_matrix_released_success;
+	unsigned long shrink_matrix_live_movable_refused;
+	unsigned long shrink_matrix_migrated_success;
+	unsigned long shrink_matrix_metadata_refused;
+	unsigned long shrink_matrix_consumed_supply_refused;
+	unsigned long shrink_matrix_unknown_refused;
+	unsigned long shrink_matrix_immovable_refused;
+	unsigned long shrink_matrix_stale_generation_refused;
+	unsigned long shrink_matrix_repolluted_refused_or_retried;
+	unsigned long shrink_matrix_wrong_success;
+	unsigned long shrink_matrix_wrong_refusal_missing;
+	unsigned long shrink_matrix_removed_no_coverage;
+	unsigned long shrink_matrix_removed_no_metadata;
+	unsigned long shrink_matrix_removed_no_live_movable;
+	unsigned long shrink_matrix_stale_after;
+	unsigned long shrink_matrix_check_passed;
+	unsigned long worker_boundary_guard_attempted;
+	unsigned long worker_boundary_guard_acquired;
+	unsigned long worker_boundary_guard_released;
+	unsigned long worker_boundary_guard_release_failed;
+	unsigned long worker_boundary_guard_blocked_helper_reuse;
+	unsigned long worker_boundary_guard_repollution_seen;
+	unsigned long worker_boundary_guard_repollution_refused;
+	unsigned long worker_retry_backoff_enabled;
+	unsigned long worker_retry_backoff_attempted;
+	unsigned long worker_retry_backoff_success;
+	unsigned long worker_retry_backoff_budget_exhausted;
+	unsigned long worker_retry_backoff_wrong_boundary_refused;
+	unsigned long worker_retry_backoff_double_migrate_prevented;
+	unsigned long worker_retry_backoff_double_shrink_prevented;
+	unsigned long worker_repollution_retry_attempted;
+	unsigned long worker_repollution_retry_success;
+	unsigned long worker_repollution_expected_refusal;
+	unsigned long worker_repollution_internal_failure;
+	unsigned long worker_repollution_expected_refusal_total;
+	unsigned long worker_retry_budget_expected_refusal_total;
 	unsigned long worker_refused_expected_total;
 	unsigned long worker_failed_internal_total;
 	unsigned long worker_expected_refusal_before_migration;
@@ -2393,6 +2524,8 @@ struct madoki_zone {
 	unsigned long refusal_branch_replay_completed_run_tested;
 	unsigned long refusal_branch_wrong_boundary_tested;
 	unsigned long refusal_branch_abort_injection_tested;
+	unsigned long refusal_branch_stale_generation_tested;
+	unsigned long refusal_branch_repollution_tested;
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;
