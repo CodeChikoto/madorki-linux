@@ -146,6 +146,8 @@ enum madoki_boundary_thp_reject_reason {
 
 enum madoki_boundary_state_machine_state {
 	MADOKI_BOUNDARY_STATE_IDLE = 0,
+	MADOKI_BOUNDARY_STATE_QUEUED,
+	MADOKI_BOUNDARY_STATE_WORKER_ACTIVE,
 	MADOKI_BOUNDARY_STATE_BOUNDARY_CLASSIFIED,
 	MADOKI_BOUNDARY_STATE_SHRINK_REFUSED_PENDING_MIGRATION,
 	MADOKI_BOUNDARY_STATE_MIGRATION_PLANNED,
@@ -154,8 +156,85 @@ enum madoki_boundary_state_machine_state {
 	MADOKI_BOUNDARY_STATE_BOUNDARY_RECLASSIFIED,
 	MADOKI_BOUNDARY_STATE_SHRINK_ACTIVE,
 	MADOKI_BOUNDARY_STATE_SHRINK_DONE,
+	MADOKI_BOUNDARY_STATE_COMPLETED,
 	MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL,
 	MADOKI_BOUNDARY_STATE_FAILED_INTERNAL,
+};
+
+enum madoki_boundary_worker_event_type {
+	MADOKI_BOUNDARY_WORKER_EVENT_NONE = 0,
+	MADOKI_BOUNDARY_WORKER_EVENT_WORK_QUEUED,
+	MADOKI_BOUNDARY_WORKER_EVENT_WORK_STARTED,
+	MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_DIRECT_SHRINK_REFUSED_PENDING_MIGRATION,
+	MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT,
+	MADOKI_BOUNDARY_WORKER_EVENT_INTERNAL_FAILURE,
+	MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED,
+};
+
+enum madoki_boundary_worker_abort_stage {
+	MADOKI_BOUNDARY_WORKER_ABORT_NONE = 0,
+	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_CLASSIFY,
+	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_MIGRATION,
+	MADOKI_BOUNDARY_WORKER_ABORT_AFTER_RECLASSIFY,
+	MADOKI_BOUNDARY_WORKER_ABORT_WRONG_BOUNDARY,
+};
+
+#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	512U
+#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	16U
+
+struct madoki_boundary_worker_event {
+	u64 run_id;
+	u64 event_seq;
+	unsigned long stamp;
+	u32 state;
+	u32 event_type;
+	u32 old_left;
+	u32 old_right;
+	u32 source_pb;
+	u32 current_right_pb;
+	u32 new_left;
+	u32 new_right;
+	unsigned long window_generation;
+	unsigned long pages_scanned;
+	unsigned long pages_movable;
+	unsigned long pages_isolated;
+	unsigned long pages_attempted;
+	unsigned long pages_succeeded;
+	unsigned long pages_failed;
+	unsigned long left_isolated;
+	u32 dest_pb_last;
+	u32 dest_pb_min;
+	u32 dest_pb_max;
+	int result;
+};
+
+struct madoki_boundary_worker_cycle_summary {
+	u64 cycle_id;
+	u64 run_id;
+	u32 source_pb;
+	u32 old_left;
+	u32 old_right;
+	u32 new_left;
+	u32 new_right;
+	unsigned long pages_attempted;
+	unsigned long pages_succeeded;
+	unsigned long pages_failed;
+	unsigned long left_isolated;
+	u32 dest_pb_min;
+	u32 dest_pb_max;
+	unsigned long dest_all_outside_window;
+	unsigned long removed_no_coverage;
+	unsigned long removed_no_metadata;
+	unsigned long removed_no_live_movable;
+	int result;
 };
 
 struct madoki_boundary_pending_exact {
@@ -2199,6 +2278,121 @@ struct madoki_zone {
 	/* #73M: migration refused unsupported source folios. */
 	unsigned long migration_unsupported_left_isolated_pages;
 	/* #73M: isolated pages left after unsupported migration refusal. */
+	unsigned long boundary_state_reset_after_success;
+	/* #73N: worker/state reset after successful terminal state. */
+	unsigned long boundary_state_reset_after_abort;
+	/* #73N: worker/state reset after expected abort. */
+	unsigned long boundary_state_reset_failed;
+	/* #73N: worker/state reset failed validation. */
+	bool boundary_worker_active_state;
+	/* #73N: queued boundary worker is active. */
+	u64 boundary_worker_next_run_id;
+	/* #73N: next queued worker run id. */
+	u64 boundary_worker_run_id;
+	/* #73N: latest queued worker run id. */
+	u64 boundary_worker_completed_run_id;
+	/* #73N: latest completed worker run id. */
+	unsigned long boundary_worker_queue_attempted;
+	unsigned long boundary_worker_queue_success;
+	unsigned long boundary_worker_queue_rejected_busy;
+	unsigned long boundary_worker_queue_rejected_invalid_window;
+	unsigned long boundary_worker_started;
+	unsigned long boundary_worker_completed;
+	unsigned long boundary_worker_expected_aborted;
+	unsigned long boundary_worker_failed_internal;
+	unsigned long boundary_worker_active;
+	unsigned long boundary_worker_active_after_return;
+	unsigned long boundary_worker_window_generation_seen;
+	unsigned long boundary_worker_window_generation_changed_aborted;
+	u32 boundary_worker_source_pb;
+	u32 boundary_worker_expected_source_pb;
+	u32 boundary_worker_old_left;
+	u32 boundary_worker_old_right;
+	u32 boundary_worker_new_left;
+	u32 boundary_worker_new_right;
+	unsigned long boundary_worker_source_is_current_right;
+	unsigned long boundary_worker_source_not_current_right_rejected;
+	unsigned long boundary_worker_wrong_boundary_shrink_rejected;
+	unsigned long boundary_worker_left_isolated_after_return;
+	unsigned long boundary_worker_stale_state_after_return;
+	bool boundary_eventlog_enabled;
+	unsigned long boundary_eventlog_events_written;
+	unsigned long boundary_eventlog_events_dropped;
+	unsigned long boundary_eventlog_overflow_seen;
+	unsigned long boundary_eventlog_bad_run_id;
+	unsigned long boundary_eventlog_bad_sequence;
+	unsigned long boundary_eventlog_last_run_complete_seen;
+	unsigned long boundary_eventlog_per_cycle_summary_available;
+	u64 boundary_eventlog_next_seq;
+	unsigned int boundary_eventlog_head;
+	unsigned int boundary_eventlog_count;
+	struct madoki_boundary_worker_event
+		boundary_eventlog[MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS];
+	u64 boundary_worker_cycle_next_id;
+	unsigned int boundary_worker_cycle_head;
+	unsigned int boundary_worker_cycle_count;
+	struct madoki_boundary_worker_cycle_summary
+		boundary_worker_cycles[MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS];
+	unsigned long worker_abort_inject_after_classify;
+	unsigned long worker_abort_inject_after_isolate;
+	unsigned long worker_abort_inject_after_migration;
+	unsigned long worker_abort_inject_after_reclassify;
+	unsigned long worker_abort_expected_total;
+	unsigned long worker_abort_internal_failure_total;
+	unsigned long worker_retry_attempted;
+	unsigned long worker_retry_success;
+	unsigned long worker_retry_expected_refusal;
+	unsigned long worker_retry_failed_internal;
+	unsigned long worker_duplicate_queue_attempted;
+	unsigned long worker_duplicate_queue_rejected;
+	unsigned long worker_replay_completed_run_attempted;
+	unsigned long worker_replay_completed_run_rejected;
+	unsigned long worker_idempotence_check_passed;
+	unsigned long worker_double_migration_prevented;
+	unsigned long worker_double_shrink_prevented;
+	unsigned long worker_wrong_boundary_retry_rejected;
+	unsigned long worker_abort_left_isolated_pages;
+	unsigned long worker_abort_stale_active_after_return;
+	unsigned long worker_concurrent_stress_started;
+	long worker_concurrent_stress_rc;
+	bool worker_concurrent_stress_active;
+	unsigned long worker_cycles_attempted_under_stress;
+	unsigned long worker_cycles_success_under_stress;
+	unsigned long worker_cycles_expected_refusal_under_stress;
+	unsigned long worker_cycles_internal_failure_under_stress;
+	unsigned long worker_generation_changed_under_stress;
+	unsigned long worker_repollution_seen_under_stress;
+	unsigned long worker_repollution_refused_under_stress;
+	unsigned long worker_wrong_boundary_shrink_under_stress;
+	unsigned long worker_left_isolated_under_stress;
+	unsigned long worker_check_passed_under_stress;
+	unsigned long worker_stale_check_passed_under_stress;
+	unsigned long worker_migrate_shrink_cycle_attempted;
+	unsigned long worker_migrate_shrink_cycle_success;
+	unsigned long worker_migrate_shrink_cycle_expected_refusal;
+	unsigned long worker_migrate_shrink_cycle_failed_internal;
+	unsigned long worker_migrate_shrink_distinct_source_pbs;
+	u32 worker_migrate_shrink_source_pb_last;
+	unsigned long worker_migrate_shrink_pages_attempted_total;
+	unsigned long worker_migrate_shrink_pages_succeeded_total;
+	unsigned long worker_migrate_shrink_pages_failed_total;
+	unsigned long worker_migrate_shrink_left_isolated_pages;
+	unsigned long worker_migrate_shrink_removed_block_no_coverage;
+	unsigned long worker_migrate_shrink_removed_block_no_metadata;
+	unsigned long worker_migrate_shrink_removed_block_no_live_movable;
+	unsigned long worker_migrate_shrink_dest_all_outside_window;
+	unsigned long worker_migrate_shrink_dest_any_inside_window;
+	unsigned long worker_migrate_shrink_dest_any_source_pb;
+	unsigned long worker_migrate_shrink_dest_any_madoki_metadata;
+	unsigned long worker_migrate_shrink_stale_after;
+	unsigned long worker_refused_expected_total;
+	unsigned long worker_failed_internal_total;
+	unsigned long worker_expected_refusal_before_migration;
+	unsigned long worker_internal_failure_total;
+	unsigned long refusal_branch_duplicate_worker_queue_tested;
+	unsigned long refusal_branch_replay_completed_run_tested;
+	unsigned long refusal_branch_wrong_boundary_tested;
+	unsigned long refusal_branch_abort_injection_tested;
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;

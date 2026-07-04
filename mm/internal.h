@@ -137,6 +137,17 @@ int madoki_boundary_migrate_then_shrink_once(void);
 int madoki_boundary_guarded_migrate_shrink_once(void);
 int madoki_boundary_guarded_migrate_shrink_repeated_once(void);
 int madoki_boundary_refusal_branches_once(void);
+int madoki_boundary_worker_queue_once(void);
+int madoki_boundary_worker_repeated_once(void);
+int madoki_boundary_worker_retry_once(void);
+int madoki_boundary_worker_abort_after_classify_once(void);
+int madoki_boundary_worker_abort_after_migration_once(void);
+int madoki_boundary_worker_abort_after_reclassify_once(void);
+int madoki_boundary_worker_duplicate_queue_once(void);
+int madoki_boundary_worker_replay_completed_run_once(void);
+int madoki_boundary_worker_wrong_boundary_once(void);
+int madoki_boundary_worker_concurrent_stress_start(void);
+int madoki_boundary_worker_concurrent_stress_finish_success(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -328,6 +339,61 @@ static inline int madoki_boundary_guarded_migrate_shrink_repeated_once(void)
 }
 
 static inline int madoki_boundary_refusal_branches_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_queue_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_repeated_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_retry_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_abort_after_classify_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_abort_after_migration_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_abort_after_reclassify_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_duplicate_queue_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_replay_completed_run_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_wrong_boundary_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_concurrent_stress_start(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_boundary_worker_concurrent_stress_finish_success(void)
 {
 	return -EOPNOTSUPP;
 }

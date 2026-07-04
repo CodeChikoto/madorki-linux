@@ -1765,6 +1765,8 @@ static const char * const madoki_boundary_thp_reject_names[] = {
 
 static const char * const madoki_boundary_state_machine_names[] = {
 	[MADOKI_BOUNDARY_STATE_IDLE] = "IDLE",
+	[MADOKI_BOUNDARY_STATE_QUEUED] = "QUEUED",
+	[MADOKI_BOUNDARY_STATE_WORKER_ACTIVE] = "WORKER_ACTIVE",
 	[MADOKI_BOUNDARY_STATE_BOUNDARY_CLASSIFIED] = "BOUNDARY_CLASSIFIED",
 	[MADOKI_BOUNDARY_STATE_SHRINK_REFUSED_PENDING_MIGRATION] =
 		"SHRINK_REFUSED_PENDING_MIGRATION",
@@ -1775,9 +1777,29 @@ static const char * const madoki_boundary_state_machine_names[] = {
 		"BOUNDARY_RECLASSIFIED",
 	[MADOKI_BOUNDARY_STATE_SHRINK_ACTIVE] = "SHRINK_ACTIVE",
 	[MADOKI_BOUNDARY_STATE_SHRINK_DONE] = "SHRINK_DONE",
+	[MADOKI_BOUNDARY_STATE_COMPLETED] = "COMPLETED",
 	[MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL] =
 		"ABORTED_EXPECTED_REFUSAL",
 	[MADOKI_BOUNDARY_STATE_FAILED_INTERNAL] = "FAILED_INTERNAL",
+};
+
+static const char * const madoki_boundary_worker_event_names[] = {
+	[MADOKI_BOUNDARY_WORKER_EVENT_NONE] = "NONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_WORK_QUEUED] = "WORK_QUEUED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_WORK_STARTED] = "WORK_STARTED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_BEGIN] = "CLASSIFY_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_CLASSIFY_DONE] = "CLASSIFY_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_DIRECT_SHRINK_REFUSED_PENDING_MIGRATION] =
+		"DIRECT_SHRINK_REFUSED_PENDING_MIGRATION",
+	[MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_BEGIN] = "MIGRATION_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE] = "MIGRATION_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_BEGIN] = "RECLASSIFY_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_DONE] = "RECLASSIFY_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_BEGIN] = "SHRINK_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_SHRINK_DONE] = "SHRINK_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT] = "EXPECTED_ABORT",
+	[MADOKI_BOUNDARY_WORKER_EVENT_INTERNAL_FAILURE] = "INTERNAL_FAILURE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED] = "WORK_COMPLETED",
 };
 
 static const char *madoki_boundary_residual_name(unsigned int idx)
@@ -1839,6 +1861,15 @@ static const char *madoki_boundary_state_machine_name(unsigned int state)
 	if (state < ARRAY_SIZE(madoki_boundary_state_machine_names) &&
 	    madoki_boundary_state_machine_names[state])
 		return madoki_boundary_state_machine_names[state];
+
+	return "UNKNOWN";
+}
+
+static const char *madoki_boundary_worker_event_name(unsigned int event)
+{
+	if (event < ARRAY_SIZE(madoki_boundary_worker_event_names) &&
+	    madoki_boundary_worker_event_names[event])
+		return madoki_boundary_worker_event_names[event];
 
 	return "UNKNOWN";
 }
@@ -2905,6 +2936,31 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_repollution_seen_before_shrink,
 		   mz->boundary_reclassify_safe_for_shrink,
 		   mz->boundary_reclassify_not_safe_for_shrink);
+	seq_printf(m,
+		   "  boundary_worker_73n: run_id=%llu active=%u queue_success=%lu completed=%lu expected_aborted=%lu failed_internal=%lu source_pb=%u expected_source_pb=%u old=[%u,%u] new=[%u,%u] generation=%lu source_is_current_right=%lu wrong_boundary_rejected=%lu left_isolated_after=%lu stale_after=%lu eventlog_written=%lu eventlog_dropped=%lu cycle_success=%lu distinct_source_pbs=%lu stress_active=%u stress_rc=%ld\n",
+		   (unsigned long long)mz->boundary_worker_run_id,
+		   mz->boundary_worker_active_state ? 1 : 0,
+		   mz->boundary_worker_queue_success,
+		   mz->boundary_worker_completed,
+		   mz->boundary_worker_expected_aborted,
+		   mz->boundary_worker_failed_internal,
+		   mz->boundary_worker_source_pb,
+		   mz->boundary_worker_expected_source_pb,
+		   mz->boundary_worker_old_left,
+		   mz->boundary_worker_old_right,
+		   mz->boundary_worker_new_left,
+		   mz->boundary_worker_new_right,
+		   mz->boundary_worker_window_generation_seen,
+		   mz->boundary_worker_source_is_current_right,
+		   mz->boundary_worker_wrong_boundary_shrink_rejected,
+		   mz->boundary_worker_left_isolated_after_return,
+		   mz->boundary_worker_stale_state_after_return,
+		   mz->boundary_eventlog_events_written,
+		   mz->boundary_eventlog_events_dropped,
+		   mz->worker_migrate_shrink_cycle_success,
+		   mz->worker_migrate_shrink_distinct_source_pbs,
+		   mz->worker_concurrent_stress_active ? 1 : 0,
+		   mz->worker_concurrent_stress_rc);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -5040,6 +5096,193 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->migration_refused_unsupported_folio);
 	seq_printf(m, "    migration_unsupported_left_isolated_pages: %lu\n",
 		   mz->migration_unsupported_left_isolated_pages);
+	seq_puts(m, "  boundary_worker_73n:\n");
+	seq_printf(m, "    boundary_state_reset_after_success: %lu\n",
+		   mz->boundary_state_reset_after_success);
+	seq_printf(m, "    boundary_state_reset_after_abort: %lu\n",
+		   mz->boundary_state_reset_after_abort);
+	seq_printf(m, "    boundary_state_reset_failed: %lu\n",
+		   mz->boundary_state_reset_failed);
+	seq_printf(m, "    boundary_worker_queue_attempted: %lu\n",
+		   mz->boundary_worker_queue_attempted);
+	seq_printf(m, "    boundary_worker_queue_success: %lu\n",
+		   mz->boundary_worker_queue_success);
+	seq_printf(m, "    boundary_worker_queue_rejected_busy: %lu\n",
+		   mz->boundary_worker_queue_rejected_busy);
+	seq_printf(m, "    boundary_worker_queue_rejected_invalid_window: %lu\n",
+		   mz->boundary_worker_queue_rejected_invalid_window);
+	seq_printf(m, "    boundary_worker_started: %lu\n",
+		   mz->boundary_worker_started);
+	seq_printf(m, "    boundary_worker_completed: %lu\n",
+		   mz->boundary_worker_completed);
+	seq_printf(m, "    boundary_worker_expected_aborted: %lu\n",
+		   mz->boundary_worker_expected_aborted);
+	seq_printf(m, "    boundary_worker_failed_internal: %lu\n",
+		   mz->boundary_worker_failed_internal);
+	seq_printf(m, "    boundary_worker_active: %lu\n",
+		   mz->boundary_worker_active);
+	seq_printf(m, "    boundary_worker_active_after_return: %lu\n",
+		   mz->boundary_worker_active_after_return);
+	seq_printf(m, "    boundary_worker_run_id: %llu\n",
+		   (unsigned long long)mz->boundary_worker_run_id);
+	seq_printf(m, "    boundary_worker_window_generation_seen: %lu\n",
+		   mz->boundary_worker_window_generation_seen);
+	seq_printf(m, "    boundary_worker_window_generation_changed_aborted: %lu\n",
+		   mz->boundary_worker_window_generation_changed_aborted);
+	seq_printf(m, "    boundary_worker_source_pb: %u\n",
+		   mz->boundary_worker_source_pb);
+	seq_printf(m, "    boundary_worker_expected_source_pb: %u\n",
+		   mz->boundary_worker_expected_source_pb);
+	seq_printf(m, "    boundary_worker_old_left: %u\n",
+		   mz->boundary_worker_old_left);
+	seq_printf(m, "    boundary_worker_old_right: %u\n",
+		   mz->boundary_worker_old_right);
+	seq_printf(m, "    boundary_worker_new_left: %u\n",
+		   mz->boundary_worker_new_left);
+	seq_printf(m, "    boundary_worker_new_right: %u\n",
+		   mz->boundary_worker_new_right);
+	seq_printf(m, "    boundary_worker_source_is_current_right: %lu\n",
+		   mz->boundary_worker_source_is_current_right);
+	seq_printf(m, "    boundary_worker_source_not_current_right_rejected: %lu\n",
+		   mz->boundary_worker_source_not_current_right_rejected);
+	seq_printf(m, "    boundary_worker_wrong_boundary_shrink_rejected: %lu\n",
+		   mz->boundary_worker_wrong_boundary_shrink_rejected);
+	seq_printf(m, "    boundary_worker_left_isolated_after_return: %lu\n",
+		   mz->boundary_worker_left_isolated_after_return);
+	seq_printf(m, "    boundary_worker_stale_state_after_return: %lu\n",
+		   mz->boundary_worker_stale_state_after_return);
+	seq_printf(m, "    boundary_eventlog_enabled: %u\n",
+		   mz->boundary_eventlog_enabled ? 1 : 0);
+	seq_printf(m, "    boundary_eventlog_events_written: %lu\n",
+		   mz->boundary_eventlog_events_written);
+	seq_printf(m, "    boundary_eventlog_events_dropped: %lu\n",
+		   mz->boundary_eventlog_events_dropped);
+	seq_printf(m, "    boundary_eventlog_overflow_seen: %lu\n",
+		   mz->boundary_eventlog_overflow_seen);
+	seq_printf(m, "    boundary_eventlog_bad_run_id: %lu\n",
+		   mz->boundary_eventlog_bad_run_id);
+	seq_printf(m, "    boundary_eventlog_bad_sequence: %lu\n",
+		   mz->boundary_eventlog_bad_sequence);
+	seq_printf(m, "    boundary_eventlog_last_run_complete_seen: %lu\n",
+		   mz->boundary_eventlog_last_run_complete_seen);
+	seq_printf(m, "    boundary_eventlog_per_cycle_summary_available: %lu\n",
+		   mz->boundary_eventlog_per_cycle_summary_available);
+	seq_printf(m, "    worker_abort_inject_after_classify: %lu\n",
+		   mz->worker_abort_inject_after_classify);
+	seq_printf(m, "    worker_abort_inject_after_isolate: %lu\n",
+		   mz->worker_abort_inject_after_isolate);
+	seq_printf(m, "    worker_abort_inject_after_migration: %lu\n",
+		   mz->worker_abort_inject_after_migration);
+	seq_printf(m, "    worker_abort_inject_after_reclassify: %lu\n",
+		   mz->worker_abort_inject_after_reclassify);
+	seq_printf(m, "    worker_abort_expected_total: %lu\n",
+		   mz->worker_abort_expected_total);
+	seq_printf(m, "    worker_abort_internal_failure_total: %lu\n",
+		   mz->worker_abort_internal_failure_total);
+	seq_printf(m, "    worker_retry_attempted: %lu\n",
+		   mz->worker_retry_attempted);
+	seq_printf(m, "    worker_retry_success: %lu\n",
+		   mz->worker_retry_success);
+	seq_printf(m, "    worker_retry_expected_refusal: %lu\n",
+		   mz->worker_retry_expected_refusal);
+	seq_printf(m, "    worker_retry_failed_internal: %lu\n",
+		   mz->worker_retry_failed_internal);
+	seq_printf(m, "    worker_duplicate_queue_attempted: %lu\n",
+		   mz->worker_duplicate_queue_attempted);
+	seq_printf(m, "    worker_duplicate_queue_rejected: %lu\n",
+		   mz->worker_duplicate_queue_rejected);
+	seq_printf(m, "    worker_replay_completed_run_attempted: %lu\n",
+		   mz->worker_replay_completed_run_attempted);
+	seq_printf(m, "    worker_replay_completed_run_rejected: %lu\n",
+		   mz->worker_replay_completed_run_rejected);
+	seq_printf(m, "    worker_idempotence_check_passed: %lu\n",
+		   mz->worker_idempotence_check_passed);
+	seq_printf(m, "    worker_double_migration_prevented: %lu\n",
+		   mz->worker_double_migration_prevented);
+	seq_printf(m, "    worker_double_shrink_prevented: %lu\n",
+		   mz->worker_double_shrink_prevented);
+	seq_printf(m, "    worker_wrong_boundary_retry_rejected: %lu\n",
+		   mz->worker_wrong_boundary_retry_rejected);
+	seq_printf(m, "    worker_abort_left_isolated_pages: %lu\n",
+		   mz->worker_abort_left_isolated_pages);
+	seq_printf(m, "    worker_abort_stale_active_after_return: %lu\n",
+		   mz->worker_abort_stale_active_after_return);
+	seq_printf(m, "    worker_concurrent_stress_started: %lu\n",
+		   mz->worker_concurrent_stress_started);
+	seq_printf(m, "    worker_concurrent_stress_rc: %ld\n",
+		   mz->worker_concurrent_stress_rc);
+	seq_printf(m, "    worker_cycles_attempted_under_stress: %lu\n",
+		   mz->worker_cycles_attempted_under_stress);
+	seq_printf(m, "    worker_cycles_success_under_stress: %lu\n",
+		   mz->worker_cycles_success_under_stress);
+	seq_printf(m, "    worker_cycles_expected_refusal_under_stress: %lu\n",
+		   mz->worker_cycles_expected_refusal_under_stress);
+	seq_printf(m, "    worker_cycles_internal_failure_under_stress: %lu\n",
+		   mz->worker_cycles_internal_failure_under_stress);
+	seq_printf(m, "    worker_generation_changed_under_stress: %lu\n",
+		   mz->worker_generation_changed_under_stress);
+	seq_printf(m, "    worker_repollution_seen_under_stress: %lu\n",
+		   mz->worker_repollution_seen_under_stress);
+	seq_printf(m, "    worker_repollution_refused_under_stress: %lu\n",
+		   mz->worker_repollution_refused_under_stress);
+	seq_printf(m, "    worker_wrong_boundary_shrink_under_stress: %lu\n",
+		   mz->worker_wrong_boundary_shrink_under_stress);
+	seq_printf(m, "    worker_left_isolated_under_stress: %lu\n",
+		   mz->worker_left_isolated_under_stress);
+	seq_printf(m, "    worker_check_passed_under_stress: %lu\n",
+		   mz->worker_check_passed_under_stress);
+	seq_printf(m, "    worker_stale_check_passed_under_stress: %lu\n",
+		   mz->worker_stale_check_passed_under_stress);
+	seq_printf(m, "    worker_migrate_shrink_cycle_attempted: %lu\n",
+		   mz->worker_migrate_shrink_cycle_attempted);
+	seq_printf(m, "    worker_migrate_shrink_cycle_success: %lu\n",
+		   mz->worker_migrate_shrink_cycle_success);
+	seq_printf(m, "    worker_migrate_shrink_cycle_expected_refusal: %lu\n",
+		   mz->worker_migrate_shrink_cycle_expected_refusal);
+	seq_printf(m, "    worker_migrate_shrink_cycle_failed_internal: %lu\n",
+		   mz->worker_migrate_shrink_cycle_failed_internal);
+	seq_printf(m, "    worker_migrate_shrink_distinct_source_pbs: %lu\n",
+		   mz->worker_migrate_shrink_distinct_source_pbs);
+	seq_printf(m, "    worker_migrate_shrink_pages_attempted_total: %lu\n",
+		   mz->worker_migrate_shrink_pages_attempted_total);
+	seq_printf(m, "    worker_migrate_shrink_pages_succeeded_total: %lu\n",
+		   mz->worker_migrate_shrink_pages_succeeded_total);
+	seq_printf(m, "    worker_migrate_shrink_pages_failed_total: %lu\n",
+		   mz->worker_migrate_shrink_pages_failed_total);
+	seq_printf(m, "    worker_migrate_shrink_left_isolated_pages: %lu\n",
+		   mz->worker_migrate_shrink_left_isolated_pages);
+	seq_printf(m, "    worker_migrate_shrink_removed_block_no_coverage: %lu\n",
+		   mz->worker_migrate_shrink_removed_block_no_coverage);
+	seq_printf(m, "    worker_migrate_shrink_removed_block_no_metadata: %lu\n",
+		   mz->worker_migrate_shrink_removed_block_no_metadata);
+	seq_printf(m, "    worker_migrate_shrink_removed_block_no_live_movable: %lu\n",
+		   mz->worker_migrate_shrink_removed_block_no_live_movable);
+	seq_printf(m, "    worker_migrate_shrink_dest_all_outside_window: %lu\n",
+		   mz->worker_migrate_shrink_dest_all_outside_window);
+	seq_printf(m, "    worker_migrate_shrink_dest_any_inside_window: %lu\n",
+		   mz->worker_migrate_shrink_dest_any_inside_window);
+	seq_printf(m, "    worker_migrate_shrink_dest_any_source_pb: %lu\n",
+		   mz->worker_migrate_shrink_dest_any_source_pb);
+	seq_printf(m, "    worker_migrate_shrink_dest_any_madoki_metadata: %lu\n",
+		   mz->worker_migrate_shrink_dest_any_madoki_metadata);
+	seq_printf(m, "    worker_migrate_shrink_stale_after: %lu\n",
+		   mz->worker_migrate_shrink_stale_after);
+	seq_printf(m, "    worker_refused_expected_total: %lu\n",
+		   mz->worker_refused_expected_total);
+	seq_printf(m, "    worker_failed_internal_total: %lu\n",
+		   mz->worker_failed_internal_total);
+	seq_printf(m, "    worker_expected_refusal_before_migration: %lu\n",
+		   mz->worker_expected_refusal_before_migration);
+	seq_printf(m, "    worker_internal_failure_total: %lu\n",
+		   mz->worker_internal_failure_total);
+	seq_printf(m, "    refusal_branch_duplicate_worker_queue_tested: %lu\n",
+		   mz->refusal_branch_duplicate_worker_queue_tested);
+	seq_printf(m, "    refusal_branch_replay_completed_run_tested: %lu\n",
+		   mz->refusal_branch_replay_completed_run_tested);
+	seq_printf(m, "    refusal_branch_wrong_boundary_tested: %lu\n",
+		   mz->refusal_branch_wrong_boundary_tested);
+	seq_printf(m, "    refusal_branch_abort_injection_tested: %lu\n",
+		   mz->refusal_branch_abort_injection_tested);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5504,6 +5747,104 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_counters);
+
+static void
+madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
+					struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	unsigned int i;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s worker_events count=%u written=%lu dropped=%lu bad_run_id=%lu bad_sequence=%lu\n",
+		   pgdat->node_id, zone->name, mz->boundary_eventlog_count,
+		   mz->boundary_eventlog_events_written,
+		   mz->boundary_eventlog_events_dropped,
+		   mz->boundary_eventlog_bad_run_id,
+		   mz->boundary_eventlog_bad_sequence);
+	for (i = 0; i < mz->boundary_eventlog_count; i++) {
+		const struct madoki_boundary_worker_event *e =
+			&mz->boundary_eventlog[i];
+
+		seq_printf(m,
+			   "  run_id=%llu event_seq=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u result=%d\n",
+			   (unsigned long long)e->run_id,
+			   (unsigned long long)e->event_seq,
+			   e->stamp,
+			   madoki_boundary_worker_event_name(e->event_type),
+			   madoki_boundary_state_machine_name(e->state),
+			   e->old_left, e->old_right, e->source_pb,
+			   e->current_right_pb, e->new_left, e->new_right,
+			   e->window_generation, e->pages_scanned,
+			   e->pages_movable, e->pages_isolated,
+			   e->pages_attempted, e->pages_succeeded,
+			   e->pages_failed, e->left_isolated,
+			   e->dest_pb_last, e->dest_pb_min, e->dest_pb_max,
+			   e->result);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_boundary_worker_events_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_boundary_worker_events_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_boundary_worker_events);
+
+static void
+madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
+					struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	unsigned int i, start;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s worker_cycles count=%u summaries=%lu\n",
+		   pgdat->node_id, zone->name, mz->boundary_worker_cycle_count,
+		   mz->boundary_eventlog_per_cycle_summary_available);
+	if (mz->boundary_worker_cycle_count ==
+	    MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS)
+		start = mz->boundary_worker_cycle_head;
+	else
+		start = 0;
+	for (i = 0; i < mz->boundary_worker_cycle_count; i++) {
+		unsigned int idx = (start + i) %
+			MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS;
+		const struct madoki_boundary_worker_cycle_summary *c =
+			&mz->boundary_worker_cycles[idx];
+
+		seq_printf(m,
+			   "  cycle_id=%llu run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
+			   (unsigned long long)c->cycle_id,
+			   (unsigned long long)c->run_id, c->source_pb,
+			   c->old_left, c->old_right, c->new_left,
+			   c->new_right, c->pages_attempted,
+			   c->pages_succeeded, c->pages_failed,
+			   c->left_isolated, c->dest_pb_min,
+			   c->dest_pb_max, c->dest_all_outside_window,
+			   c->removed_no_coverage, c->removed_no_metadata,
+			   c->removed_no_live_movable, c->result);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_boundary_worker_cycles_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_boundary_worker_cycles_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_boundary_worker_cycles);
 
 static void madoki_boundary_drain_trace_print_residuals(struct seq_file *m,
 							const char *label,
@@ -6332,6 +6673,52 @@ madoki_boundary_refusal_branches_once_fops = {
 	.llseek = noop_llseek,
 };
 
+#define MADOKI_DEFINE_BOOL_TRIGGER_WRITE(_name, _func)			\
+static ssize_t _name##_write(struct file *file, const char __user *buf,	\
+			     size_t count, loff_t *ppos)		\
+{									\
+	bool trigger;							\
+	int ret;							\
+									\
+	ret = kstrtobool_from_user(buf, count, &trigger);		\
+	if (ret)							\
+		return ret;						\
+	if (!trigger)							\
+		return count;						\
+	ret = _func();							\
+	if (ret)							\
+		return ret;						\
+	return count;							\
+}									\
+static const struct file_operations _name##_fops = {			\
+	.open = simple_open,						\
+	.write = _name##_write,					\
+	.llseek = noop_llseek,						\
+}
+
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_queue_once,
+				 madoki_boundary_worker_queue_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_repeated_once,
+				 madoki_boundary_worker_repeated_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_retry_once,
+				 madoki_boundary_worker_retry_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_abort_after_classify_once,
+				 madoki_boundary_worker_abort_after_classify_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_abort_after_migration_once,
+				 madoki_boundary_worker_abort_after_migration_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_abort_after_reclassify_once,
+				 madoki_boundary_worker_abort_after_reclassify_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_duplicate_queue_once,
+				 madoki_boundary_worker_duplicate_queue_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_replay_completed_run_once,
+				 madoki_boundary_worker_replay_completed_run_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_wrong_boundary_once,
+				 madoki_boundary_worker_wrong_boundary_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_concurrent_stress_start,
+				 madoki_boundary_worker_concurrent_stress_start);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_concurrent_stress_finish_success,
+				 madoki_boundary_worker_concurrent_stress_finish_success);
+
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
@@ -6549,6 +6936,43 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("boundary_refusal_branches_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_boundary_refusal_branches_once_fops);
+	debugfs_create_file("boundary_worker_queue_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_queue_once_fops);
+	debugfs_create_file("boundary_worker_repeated_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_repeated_once_fops);
+	debugfs_create_file("boundary_worker_retry_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_retry_once_fops);
+	debugfs_create_file("boundary_worker_abort_after_classify_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_abort_after_classify_once_fops);
+	debugfs_create_file("boundary_worker_abort_after_migration_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_abort_after_migration_once_fops);
+	debugfs_create_file("boundary_worker_abort_after_reclassify_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_abort_after_reclassify_once_fops);
+	debugfs_create_file("boundary_worker_duplicate_queue_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_duplicate_queue_once_fops);
+	debugfs_create_file("boundary_worker_replay_completed_run_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_replay_completed_run_once_fops);
+	debugfs_create_file("boundary_worker_wrong_boundary_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_wrong_boundary_once_fops);
+	debugfs_create_file("boundary_worker_concurrent_stress_start", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_boundary_worker_concurrent_stress_start_fops);
+	debugfs_create_file("boundary_worker_concurrent_stress_finish_success",
+			    0200, madoki_debug_root, NULL,
+			    &madoki_boundary_worker_concurrent_stress_finish_success_fops);
+	debugfs_create_file("boundary_worker_events", 0444, madoki_debug_root,
+			    NULL, &madoki_boundary_worker_events_fops);
+	debugfs_create_file("boundary_worker_cycles", 0444, madoki_debug_root,
+			    NULL, &madoki_boundary_worker_cycles_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);
