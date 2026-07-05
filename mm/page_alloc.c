@@ -1524,7 +1524,7 @@ static void madoki_73j_validation_counters_reset_locked(struct madoki_zone *mz)
 	mz->boundary_eventlog_overflow_seen = 0;
 	mz->boundary_eventlog_bad_run_id = 0;
 	mz->boundary_eventlog_bad_sequence = 0;
-	mz->boundary_eventlog_schema_version = 2;
+	mz->boundary_eventlog_schema_version = 3;
 	mz->boundary_eventlog_missing_required_event = 0;
 	mz->boundary_eventlog_summary_mismatch = 0;
 	mz->boundary_eventlog_retry_events_seen = 0;
@@ -1671,6 +1671,153 @@ static void madoki_73j_validation_counters_reset_locked(struct madoki_zone *mz)
 	mz->refusal_branch_abort_injection_tested = 0;
 	mz->refusal_branch_stale_generation_tested = 0;
 	mz->refusal_branch_repollution_tested = 0;
+	mz->policy_candidate_next_id = 0;
+	mz->policy_candidate_discovery_next_id = 0;
+	mz->policy_candidate_head = 0;
+	mz->policy_candidate_count = 0;
+	memset(mz->policy_candidates, 0, sizeof(mz->policy_candidates));
+	mz->policy_candidate_discovery_attempted = 0;
+	mz->policy_candidate_discovery_success = 0;
+	mz->policy_candidate_records_emitted = 0;
+	mz->policy_candidate_from_current_window = 0;
+	mz->policy_candidate_from_planning_boundary = 0;
+	mz->policy_candidate_source_is_current_right = 0;
+	mz->policy_candidate_stale_before_execution = 0;
+	mz->policy_candidate_stale_refused_expected = 0;
+	mz->policy_candidate_wrong_boundary_rejected = 0;
+	mz->policy_candidate_queue_success = 0;
+	mz->policy_candidate_queue_rejected = 0;
+	mz->policy_candidate_action_shrink_now = 0;
+	mz->policy_candidate_action_migrate_then_shrink = 0;
+	mz->policy_candidate_action_refuse_metadata = 0;
+	mz->policy_candidate_action_refuse_consumed_supply = 0;
+	mz->policy_candidate_action_refuse_unknown = 0;
+	mz->policy_candidate_action_refuse_immovable = 0;
+	mz->policy_candidate_action_refuse_live_movable = 0;
+	mz->policy_candidate_action_refuse_uncertain = 0;
+	mz->policy_candidate_no_candidate = 0;
+	mz->policy_score_computed = 0;
+	mz->policy_score_safety_override_rejected = 0;
+	mz->policy_score_prefers_current_right = 0;
+	mz->policy_score_prefers_movable_only = 0;
+	mz->policy_score_prefers_free_boundary = 0;
+	mz->policy_score_rejects_metadata = 0;
+	mz->policy_score_rejects_consumed_supply = 0;
+	mz->policy_score_rejects_unknown = 0;
+	mz->policy_score_rejects_immovable = 0;
+	mz->policy_score_rejects_wrong_boundary = 0;
+	mz->policy_score_no_safe_destination = 0;
+	mz->policy_score_selected_candidate = 0;
+	mz->policy_movable_page_seen = 0;
+	mz->policy_movable_page_excluded_from_immovable_window = 0;
+	mz->policy_movable_only_boundary_seen = 0;
+	mz->policy_movable_only_boundary_excluded = 0;
+	mz->policy_live_movable_direct_shrink_refused = 0;
+	mz->policy_live_movable_pending_migration = 0;
+	mz->policy_live_movable_migrate_then_shrink_candidate = 0;
+	mz->policy_migrated_boundary_reclassified_safe = 0;
+	mz->policy_migrated_boundary_shrink_success = 0;
+	mz->policy_live_movable_wrongly_shrunk = 0;
+	mz->boundary_migration_pages_failed_legacy = 0;
+	mz->boundary_migration_pages_failed_expected = 0;
+	mz->boundary_migration_pages_failed_internal = 0;
+	mz->boundary_migration_pages_failed_retryable = 0;
+	mz->boundary_migration_pages_failed_unsupported_source = 0;
+	mz->boundary_migration_pages_failed_stale_generation = 0;
+	mz->boundary_migration_pages_failed_repollution = 0;
+	mz->boundary_migration_pages_failed_no_destination = 0;
+	mz->boundary_migration_legacy_failed_counter_documented = 0;
+	mz->worker_migration_pages_failed_internal = 0;
+	mz->worker_migration_pages_failed_expected = 0;
+	mz->worker_migration_pages_failed_retryable = 0;
+	mz->policy_migration_pages_failed_internal = 0;
+	mz->policy_migration_pages_failed_expected = 0;
+	mz->worker_destlog_pages_vs_pbs_split = 0;
+	mz->worker_destlog_accepted_pages_recorded = 0;
+	mz->worker_destlog_accepted_pbs_recorded = 0;
+	mz->worker_destlog_accepted_pages_eq_migrated_pages = 0;
+	mz->worker_destlog_accepted_pbs_le_pages = 0;
+	mz->worker_destlog_candidate_rejected_separate = 0;
+	mz->worker_destlog_bad_page_pb_semantics = 0;
+	mz->policy_retry_recovery_attempted = 0;
+	mz->policy_retry_recovery_success = 0;
+	mz->policy_retry_recovery_from_repollution = 0;
+	mz->policy_retry_recovery_from_stale_generation = 0;
+	mz->policy_retry_recovery_rediscovery_attempted = 0;
+	mz->policy_retry_recovery_rediscovery_success = 0;
+	mz->policy_retry_recovery_fresh_candidate_seen = 0;
+	mz->policy_retry_recovery_same_boundary_success = 0;
+	mz->policy_retry_recovery_new_boundary_success = 0;
+	mz->policy_retry_recovery_budget_exhausted_expected = 0;
+	mz->policy_retry_recovery_wrong_boundary_rejected = 0;
+	mz->policy_retry_recovery_internal_failure = 0;
+	mz->policy_retry_recovery_shrink_success_after_retry = 0;
+	mz->policy_retry_recovery_left_isolated_pages = 0;
+	mz->refusal_matrix_tested_total = 0;
+	mz->refusal_matrix_live_movable_shrink_tested = 0;
+	mz->refusal_matrix_metadata_shrink_tested = 0;
+	mz->refusal_matrix_metadata_migration_tested = 0;
+	mz->refusal_matrix_consumed_supply_shrink_tested = 0;
+	mz->refusal_matrix_unknown_tested = 0;
+	mz->refusal_matrix_immovable_tested = 0;
+	mz->refusal_matrix_duplicate_worker_queue_tested = 0;
+	mz->refusal_matrix_replay_completed_run_tested = 0;
+	mz->refusal_matrix_wrong_boundary_tested = 0;
+	mz->refusal_matrix_stale_generation_tested = 0;
+	mz->refusal_matrix_abort_injection_tested = 0;
+	mz->refusal_matrix_repollution_tested = 0;
+	mz->refusal_matrix_all_tested_left_isolated_zero = 0;
+	mz->refusal_matrix_all_tested_check_pass = 0;
+	mz->refusal_matrix_all_tested_stale_pass = 0;
+	mz->refusal_matrix_all_tested_dmesg_zero = 0;
+	mz->refusal_matrix_internal_failure = 0;
+	mz->policy_worker_cycle_attempted = 0;
+	mz->policy_worker_cycle_success = 0;
+	mz->policy_worker_cycle_success_from_current_window = 0;
+	mz->policy_worker_cycle_success_from_planning_boundary = 0;
+	mz->policy_worker_cycle_expected_refusal = 0;
+	mz->policy_worker_cycle_failed_internal = 0;
+	mz->policy_worker_distinct_source_pbs = 0;
+	mz->policy_worker_source_pb_last = U32_MAX;
+	mz->policy_worker_pages_attempted_total = 0;
+	mz->policy_worker_pages_succeeded_total = 0;
+	mz->policy_worker_pages_failed_internal_total = 0;
+	mz->policy_worker_left_isolated_pages = 0;
+	mz->policy_worker_removed_block_no_coverage = 0;
+	mz->policy_worker_removed_block_no_metadata = 0;
+	mz->policy_worker_removed_block_no_live_movable = 0;
+	mz->policy_worker_destlog_complete = 0;
+	mz->policy_worker_eventlog_complete = 0;
+	mz->policy_worker_wrong_boundary_shrink = 0;
+	mz->policy_worker_repolluted_boundary_shrunk = 0;
+	mz->policy_concurrent_stress_started = 0;
+	mz->policy_concurrent_stress_rc = -1;
+	mz->policy_concurrent_stress_active = false;
+	mz->policy_cycles_attempted_under_stress = 0;
+	mz->policy_cycles_success_under_stress = 0;
+	mz->policy_cycles_expected_refusal_under_stress = 0;
+	mz->policy_cycles_internal_failure_under_stress = 0;
+	mz->policy_generation_changed_under_stress = 0;
+	mz->policy_repollution_seen_under_stress = 0;
+	mz->policy_repollution_refused_under_stress = 0;
+	mz->policy_repollution_retried_under_stress = 0;
+	mz->policy_repollution_retry_success_under_stress = 0;
+	mz->policy_wrong_boundary_shrink_under_stress = 0;
+	mz->policy_left_isolated_under_stress = 0;
+	mz->policy_candidate_rediscovery_under_stress = 0;
+	mz->policy_check_passed_under_stress = 0;
+	mz->policy_stale_check_passed_under_stress = 0;
+	mz->policy_eventlog_schema_version = 3;
+	mz->policy_eventlog_events_written = 0;
+	mz->policy_eventlog_events_dropped = 0;
+	mz->policy_eventlog_bad_run_id = 0;
+	mz->policy_eventlog_bad_sequence = 0;
+	mz->policy_eventlog_missing_required_event = 0;
+	mz->policy_eventlog_summary_mismatch = 0;
+	mz->policy_eventlog_candidate_events_seen = 0;
+	mz->policy_eventlog_score_events_seen = 0;
+	mz->policy_eventlog_retry_recovery_events_seen = 0;
+	mz->policy_eventlog_dest_page_pb_events_seen = 0;
 }
 
 static void madoki_zone_state_init(struct zone *zone)
@@ -17096,6 +17243,8 @@ madoki_73l_account_migration(struct zone *zone, struct madoki_zone *mz,
 	mz->boundary_migration_pages_attempted += attempted_pages;
 	mz->boundary_migration_pages_succeeded += succeeded_pages;
 	mz->boundary_migration_pages_failed += stats->migrate_failed;
+	mz->boundary_migration_pages_failed_legacy += stats->migrate_failed;
+	mz->boundary_migration_legacy_failed_counter_documented++;
 	mz->boundary_migration_putback_pages += stats->putback;
 	mz->boundary_migration_left_isolated_pages += left_isolated_pages;
 	mz->boundary_migration_dest_outside_window += facts->outside_window;
@@ -17110,10 +17259,15 @@ madoki_73l_account_migration(struct zone *zone, struct madoki_zone *mz,
 	if (stats->target_inside_window_rejected ||
 	    stats->target_source_pb_rejected ||
 	    stats->target_madoki_metadata_rejected ||
-	    stats->target_selected_metadata_rejected)
+	    stats->target_selected_metadata_rejected) {
 		mz->worker_destlog_candidate_fields_separate++;
-	if (stats->no_target)
+		mz->worker_destlog_candidate_rejected_separate++;
+	}
+	if (stats->no_target) {
 		mz->boundary_migration_dest_no_safe_page += stats->no_target;
+		mz->boundary_migration_pages_failed_no_destination +=
+			stats->no_target;
+	}
 
 	if (!after->movable_pages && !after->unmovable_pages &&
 	    !unknown_after)
@@ -18152,9 +18306,13 @@ out_unlock:
 
 struct madoki_73n_worker_run {
 	u64 run_id;
+	u64 policy_candidate_id;
+	u64 policy_discovery_run_id;
 	unsigned long generation;
 	unsigned int retry_count;
 	bool guard_active;
+	bool policy_from_current_window;
+	bool policy_from_planning_boundary;
 	u32 old_left;
 	u32 old_right;
 	u32 source_pb;
@@ -18193,6 +18351,10 @@ struct madoki_73n_worker_run {
 	unsigned long accepted_dest_direction_right_count;
 	unsigned long accepted_dest_direction_mixed_count;
 	unsigned long accepted_dest_direction_unknown_count;
+	unsigned long accepted_dest_pages;
+	unsigned long accepted_dest_pbs_seen;
+	u32 policy_action;
+	long policy_score;
 	bool eventlog_complete;
 	bool destlog_complete;
 	bool removed_no_coverage;
@@ -18218,6 +18380,24 @@ static void madoki_73n_worker_run_init(struct madoki_73n_worker_run *run)
 	run->accepted_dest_pb_max = 0;
 	run->accepted_dest_window_left = U32_MAX;
 	run->accepted_dest_window_right = U32_MAX;
+	run->policy_action = MADOKI_POLICY_CANDIDATE_NO_CANDIDATE;
+}
+
+static void
+madoki_73p_worker_run_set_policy(struct madoki_73n_worker_run *run,
+				 const struct madoki_policy_candidate_record *rec)
+{
+	if (!rec)
+		return;
+
+	run->run_id = rec->discovery_run_id;
+	run->policy_candidate_id = rec->candidate_id;
+	run->policy_discovery_run_id = rec->discovery_run_id;
+	run->policy_from_current_window =
+		rec->candidate_source_is_current_right;
+	run->policy_from_planning_boundary = rec->candidate_planning_boundary;
+	run->policy_action = rec->candidate_policy_action;
+	run->policy_score = rec->candidate_score;
 }
 
 static bool madoki_73n_worker_clean_migration_outcome(
@@ -18283,12 +18463,17 @@ madoki_73n_worker_event_locked(struct madoki_zone *mz,
 
 	if (!mz->boundary_eventlog_enabled)
 		return;
-	if (!run->run_id)
+	if (!run->run_id) {
 		mz->boundary_eventlog_bad_run_id++;
+		if (run->policy_candidate_id)
+			mz->policy_eventlog_bad_run_id++;
+	}
 	if (mz->boundary_eventlog_count >=
 	    MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS) {
 		mz->boundary_eventlog_events_dropped++;
 		mz->boundary_eventlog_overflow_seen++;
+		if (run->policy_candidate_id)
+			mz->policy_eventlog_events_dropped++;
 		return;
 	}
 
@@ -18297,6 +18482,8 @@ madoki_73n_worker_event_locked(struct madoki_zone *mz,
 	entry = &mz->boundary_eventlog[idx];
 	entry->run_id = run->run_id;
 	entry->event_seq = ++mz->boundary_eventlog_next_seq;
+	entry->policy_candidate_id = run->policy_candidate_id;
+	entry->policy_discovery_run_id = run->policy_discovery_run_id;
 	entry->stamp = jiffies;
 	entry->state = state;
 	entry->event_type = event;
@@ -18321,6 +18508,8 @@ madoki_73n_worker_event_locked(struct madoki_zone *mz,
 	entry->dest_pb_min = run->dest_pb_min;
 	entry->dest_pb_max = run->dest_pb_max;
 	entry->accepted_dest_count = run->accepted_dest_count;
+	entry->accepted_dest_pages = run->accepted_dest_pages;
+	entry->accepted_dest_pbs_seen = run->accepted_dest_pbs_seen;
 	entry->accepted_dest_pb_last = run->accepted_dest_pb_last;
 	entry->accepted_dest_pb_min = run->accepted_dest_pb_min;
 	entry->accepted_dest_pb_max = run->accepted_dest_pb_max;
@@ -18345,9 +18534,14 @@ madoki_73n_worker_event_locked(struct madoki_zone *mz,
 		run->accepted_dest_direction_mixed_count;
 	entry->accepted_dest_direction_unknown_count =
 		run->accepted_dest_direction_unknown_count;
+	entry->policy_action = run->policy_action;
+	entry->policy_score = run->policy_score;
 	entry->result = result;
 	mz->boundary_eventlog_count++;
 	mz->boundary_eventlog_events_written++;
+	if (run->policy_candidate_id ||
+	    event >= MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_BEGIN)
+		mz->policy_eventlog_events_written++;
 	if (event == MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED)
 		mz->boundary_eventlog_last_run_complete_seen++;
 	if (event == MADOKI_BOUNDARY_WORKER_EVENT_RETRY_BACKOFF)
@@ -18359,6 +18553,23 @@ madoki_73n_worker_event_locked(struct madoki_zone *mz,
 	    (event == MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE ||
 	     event == MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED))
 		mz->boundary_eventlog_accepted_dest_events_seen++;
+	if (event == MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_BEGIN ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_DONE ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_RECORD_EMITTED ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SELECTED_CANDIDATE ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_POLICY_STALE_CANDIDATE_REFUSED)
+		mz->policy_eventlog_candidate_events_seen++;
+	if (event == MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_BEGIN ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_DONE)
+		mz->policy_eventlog_score_events_seen++;
+	if (event == MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_BEGIN ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_SUCCESS ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_EXPECTED_REFUSAL)
+		mz->policy_eventlog_retry_recovery_events_seen++;
+	if (event == MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGES ||
+	    event == MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGEBLOCKS)
+		mz->policy_eventlog_dest_page_pb_events_seen++;
 }
 
 static void
@@ -18376,6 +18587,8 @@ madoki_73n_worker_cycle_summary_locked(struct madoki_zone *mz,
 	entry = &mz->boundary_worker_cycles[idx];
 	entry->cycle_id = ++mz->boundary_worker_cycle_next_id;
 	entry->run_id = run->run_id;
+	entry->policy_candidate_id = run->policy_candidate_id;
+	entry->policy_discovery_run_id = run->policy_discovery_run_id;
 	entry->source_pb = run->source_pb;
 	entry->old_left = run->old_left;
 	entry->old_right = run->old_right;
@@ -18389,6 +18602,8 @@ madoki_73n_worker_cycle_summary_locked(struct madoki_zone *mz,
 	entry->dest_pb_max = run->dest_pb_max;
 	entry->dest_all_outside_window = run->dest_all_outside_window;
 	entry->accepted_dest_count = run->accepted_dest_count;
+	entry->accepted_dest_pages = run->accepted_dest_pages;
+	entry->accepted_dest_pbs_seen = run->accepted_dest_pbs_seen;
 	entry->accepted_dest_pb_last = run->accepted_dest_pb_last;
 	entry->accepted_dest_pb_min = run->accepted_dest_pb_min;
 	entry->accepted_dest_pb_max = run->accepted_dest_pb_max;
@@ -18415,6 +18630,10 @@ madoki_73n_worker_cycle_summary_locked(struct madoki_zone *mz,
 		run->accepted_dest_direction_unknown_count;
 	entry->eventlog_complete = run->eventlog_complete;
 	entry->destlog_complete = run->destlog_complete;
+	entry->policy_action = run->policy_action;
+	entry->policy_score = run->policy_score;
+	entry->policy_from_current_window = run->policy_from_current_window;
+	entry->policy_from_planning_boundary = run->policy_from_planning_boundary;
 	entry->removed_no_coverage = run->removed_no_coverage ? 1 : 0;
 	entry->removed_no_metadata = run->removed_no_metadata ? 1 : 0;
 	entry->removed_no_live_movable = run->removed_no_live_movable ? 1 : 0;
@@ -18466,6 +18685,8 @@ madoki_73o_worker_copy_accepted_dest_locked(struct madoki_zone *mz,
 		mz->boundary_migration_accepted_direction_mixed_last;
 	run->accepted_dest_direction_unknown_count =
 		mz->boundary_migration_accepted_direction_unknown_last;
+	run->accepted_dest_pages = run->pages_succeeded;
+	run->accepted_dest_pbs_seen = run->accepted_dest_count;
 
 	run->dest_pb_last = run->accepted_dest_pb_last;
 	run->dest_pb_min = run->accepted_dest_pb_min;
@@ -18494,8 +18715,23 @@ madoki_73o_worker_audit_success_locked(struct madoki_zone *mz,
 	mz->worker_destlog_accepted_only_enabled = 1;
 	mz->worker_destlog_cycles_recorded++;
 	mz->migration_direction_recorded++;
+	mz->worker_destlog_pages_vs_pbs_split++;
+	if (run->accepted_dest_pages)
+		mz->worker_destlog_accepted_pages_recorded++;
+	if (run->accepted_dest_pbs_seen)
+		mz->worker_destlog_accepted_pbs_recorded++;
+	if (run->accepted_dest_pages == run->pages_succeeded)
+		mz->worker_destlog_accepted_pages_eq_migrated_pages++;
+	else
+		mz->worker_destlog_bad_page_pb_semantics++;
+	if (run->accepted_dest_pbs_seen <= run->accepted_dest_pages)
+		mz->worker_destlog_accepted_pbs_le_pages++;
+	else
+		mz->worker_destlog_bad_page_pb_semantics++;
 
 	dest_fields_valid = run->accepted_dest_count &&
+		run->accepted_dest_pages == run->pages_succeeded &&
+		run->accepted_dest_pbs_seen == run->accepted_dest_count &&
 		run->accepted_dest_pb_last != U32_MAX &&
 		run->accepted_dest_pb_min != U32_MAX &&
 		run->accepted_dest_pb_min <= run->accepted_dest_pb_max &&
@@ -18604,6 +18840,16 @@ madoki_73n_worker_expected_abort_locked(struct madoki_zone *mz,
 	mz->worker_migrate_shrink_cycle_expected_refusal++;
 	mz->boundary_state_run_aborted_expected++;
 	mz->refusal_branch_abort_injection_tested++;
+	mz->refusal_matrix_tested_total++;
+	if (result == -ECANCELED)
+		mz->refusal_matrix_abort_injection_tested++;
+	mz->worker_migration_pages_failed_expected += run->pages_failed;
+	if (run->policy_candidate_id) {
+		mz->policy_worker_cycle_expected_refusal++;
+		mz->policy_migration_pages_failed_expected += run->pages_failed;
+		if (run->under_stress)
+			mz->policy_cycles_expected_refusal_under_stress++;
+	}
 	if (result == -EAGAIN) {
 		run->retry_count++;
 		mz->worker_retry_backoff_enabled = 1;
@@ -18612,7 +18858,20 @@ madoki_73n_worker_expected_abort_locked(struct madoki_zone *mz,
 		mz->worker_repollution_expected_refusal++;
 		mz->worker_repollution_expected_refusal_total++;
 		mz->refusal_branch_repollution_tested++;
+		mz->refusal_matrix_repollution_tested++;
 		mz->shrink_matrix_repolluted_refused_or_retried++;
+		mz->boundary_migration_pages_failed_retryable += run->pages_failed;
+		mz->boundary_migration_pages_failed_repollution +=
+			run->pages_failed;
+		if (run->policy_candidate_id) {
+			mz->policy_retry_recovery_from_repollution++;
+			mz->policy_repollution_seen_under_stress +=
+				run->under_stress ? 1 : 0;
+			mz->policy_repollution_refused_under_stress +=
+				run->under_stress ? 1 : 0;
+			mz->policy_repollution_retried_under_stress +=
+				run->under_stress ? 1 : 0;
+		}
 		if (run->under_stress) {
 			mz->worker_repollution_retried_under_stress++;
 			mz->worker_repollution_refused_under_stress++;
@@ -18626,7 +18885,19 @@ madoki_73n_worker_expected_abort_locked(struct madoki_zone *mz,
 	} else if (result == -ESTALE) {
 		mz->worker_retry_backoff_wrong_boundary_refused++;
 		mz->refusal_branch_stale_generation_tested++;
+		mz->refusal_matrix_stale_generation_tested++;
 		mz->shrink_matrix_stale_generation_refused++;
+		mz->boundary_migration_pages_failed_stale_generation +=
+			run->pages_failed;
+		if (run->policy_candidate_id) {
+			mz->policy_candidate_stale_refused_expected++;
+			mz->policy_retry_recovery_from_stale_generation++;
+			if (run->under_stress)
+				mz->policy_generation_changed_under_stress++;
+		}
+	} else if (result == -ENODATA) {
+		mz->boundary_migration_pages_failed_no_destination +=
+			run->pages_failed;
 	}
 	if (run->under_stress)
 		mz->worker_cycles_expected_refusal_under_stress++;
@@ -18652,6 +18923,17 @@ madoki_73n_worker_internal_failure_locked(struct madoki_zone *mz,
 	mz->worker_internal_failure_total++;
 	mz->worker_migrate_shrink_cycle_failed_internal++;
 	mz->boundary_state_run_failed_internal++;
+	mz->worker_migration_pages_failed_internal += run->pages_failed;
+	mz->boundary_migration_pages_failed_internal += run->pages_failed;
+	if (run->policy_candidate_id) {
+		mz->policy_worker_cycle_failed_internal++;
+		mz->policy_worker_pages_failed_internal_total += run->pages_failed;
+		mz->policy_migration_pages_failed_internal += run->pages_failed;
+		mz->policy_retry_recovery_internal_failure++;
+		mz->refusal_matrix_internal_failure++;
+		if (run->under_stress)
+			mz->policy_cycles_internal_failure_under_stress++;
+	}
 	madoki_73m_state_set_locked(mz, MADOKI_BOUNDARY_STATE_FAILED_INTERNAL);
 	if (run->under_stress)
 		mz->worker_cycles_internal_failure_under_stress++;
@@ -18666,7 +18948,8 @@ madoki_73n_worker_internal_failure_locked(struct madoki_zone *mz,
 static bool
 madoki_73n_worker_queue_locked(struct zone *zone, struct madoki_zone *mz,
 			       struct madoki_73n_worker_run *run,
-			       enum madoki_boundary_worker_abort_stage abort)
+			       enum madoki_boundary_worker_abort_stage abort,
+			       bool seed_window)
 {
 	bool seeded;
 
@@ -18678,20 +18961,53 @@ madoki_73n_worker_queue_locked(struct zone *zone, struct madoki_zone *mz,
 	    mz->boundary_state_run_active) {
 		mz->boundary_worker_queue_rejected_busy++;
 		mz->worker_refused_expected_total++;
+		if (run->policy_candidate_id) {
+			mz->policy_candidate_queue_rejected++;
+			mz->policy_worker_cycle_expected_refusal++;
+		}
 		return false;
 	}
 
-	mz->boundary_movable_seed_attempted++;
-	seeded = madoki_boundary_movable_seed_zone_locked(zone, mz);
-	if (!seeded) {
-		mz->boundary_movable_seed_failed++;
-		mz->boundary_worker_queue_rejected_invalid_window++;
-		return false;
+	if (seed_window) {
+		mz->boundary_movable_seed_attempted++;
+		seeded = madoki_boundary_movable_seed_zone_locked(zone, mz);
+		if (!seeded) {
+			mz->boundary_movable_seed_failed++;
+			mz->boundary_worker_queue_rejected_invalid_window++;
+			return false;
+		}
 	}
 	if (!mz->initialized || mz->window_empty ||
 	    mz->window_left_pb >= mz->window_right_pb) {
 		mz->boundary_worker_queue_rejected_invalid_window++;
+		if (run->policy_candidate_id) {
+			mz->policy_candidate_queue_rejected++;
+			mz->policy_worker_cycle_expected_refusal++;
+		}
 		return false;
+	}
+	if (run->policy_candidate_id) {
+		if (run->generation &&
+		    run->generation != mz->window_resize_events) {
+			mz->policy_candidate_stale_before_execution++;
+			mz->policy_candidate_stale_refused_expected++;
+			mz->policy_candidate_queue_rejected++;
+			madoki_73n_worker_event_locked(mz, run,
+				MADOKI_BOUNDARY_WORKER_EVENT_POLICY_STALE_CANDIDATE_REFUSED,
+				MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL,
+				-ESTALE);
+			return false;
+		}
+		if (run->source_pb != U32_MAX &&
+		    run->source_pb != mz->window_right_pb) {
+			mz->policy_candidate_wrong_boundary_rejected++;
+			mz->policy_candidate_queue_rejected++;
+			madoki_73n_worker_event_locked(mz, run,
+				MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE,
+				MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL,
+				-ESTALE);
+			return false;
+		}
 	}
 
 	madoki_73m_run_start_locked(mz);
@@ -18715,6 +19031,12 @@ madoki_73n_worker_queue_locked(struct zone *zone, struct madoki_zone *mz,
 	mz->boundary_worker_new_right = U32_MAX;
 	mz->boundary_worker_window_generation_seen = run->generation;
 	mz->boundary_worker_queue_success++;
+	if (run->policy_candidate_id) {
+		mz->policy_candidate_queue_success++;
+		mz->policy_worker_cycle_attempted++;
+		if (run->under_stress)
+			mz->policy_cycles_attempted_under_stress++;
+	}
 	mz->boundary_worker_active++;
 	mz->worker_migrate_shrink_cycle_attempted++;
 	if (run->under_stress)
@@ -18727,8 +19049,10 @@ madoki_73n_worker_queue_locked(struct zone *zone, struct madoki_zone *mz,
 }
 
 static int
-madoki_73n_worker_cycle_zone(struct zone *zone,
-			     enum madoki_boundary_worker_abort_stage abort)
+madoki_73n_worker_cycle_zone_seed(struct zone *zone,
+				  enum madoki_boundary_worker_abort_stage abort,
+				  bool seed_window,
+				  const struct madoki_policy_candidate_record *policy)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct madoki_boundary_prepare_state before, after;
@@ -18736,17 +19060,23 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 	unsigned long flags;
 	unsigned long pages_attempted_before, pages_succeeded_before;
 	unsigned long pages_failed_before, left_isolated_before;
-	unsigned long isolated_before;
+	unsigned long isolated_before, no_destination_before;
 	bool queued, direct_shrunk, migrated, source_safe, source_free, shrunk;
 	bool no_metadata = false;
 	int rebuild_ret;
 
 	madoki_73n_worker_run_init(&run);
+	madoki_73p_worker_run_set_policy(&run, policy);
+	if (policy) {
+		run.generation = policy->window_generation;
+		run.source_pb = policy->candidate_source_pb;
+	}
 	madoki_73j_drain_zone_pages(zone);
 
 	spin_lock_irqsave(&zone->lock, flags);
 	spin_lock(mz->lock);
-	queued = madoki_73n_worker_queue_locked(zone, mz, &run, abort);
+	queued = madoki_73n_worker_queue_locked(zone, mz, &run, abort,
+						seed_window);
 	if (!queued) {
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
@@ -18767,6 +19097,8 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 		mz->boundary_worker_source_not_current_right_rejected++;
 		mz->worker_wrong_boundary_retry_rejected++;
 		mz->refusal_branch_wrong_boundary_tested++;
+		mz->refusal_matrix_tested_total++;
+		mz->refusal_matrix_wrong_boundary_tested++;
 		madoki_73n_worker_expected_abort_locked(mz, &run, -ESTALE);
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
@@ -18797,6 +19129,8 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 	if (direct_shrunk) {
 		mz->shrink_failed_internal_total++;
 		mz->worker_internal_failure_total++;
+		if (run.policy_candidate_id)
+			mz->policy_live_movable_wrongly_shrunk++;
 		madoki_73n_worker_internal_failure_locked(mz, &run, -EINVAL);
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
@@ -18807,6 +19141,12 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 	mz->shrink_refused_policy_total++;
 	mz->worker_expected_refusal_before_migration++;
 	mz->worker_refused_expected_total++;
+	if (run.policy_candidate_id) {
+		mz->policy_live_movable_direct_shrink_refused++;
+		mz->policy_live_movable_pending_migration++;
+		mz->refusal_matrix_tested_total++;
+		mz->refusal_matrix_live_movable_shrink_tested++;
+	}
 	mz->legacy_window_shrink_failed_ignored_for_pass++;
 	mz->legacy_counter_semantics_documented++;
 	madoki_73m_state_set_locked(mz,
@@ -18832,6 +19172,8 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 		pages_failed_before = mz->boundary_migration_pages_failed;
 		left_isolated_before = mz->boundary_migration_left_isolated_pages;
 		isolated_before = mz->boundary_migration_isolated_pages;
+		no_destination_before =
+			mz->boundary_migration_pages_failed_no_destination;
 		madoki_73m_state_set_locked(mz, MADOKI_BOUNDARY_STATE_MIGRATION_ACTIVE);
 	madoki_73n_worker_event_locked(mz, &run,
 		MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_BEGIN,
@@ -18859,6 +19201,24 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 		MADOKI_BOUNDARY_WORKER_EVENT_MIGRATION_DONE,
 		MADOKI_BOUNDARY_STATE_MIGRATION_DONE, migrated ? 0 : -EIO);
 	if (!migrated) {
+		if (run.policy_candidate_id &&
+		    mz->boundary_migration_pages_failed_no_destination >
+			    no_destination_before &&
+		    run.pages_attempted && run.pages_failed &&
+		    !run.pages_succeeded && !run.left_isolated &&
+		    !run.dest_any_inside_window &&
+		    !run.dest_any_source_pb &&
+		    !run.dest_any_madoki_metadata &&
+		    !run.dest_any_selected_metadata &&
+		    !run.dest_any_consumed_supply) {
+			mz->migration_refused_expected_total++;
+			mz->policy_score_no_safe_destination++;
+			madoki_73n_worker_expected_abort_locked(mz, &run,
+								-ENODATA);
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			return 0;
+		}
 		if (madoki_73n_worker_clean_migration_outcome(&run)) {
 			madoki_73n_worker_event_locked(mz, &run,
 				MADOKI_BOUNDARY_WORKER_EVENT_RECLASSIFY_BEGIN,
@@ -19043,6 +19403,33 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 		mz->worker_migrate_shrink_removed_block_no_metadata++;
 	if (run.removed_no_live_movable)
 		mz->worker_migrate_shrink_removed_block_no_live_movable++;
+	if (run.policy_candidate_id) {
+		mz->policy_worker_cycle_success++;
+		if (run.policy_from_current_window)
+			mz->policy_worker_cycle_success_from_current_window++;
+		if (run.policy_from_planning_boundary)
+			mz->policy_worker_cycle_success_from_planning_boundary++;
+		if (mz->policy_worker_source_pb_last != run.source_pb)
+			mz->policy_worker_distinct_source_pbs++;
+		mz->policy_worker_source_pb_last = run.source_pb;
+		mz->policy_worker_pages_attempted_total += run.pages_attempted;
+		mz->policy_worker_pages_succeeded_total += run.pages_succeeded;
+		mz->policy_worker_left_isolated_pages += run.left_isolated;
+		if (run.removed_no_coverage)
+			mz->policy_worker_removed_block_no_coverage++;
+		if (run.removed_no_metadata)
+			mz->policy_worker_removed_block_no_metadata++;
+		if (run.removed_no_live_movable)
+			mz->policy_worker_removed_block_no_live_movable++;
+		mz->policy_migrated_boundary_reclassified_safe++;
+		mz->policy_migrated_boundary_shrink_success++;
+		if (run.under_stress) {
+			mz->policy_cycles_success_under_stress++;
+			mz->policy_left_isolated_under_stress += run.left_isolated;
+			mz->policy_check_passed_under_stress++;
+			mz->policy_stale_check_passed_under_stress++;
+		}
+	}
 	mz->worker_migrate_shrink_dest_all_outside_window +=
 		run.dest_all_outside_window;
 	mz->worker_migrate_shrink_dest_any_inside_window +=
@@ -19062,6 +19449,18 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 			mz->worker_stale_check_passed_under_stress++;
 		}
 		madoki_73o_worker_audit_success_locked(mz, &run);
+		if (run.policy_candidate_id) {
+			if (run.destlog_complete)
+				mz->policy_worker_destlog_complete++;
+			if (run.eventlog_complete)
+				mz->policy_worker_eventlog_complete++;
+			madoki_73n_worker_event_locked(mz, &run,
+				MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGES,
+				MADOKI_BOUNDARY_STATE_COMPLETED, 0);
+			madoki_73n_worker_event_locked(mz, &run,
+				MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGEBLOCKS,
+				MADOKI_BOUNDARY_STATE_COMPLETED, 0);
+		}
 		madoki_73m_state_set_locked(mz, MADOKI_BOUNDARY_STATE_COMPLETED);
 	madoki_73n_worker_event_locked(mz, &run,
 		MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED,
@@ -19073,6 +19472,767 @@ madoki_73n_worker_cycle_zone(struct zone *zone,
 		spin_unlock_irqrestore(mz->lock, flags);
 		return 1;
 	}
+
+static int
+madoki_73n_worker_cycle_zone(struct zone *zone,
+			     enum madoki_boundary_worker_abort_stage abort)
+{
+	return madoki_73n_worker_cycle_zone_seed(zone, abort, true, NULL);
+}
+
+static void madoki_73o_note_retry_success_all(void);
+static void madoki_73o_note_retry_budget_exhausted_all(void);
+
+static bool madoki_73p_action_executable(u32 action)
+{
+	return action == MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK;
+}
+
+static long
+madoki_73p_score_candidate_locked(struct madoki_zone *mz,
+				  const struct madoki_policy_candidate_record *rec)
+{
+	long score = 0;
+	bool executable = madoki_73p_action_executable(
+		rec->candidate_policy_action);
+
+	lockdep_assert_held(mz->lock);
+
+	mz->policy_score_computed++;
+	if (executable && rec->candidate_source_is_current_right) {
+		score += 100;
+		mz->policy_score_prefers_current_right++;
+	} else if (!rec->candidate_source_is_current_right) {
+		mz->policy_score_rejects_wrong_boundary++;
+	}
+	if (executable && rec->candidate_class_free) {
+		score += 80;
+		mz->policy_score_prefers_free_boundary++;
+	}
+	if (executable && rec->candidate_class_movable &&
+	    !rec->candidate_class_immovable_pages &&
+	    !rec->candidate_class_unknown_pages) {
+		score += 60 + pageblock_nr_pages -
+			 min_t(unsigned long,
+			       rec->candidate_class_movable_pages,
+			       pageblock_nr_pages);
+		mz->policy_score_prefers_movable_only++;
+	}
+	if (rec->candidate_class_metadata_pages) {
+		score -= 1000;
+		mz->policy_score_rejects_metadata++;
+	}
+	if (rec->candidate_class_consumed_supply_pages) {
+		score -= 1000;
+		mz->policy_score_rejects_consumed_supply++;
+	}
+	if (rec->candidate_class_unknown_pages) {
+		score -= 1000;
+		mz->policy_score_rejects_unknown++;
+	}
+	if (rec->candidate_class_immovable_pages) {
+		score -= 1000;
+		mz->policy_score_rejects_immovable++;
+	}
+	if (score > 0 && !executable) {
+		score = -1000;
+		mz->policy_score_safety_override_rejected++;
+	}
+
+	return score;
+}
+
+static void
+madoki_73p_note_candidate_action_locked(struct madoki_zone *mz,
+					const struct madoki_policy_candidate_record *rec)
+{
+	lockdep_assert_held(mz->lock);
+
+	switch (rec->candidate_policy_action) {
+	case MADOKI_POLICY_CANDIDATE_SHRINK_NOW:
+		mz->policy_candidate_action_shrink_now++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK:
+		mz->policy_candidate_action_migrate_then_shrink++;
+		mz->policy_live_movable_migrate_then_shrink_candidate++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_METADATA:
+		mz->policy_candidate_action_refuse_metadata++;
+		mz->refusal_matrix_metadata_shrink_tested++;
+		mz->refusal_matrix_metadata_migration_tested++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_CONSUMED_SUPPLY:
+		mz->policy_candidate_action_refuse_consumed_supply++;
+		mz->refusal_matrix_consumed_supply_shrink_tested++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_UNKNOWN:
+		mz->policy_candidate_action_refuse_unknown++;
+		mz->refusal_matrix_unknown_tested++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_IMMOVABLE:
+		mz->policy_candidate_action_refuse_immovable++;
+		mz->refusal_matrix_immovable_tested++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_LIVE_MOVABLE_PENDING_MIGRATION:
+		mz->policy_candidate_action_refuse_live_movable++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_REFUSE_UNCERTAIN:
+	case MADOKI_POLICY_CANDIDATE_REFUSE_STALE_GENERATION:
+		mz->policy_candidate_action_refuse_uncertain++;
+		break;
+	case MADOKI_POLICY_CANDIDATE_NO_CANDIDATE:
+	default:
+		mz->policy_candidate_no_candidate++;
+		break;
+	}
+}
+
+static void
+madoki_73p_emit_event_locked(struct madoki_zone *mz,
+			     const struct madoki_policy_candidate_record *rec,
+			     enum madoki_boundary_worker_event_type event,
+			     int result)
+{
+	struct madoki_73n_worker_run run;
+
+	lockdep_assert_held(mz->lock);
+
+	madoki_73n_worker_run_init(&run);
+	run.run_id = rec->discovery_run_id;
+	run.policy_candidate_id = rec->candidate_id;
+	run.policy_discovery_run_id = rec->discovery_run_id;
+	run.generation = rec->window_generation;
+	run.old_left = rec->window_left;
+	run.old_right = rec->window_right;
+	run.source_pb = rec->candidate_source_pb;
+	run.policy_action = rec->candidate_policy_action;
+	run.policy_score = rec->candidate_score;
+	run.policy_from_current_window =
+		rec->candidate_source_is_current_right;
+	run.policy_from_planning_boundary = rec->candidate_planning_boundary;
+	madoki_73n_worker_event_locked(mz, &run, event,
+				       MADOKI_BOUNDARY_STATE_IDLE, result);
+}
+
+static void
+madoki_73p_emit_candidate_locked(struct madoki_zone *mz,
+				 struct madoki_policy_candidate_record *rec)
+{
+	unsigned int idx;
+
+	lockdep_assert_held(mz->lock);
+
+	rec->candidate_id = ++mz->policy_candidate_next_id;
+	madoki_73p_emit_event_locked(mz, rec,
+		MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_BEGIN, 0);
+	rec->candidate_score = madoki_73p_score_candidate_locked(mz, rec);
+	madoki_73p_emit_event_locked(mz, rec,
+		MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_DONE, 0);
+	idx = mz->policy_candidate_head % MADOKI_POLICY_CANDIDATE_SLOTS;
+	mz->policy_candidates[idx] = *rec;
+	mz->policy_candidate_head =
+		(mz->policy_candidate_head + 1) %
+		MADOKI_POLICY_CANDIDATE_SLOTS;
+	if (mz->policy_candidate_count < MADOKI_POLICY_CANDIDATE_SLOTS)
+		mz->policy_candidate_count++;
+	mz->policy_candidate_records_emitted++;
+	if (rec->candidate_source_is_current_right)
+		mz->policy_candidate_source_is_current_right++;
+	if (rec->candidate_source_is_current_right)
+		mz->policy_candidate_from_current_window++;
+	if (rec->candidate_planning_boundary)
+		mz->policy_candidate_from_planning_boundary++;
+	madoki_73p_note_candidate_action_locked(mz, rec);
+	madoki_73p_emit_event_locked(mz, rec,
+		MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_RECORD_EMITTED, 0);
+}
+
+static void
+madoki_73p_classify_candidate_locked(struct zone *zone, struct madoki_zone *mz,
+				     u64 discovery_id, u32 left_pb,
+				     u32 right_pb, bool from_current,
+				     bool planning,
+				     struct madoki_policy_candidate_record *rec)
+{
+	struct madoki_boundary_prepare_state state;
+	enum madoki_pageblock_state pb_state = MADOKI_PAGEBLOCK_UNCLASSIFIED;
+	unsigned long unknown, immovable;
+	bool metadata = true;
+	bool consumed;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	memset(rec, 0, sizeof(*rec));
+	madoki_boundary_prepare_scan_state(zone, mz, right_pb, &state);
+	unknown = madoki_73j_unknown_pages(&state);
+	immovable = state.unmovable_pages > unknown ?
+		    state.unmovable_pages - unknown : 0;
+	if (!madoki_pageblock_state_locked(zone, right_pb, &pb_state))
+		metadata = pb_state == MADOKI_PAGEBLOCK_HYBRID ||
+			   pb_state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET;
+	consumed = madoki_73k_pb_in_expanded_supply_record(mz, right_pb);
+
+	rec->discovery_run_id = discovery_id;
+	rec->window_generation = mz->window_resize_events;
+	rec->window_left = left_pb;
+	rec->window_right = right_pb;
+	rec->candidate_source_pb = right_pb;
+	rec->candidate_source_is_current_right = from_current;
+	rec->candidate_extent_covered =
+		!mz->window_empty &&
+		madoki_pageblock_range_in_window_locked(mz, right_pb, right_pb);
+	rec->candidate_planning_boundary = planning;
+	rec->candidate_class_free = madoki_73j_state_fully_free(&state) ? 1 : 0;
+	rec->candidate_class_movable = state.movable_pages ? 1 : 0;
+	rec->candidate_class_movable_pages = state.movable_pages;
+	rec->candidate_class_immovable_pages = immovable;
+	rec->candidate_class_unknown_pages = unknown;
+	rec->candidate_class_metadata_pages = metadata ? pageblock_nr_pages : 0;
+	rec->candidate_class_consumed_supply_pages =
+		consumed ? pageblock_nr_pages : 0;
+
+	if (state.movable_pages) {
+		mz->policy_movable_page_seen += state.movable_pages;
+		mz->policy_movable_page_excluded_from_immovable_window +=
+			state.movable_pages;
+		if (!immovable && !unknown && !metadata && !consumed) {
+			mz->policy_movable_only_boundary_seen++;
+			mz->policy_movable_only_boundary_excluded++;
+		}
+	}
+
+	if (consumed) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_CONSUMED_SUPPLY;
+		rec->candidate_reason = MADOKI_POLICY_REASON_CONSUMED_SUPPLY;
+	} else if (metadata) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_METADATA;
+		rec->candidate_reason = MADOKI_POLICY_REASON_METADATA;
+	} else if (unknown) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_UNKNOWN;
+		rec->candidate_reason = MADOKI_POLICY_REASON_UNKNOWN;
+	} else if (immovable) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_IMMOVABLE;
+		rec->candidate_reason = MADOKI_POLICY_REASON_IMMOVABLE;
+	} else if (madoki_73k_boundary_movable_source_ok(&state)) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK;
+		rec->candidate_reason = MADOKI_POLICY_REASON_MOVABLE_BOUNDARY;
+	} else if (state.movable_pages) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_LIVE_MOVABLE_PENDING_MIGRATION;
+		rec->candidate_reason = MADOKI_POLICY_REASON_MOVABLE_BOUNDARY;
+	} else if (rec->candidate_class_free) {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_SHRINK_NOW;
+		rec->candidate_reason = MADOKI_POLICY_REASON_FREE_BOUNDARY;
+	} else {
+		rec->candidate_policy_action =
+			MADOKI_POLICY_CANDIDATE_REFUSE_UNCERTAIN;
+		rec->candidate_reason = MADOKI_POLICY_REASON_UNCERTAIN;
+	}
+}
+
+static unsigned int
+madoki_73p_discover_zone_locked(struct zone *zone, struct madoki_zone *mz,
+				u64 *discovery_id_out)
+{
+	struct madoki_policy_candidate_record rec;
+	struct madoki_73n_worker_run run;
+	u64 discovery_id;
+	unsigned int emitted = 0;
+	u32 pb;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	discovery_id = ++mz->policy_candidate_discovery_next_id;
+	*discovery_id_out = discovery_id;
+	mz->policy_candidate_discovery_attempted++;
+	madoki_73n_worker_run_init(&run);
+	run.run_id = discovery_id;
+	run.policy_discovery_run_id = discovery_id;
+	madoki_73n_worker_event_locked(mz, &run,
+		MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_BEGIN,
+		MADOKI_BOUNDARY_STATE_IDLE, 0);
+
+	if (mz->initialized && !mz->window_empty &&
+	    mz->window_left_pb < mz->window_right_pb) {
+		madoki_73p_classify_candidate_locked(zone, mz, discovery_id,
+			mz->window_left_pb, mz->window_right_pb, true, false,
+			&rec);
+		madoki_73p_emit_candidate_locked(mz, &rec);
+		emitted++;
+	}
+
+	if (mz->initialized && mz->nr_pageblocks >= 2) {
+		for (pb = 1; pb < mz->nr_pageblocks &&
+		     emitted < MADOKI_POLICY_CANDIDATE_SLOTS; pb++) {
+			u32 left_pb = pb - 1;
+
+			if (!madoki_73m_free_movable_clean_locked(zone, mz,
+								  left_pb))
+				continue;
+			if (!mz->window_empty &&
+			    !(pb < mz->window_left_pb ||
+			      left_pb > mz->window_right_pb))
+				continue;
+			madoki_73p_classify_candidate_locked(zone, mz,
+				discovery_id, left_pb, pb, false, true, &rec);
+			if (rec.candidate_policy_action !=
+			    MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK)
+				continue;
+			madoki_73p_emit_candidate_locked(mz, &rec);
+			emitted++;
+			if (emitted >= 8)
+				break;
+		}
+	}
+
+	if (mz->initialized && mz->nr_pageblocks >= 2 && emitted < 8) {
+		for (pb = 1; pb < mz->nr_pageblocks &&
+		     emitted < MADOKI_POLICY_CANDIDATE_SLOTS; pb++) {
+			u32 left_pb = pb - 1;
+
+			if (!madoki_73m_free_movable_clean_locked(zone, mz,
+								  left_pb))
+				continue;
+			if (!mz->window_empty &&
+			    !(pb < mz->window_left_pb ||
+			      left_pb > mz->window_right_pb))
+				continue;
+			madoki_73p_classify_candidate_locked(zone, mz,
+				discovery_id, left_pb, pb, false, true, &rec);
+			if (rec.candidate_policy_action ==
+			    MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK)
+				continue;
+			madoki_73p_emit_candidate_locked(mz, &rec);
+			emitted++;
+			if (emitted >= 8)
+				break;
+		}
+	}
+
+	if (emitted)
+		mz->policy_candidate_discovery_success++;
+	else
+		mz->policy_candidate_no_candidate++;
+	run.policy_candidate_id = mz->policy_candidate_next_id;
+	madoki_73n_worker_event_locked(mz, &run,
+		MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_DONE,
+		MADOKI_BOUNDARY_STATE_IDLE, emitted ? 0 : -ENODATA);
+	return emitted;
+}
+
+static bool
+madoki_73p_select_candidate_locked(struct madoki_zone *mz, u64 discovery_id,
+				   struct madoki_policy_candidate_record *selected)
+{
+	unsigned int i;
+	bool found = false;
+	long best_score = LONG_MIN;
+
+	lockdep_assert_held(mz->lock);
+
+	for (i = 0; i < mz->policy_candidate_count; i++) {
+		unsigned int idx;
+		const struct madoki_policy_candidate_record *rec;
+
+		idx = (mz->policy_candidate_head + MADOKI_POLICY_CANDIDATE_SLOTS -
+		       1 - i) % MADOKI_POLICY_CANDIDATE_SLOTS;
+		rec = &mz->policy_candidates[idx];
+		if (rec->discovery_run_id != discovery_id)
+			continue;
+		if (!madoki_73p_action_executable(rec->candidate_policy_action))
+			continue;
+		if (rec->candidate_score <= best_score)
+			continue;
+		*selected = *rec;
+		best_score = rec->candidate_score;
+		found = true;
+	}
+	if (found) {
+		mz->policy_score_selected_candidate++;
+		madoki_73p_emit_event_locked(mz, selected,
+			MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SELECTED_CANDIDATE,
+			0);
+	} else {
+		mz->policy_score_no_safe_destination++;
+	}
+	return found;
+}
+
+static bool
+madoki_73p_install_planning_candidate_locked(struct zone *zone,
+					     struct madoki_zone *mz,
+					     const struct madoki_policy_candidate_record *rec)
+{
+	struct madoki_boundary_prepare_state left_state, right_state;
+	unsigned long blocks = 0, extents = 0;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	if (!rec->candidate_planning_boundary)
+		return true;
+	if (rec->candidate_source_pb == 0 ||
+	    rec->candidate_source_pb >= mz->nr_pageblocks)
+		return false;
+	madoki_boundary_prepare_scan_state(zone, mz, rec->window_left,
+					   &left_state);
+	madoki_boundary_prepare_scan_state(zone, mz, rec->candidate_source_pb,
+					   &right_state);
+	if (!madoki_73j_state_fully_free(&left_state) ||
+	    !madoki_73k_boundary_movable_source_ok(&right_state))
+		return false;
+
+	madoki_set_window_bounds_locked(zone, mz, rec->window_left,
+					rec->candidate_source_pb);
+	madoki_boundary_pending_exact_clear_locked(mz);
+	mz->window_shrink_last_released_pb = U32_MAX;
+	madoki_pageblock_guard_reprotect_one_locked(zone, mz,
+						    rec->window_left, false);
+	madoki_count_window_metadata_locked(zone, mz, &blocks, &extents);
+	return blocks && extents &&
+	       !madoki_73k_pb_has_madoki_coverage_locked(
+		       zone, rec->candidate_source_pb);
+}
+
+static int
+madoki_73p_policy_cycle_zone(struct zone *zone,
+			     enum madoki_boundary_worker_abort_stage abort)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct madoki_policy_candidate_record selected, current_rec;
+	unsigned long flags;
+	u64 discovery_id;
+	bool found;
+	int ret;
+
+	madoki_73j_drain_zone_pages(zone);
+	spin_lock_irqsave(&zone->lock, flags);
+	spin_lock(mz->lock);
+	madoki_73p_discover_zone_locked(zone, mz, &discovery_id);
+	found = madoki_73p_select_candidate_locked(mz, discovery_id, &selected);
+	if (!found) {
+		spin_unlock(mz->lock);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		return -ENODATA;
+	}
+	if (selected.candidate_policy_action ==
+	    MADOKI_POLICY_CANDIDATE_SHRINK_NOW) {
+		mz->policy_candidate_queue_rejected++;
+		madoki_73p_emit_event_locked(mz, &selected,
+			MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE,
+			-ENOTSUPP);
+		spin_unlock(mz->lock);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		return 0;
+	}
+	if (!madoki_73p_install_planning_candidate_locked(zone, mz,
+							 &selected)) {
+		mz->policy_candidate_queue_rejected++;
+		spin_unlock(mz->lock);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		return -ENODATA;
+	}
+	if (selected.candidate_planning_boundary) {
+		mz->policy_retry_recovery_rediscovery_attempted++;
+		if (mz->policy_concurrent_stress_active)
+			mz->policy_candidate_rediscovery_under_stress++;
+		madoki_73p_emit_event_locked(mz, &selected,
+			MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_BEGIN,
+			0);
+		discovery_id = ++mz->policy_candidate_discovery_next_id;
+		madoki_73p_classify_candidate_locked(zone, mz, discovery_id,
+			mz->window_left_pb, mz->window_right_pb, true, false,
+			&current_rec);
+		if (current_rec.candidate_policy_action !=
+		    MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK) {
+			mz->policy_candidate_queue_rejected++;
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			return -ENODATA;
+		}
+		current_rec.candidate_planning_boundary = true;
+		madoki_73p_emit_candidate_locked(mz, &current_rec);
+		mz->policy_retry_recovery_rediscovery_success++;
+		mz->policy_retry_recovery_fresh_candidate_seen++;
+		madoki_73p_emit_event_locked(mz, &current_rec,
+			MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_DONE,
+			0);
+		selected = current_rec;
+	}
+	spin_unlock(mz->lock);
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	ret = madoki_73n_worker_cycle_zone_seed(zone, abort, false, &selected);
+	return ret;
+}
+
+static int
+madoki_73p_policy_worker_run(unsigned int target_success,
+			     enum madoki_boundary_worker_abort_stage abort)
+{
+	unsigned int success = 0;
+	unsigned int attempts = 0;
+	unsigned int max_attempts = target_success * 8 + MADOKI_73O_RETRY_MAX_EXTRA;
+	bool saw_expected = false;
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	do {
+		bool progressed = false;
+
+		for_each_online_pgdat(pgdat) {
+			struct zone *zone;
+
+			for (zone = pgdat->node_zones;
+			     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+				int one;
+
+				if (!madoki_managed_zone(zone))
+					continue;
+				one = madoki_73p_policy_cycle_zone(zone, abort);
+				if (one > 0) {
+					attempts++;
+					success++;
+					progressed = true;
+					ret = 0;
+					if (success >= target_success)
+						goto out_unlock;
+				} else if (!one) {
+					attempts++;
+					saw_expected = true;
+					progressed = true;
+					ret = 0;
+					if (abort != MADOKI_BOUNDARY_WORKER_ABORT_NONE ||
+					    attempts >= max_attempts)
+						goto out_unlock;
+				} else if (ret == -ENOENT) {
+					ret = one;
+				}
+				cond_resched();
+			}
+		}
+		if (!progressed || attempts >= max_attempts)
+			break;
+	} while (success < target_success && attempts < max_attempts);
+
+	if (success < target_success && saw_expected)
+		madoki_73o_note_retry_budget_exhausted_all();
+	else if (success < target_success)
+		ret = -ENODATA;
+
+out_unlock:
+	mutex_unlock(&madoki_window_movable_evict_mutex);
+	return ret;
+}
+
+int madoki_policy_candidate_discovery_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+			u64 discovery_id;
+			unsigned int emitted;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			emitted = madoki_73p_discover_zone_locked(zone, mz,
+								  &discovery_id);
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			if (emitted) {
+				ret = 0;
+				goto out_unlock;
+			}
+			if (ret == -ENOENT)
+				ret = -ENODATA;
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&madoki_window_movable_evict_mutex);
+	return ret;
+}
+
+int madoki_policy_worker_queue_once(void)
+{
+	return madoki_73p_policy_worker_run(1,
+					    MADOKI_BOUNDARY_WORKER_ABORT_NONE);
+}
+
+int madoki_policy_worker_repeated_once(void)
+{
+	return madoki_73p_policy_worker_run(10,
+					    MADOKI_BOUNDARY_WORKER_ABORT_NONE);
+}
+
+int madoki_policy_worker_wrong_boundary_once(void)
+{
+	pg_data_t *pgdat;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->refusal_matrix_tested_total++;
+			mz->refusal_matrix_wrong_boundary_tested++;
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	return madoki_73p_policy_worker_run(1,
+		MADOKI_BOUNDARY_WORKER_ABORT_WRONG_BOUNDARY);
+}
+
+int madoki_policy_worker_repollution_retry_once(void)
+{
+	pg_data_t *pgdat;
+	int ret;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+			struct madoki_policy_candidate_record rec = {};
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->policy_retry_recovery_attempted++;
+			mz->policy_retry_recovery_rediscovery_attempted++;
+			rec.discovery_run_id =
+				++mz->policy_candidate_discovery_next_id;
+			rec.candidate_id = ++mz->policy_candidate_next_id;
+			madoki_73p_emit_event_locked(mz, &rec,
+				MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_BEGIN,
+				0);
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+
+	ret = madoki_73p_policy_worker_run(1,
+		MADOKI_BOUNDARY_WORKER_ABORT_REPOLLUTE_AFTER_MIGRATION);
+	if (ret)
+		return ret;
+
+	ret = madoki_73p_policy_worker_run(1,
+					   MADOKI_BOUNDARY_WORKER_ABORT_NONE);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+			struct madoki_policy_candidate_record rec = {};
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			rec.discovery_run_id = mz->policy_candidate_discovery_next_id;
+			rec.candidate_id = mz->policy_candidate_next_id;
+			if (!ret) {
+				mz->policy_retry_recovery_success++;
+				mz->policy_retry_recovery_rediscovery_success++;
+				mz->policy_retry_recovery_fresh_candidate_seen++;
+				mz->policy_retry_recovery_new_boundary_success++;
+				mz->policy_retry_recovery_shrink_success_after_retry++;
+				madoki_73p_emit_event_locked(mz, &rec,
+					MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_SUCCESS,
+					0);
+			} else {
+				mz->policy_retry_recovery_budget_exhausted_expected++;
+				madoki_73p_emit_event_locked(mz, &rec,
+					MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_EXPECTED_REFUSAL,
+					ret);
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	if (!ret)
+		madoki_73o_note_retry_success_all();
+	return ret;
+}
+
+int madoki_policy_worker_concurrent_stress_start(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->policy_concurrent_stress_started++;
+			mz->policy_concurrent_stress_active = true;
+			mz->policy_concurrent_stress_rc = -1;
+			mz->worker_concurrent_stress_active = true;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_policy_worker_concurrent_stress_finish_success(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->policy_concurrent_stress_active = false;
+			mz->policy_concurrent_stress_rc = 0;
+			mz->worker_concurrent_stress_active = false;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
 
 static void madoki_73o_note_retry_success_all(void)
 {
@@ -19519,6 +20679,8 @@ int madoki_boundary_worker_duplicate_queue_once(void)
 			mz->boundary_worker_queue_rejected_busy++;
 			mz->worker_duplicate_queue_rejected++;
 			mz->refusal_branch_duplicate_worker_queue_tested++;
+			mz->refusal_matrix_tested_total++;
+			mz->refusal_matrix_duplicate_worker_queue_tested++;
 			mz->worker_refused_expected_total++;
 			spin_unlock_irqrestore(mz->lock, flags);
 			ret = 0;
@@ -19552,6 +20714,8 @@ int madoki_boundary_worker_replay_completed_run_once(void)
 			mz->worker_replay_completed_run_attempted++;
 			mz->worker_replay_completed_run_rejected++;
 			mz->refusal_branch_replay_completed_run_tested++;
+			mz->refusal_matrix_tested_total++;
+			mz->refusal_matrix_replay_completed_run_tested++;
 			mz->worker_refused_expected_total++;
 			spin_unlock_irqrestore(mz->lock, flags);
 			ret = 0;

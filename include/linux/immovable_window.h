@@ -181,6 +181,21 @@ enum madoki_boundary_worker_event_type {
 	MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT,
 	MADOKI_BOUNDARY_WORKER_EVENT_INTERNAL_FAILURE,
 	MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED,
+	MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_RECORD_EMITTED,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SELECTED_CANDIDATE,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_STALE_CANDIDATE_REFUSED,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_DONE,
+	MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_BEGIN,
+	MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_SUCCESS,
+	MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_EXPECTED_REFUSAL,
+	MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGES,
+	MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGEBLOCKS,
 };
 
 enum madoki_boundary_worker_abort_stage {
@@ -192,12 +207,64 @@ enum madoki_boundary_worker_abort_stage {
 	MADOKI_BOUNDARY_WORKER_ABORT_WRONG_BOUNDARY,
 };
 
+enum madoki_policy_candidate_action {
+	MADOKI_POLICY_CANDIDATE_NO_CANDIDATE = 0,
+	MADOKI_POLICY_CANDIDATE_SHRINK_NOW,
+	MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK,
+	MADOKI_POLICY_CANDIDATE_REFUSE_METADATA,
+	MADOKI_POLICY_CANDIDATE_REFUSE_CONSUMED_SUPPLY,
+	MADOKI_POLICY_CANDIDATE_REFUSE_UNKNOWN,
+	MADOKI_POLICY_CANDIDATE_REFUSE_IMMOVABLE,
+	MADOKI_POLICY_CANDIDATE_REFUSE_LIVE_MOVABLE_PENDING_MIGRATION,
+	MADOKI_POLICY_CANDIDATE_REFUSE_STALE_GENERATION,
+	MADOKI_POLICY_CANDIDATE_REFUSE_UNCERTAIN,
+};
+
+enum madoki_policy_candidate_reason {
+	MADOKI_POLICY_REASON_NONE = 0,
+	MADOKI_POLICY_REASON_CURRENT_RIGHT,
+	MADOKI_POLICY_REASON_PLANNING_BOUNDARY,
+	MADOKI_POLICY_REASON_FREE_BOUNDARY,
+	MADOKI_POLICY_REASON_MOVABLE_BOUNDARY,
+	MADOKI_POLICY_REASON_METADATA,
+	MADOKI_POLICY_REASON_CONSUMED_SUPPLY,
+	MADOKI_POLICY_REASON_UNKNOWN,
+	MADOKI_POLICY_REASON_IMMOVABLE,
+	MADOKI_POLICY_REASON_UNCERTAIN,
+	MADOKI_POLICY_REASON_STALE_GENERATION,
+};
+
 #define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	2048U
 #define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	32U
+#define MADOKI_POLICY_CANDIDATE_SLOTS		64U
+
+struct madoki_policy_candidate_record {
+	u64 candidate_id;
+	u64 discovery_run_id;
+	unsigned long window_generation;
+	u32 window_left;
+	u32 window_right;
+	u32 candidate_source_pb;
+	bool candidate_source_is_current_right;
+	bool candidate_extent_covered;
+	bool candidate_planning_boundary;
+	unsigned long candidate_class_free;
+	unsigned long candidate_class_movable;
+	unsigned long candidate_class_movable_pages;
+	unsigned long candidate_class_immovable_pages;
+	unsigned long candidate_class_unknown_pages;
+	unsigned long candidate_class_metadata_pages;
+	unsigned long candidate_class_consumed_supply_pages;
+	u32 candidate_policy_action;
+	long candidate_score;
+	u32 candidate_reason;
+};
 
 struct madoki_boundary_worker_event {
 	u64 run_id;
 	u64 event_seq;
+	u64 policy_candidate_id;
+	u64 policy_discovery_run_id;
 	unsigned long stamp;
 	u32 state;
 	u32 event_type;
@@ -221,6 +288,8 @@ struct madoki_boundary_worker_event {
 	u32 dest_pb_min;
 	u32 dest_pb_max;
 	unsigned long accepted_dest_count;
+	unsigned long accepted_dest_pages;
+	unsigned long accepted_dest_pbs_seen;
 	u32 accepted_dest_pb_last;
 	u32 accepted_dest_pb_min;
 	u32 accepted_dest_pb_max;
@@ -236,12 +305,16 @@ struct madoki_boundary_worker_event {
 	unsigned long accepted_dest_direction_right_count;
 	unsigned long accepted_dest_direction_mixed_count;
 	unsigned long accepted_dest_direction_unknown_count;
+	u32 policy_action;
+	long policy_score;
 	int result;
 };
 
 struct madoki_boundary_worker_cycle_summary {
 	u64 cycle_id;
 	u64 run_id;
+	u64 policy_candidate_id;
+	u64 policy_discovery_run_id;
 	u32 source_pb;
 	u32 old_left;
 	u32 old_right;
@@ -255,6 +328,8 @@ struct madoki_boundary_worker_cycle_summary {
 	u32 dest_pb_max;
 	unsigned long dest_all_outside_window;
 	unsigned long accepted_dest_count;
+	unsigned long accepted_dest_pages;
+	unsigned long accepted_dest_pbs_seen;
 	u32 accepted_dest_pb_last;
 	u32 accepted_dest_pb_min;
 	u32 accepted_dest_pb_max;
@@ -272,6 +347,10 @@ struct madoki_boundary_worker_cycle_summary {
 	unsigned long accepted_dest_direction_unknown_count;
 	bool eventlog_complete;
 	bool destlog_complete;
+	u32 policy_action;
+	long policy_score;
+	bool policy_from_current_window;
+	bool policy_from_planning_boundary;
 	unsigned long removed_no_coverage;
 	unsigned long removed_no_metadata;
 	unsigned long removed_no_live_movable;
@@ -2526,6 +2605,154 @@ struct madoki_zone {
 	unsigned long refusal_branch_abort_injection_tested;
 	unsigned long refusal_branch_stale_generation_tested;
 	unsigned long refusal_branch_repollution_tested;
+	u64 policy_candidate_next_id;
+	u64 policy_candidate_discovery_next_id;
+	unsigned int policy_candidate_head;
+	unsigned int policy_candidate_count;
+	struct madoki_policy_candidate_record
+		policy_candidates[MADOKI_POLICY_CANDIDATE_SLOTS];
+	unsigned long policy_candidate_discovery_attempted;
+	unsigned long policy_candidate_discovery_success;
+	unsigned long policy_candidate_records_emitted;
+	unsigned long policy_candidate_from_current_window;
+	unsigned long policy_candidate_from_planning_boundary;
+	unsigned long policy_candidate_source_is_current_right;
+	unsigned long policy_candidate_stale_before_execution;
+	unsigned long policy_candidate_stale_refused_expected;
+	unsigned long policy_candidate_wrong_boundary_rejected;
+	unsigned long policy_candidate_queue_success;
+	unsigned long policy_candidate_queue_rejected;
+	unsigned long policy_candidate_action_shrink_now;
+	unsigned long policy_candidate_action_migrate_then_shrink;
+	unsigned long policy_candidate_action_refuse_metadata;
+	unsigned long policy_candidate_action_refuse_consumed_supply;
+	unsigned long policy_candidate_action_refuse_unknown;
+	unsigned long policy_candidate_action_refuse_immovable;
+	unsigned long policy_candidate_action_refuse_live_movable;
+	unsigned long policy_candidate_action_refuse_uncertain;
+	unsigned long policy_candidate_no_candidate;
+	unsigned long policy_score_computed;
+	unsigned long policy_score_safety_override_rejected;
+	unsigned long policy_score_prefers_current_right;
+	unsigned long policy_score_prefers_movable_only;
+	unsigned long policy_score_prefers_free_boundary;
+	unsigned long policy_score_rejects_metadata;
+	unsigned long policy_score_rejects_consumed_supply;
+	unsigned long policy_score_rejects_unknown;
+	unsigned long policy_score_rejects_immovable;
+	unsigned long policy_score_rejects_wrong_boundary;
+	unsigned long policy_score_no_safe_destination;
+	unsigned long policy_score_selected_candidate;
+	unsigned long policy_movable_page_seen;
+	unsigned long policy_movable_page_excluded_from_immovable_window;
+	unsigned long policy_movable_only_boundary_seen;
+	unsigned long policy_movable_only_boundary_excluded;
+	unsigned long policy_live_movable_direct_shrink_refused;
+	unsigned long policy_live_movable_pending_migration;
+	unsigned long policy_live_movable_migrate_then_shrink_candidate;
+	unsigned long policy_migrated_boundary_reclassified_safe;
+	unsigned long policy_migrated_boundary_shrink_success;
+	unsigned long policy_live_movable_wrongly_shrunk;
+	unsigned long boundary_migration_pages_failed_legacy;
+	unsigned long boundary_migration_pages_failed_expected;
+	unsigned long boundary_migration_pages_failed_internal;
+	unsigned long boundary_migration_pages_failed_retryable;
+	unsigned long boundary_migration_pages_failed_unsupported_source;
+	unsigned long boundary_migration_pages_failed_stale_generation;
+	unsigned long boundary_migration_pages_failed_repollution;
+	unsigned long boundary_migration_pages_failed_no_destination;
+	unsigned long boundary_migration_legacy_failed_counter_documented;
+	unsigned long worker_migration_pages_failed_internal;
+	unsigned long worker_migration_pages_failed_expected;
+	unsigned long worker_migration_pages_failed_retryable;
+	unsigned long policy_migration_pages_failed_internal;
+	unsigned long policy_migration_pages_failed_expected;
+	unsigned long worker_destlog_pages_vs_pbs_split;
+	unsigned long worker_destlog_accepted_pages_recorded;
+	unsigned long worker_destlog_accepted_pbs_recorded;
+	unsigned long worker_destlog_accepted_pages_eq_migrated_pages;
+	unsigned long worker_destlog_accepted_pbs_le_pages;
+	unsigned long worker_destlog_candidate_rejected_separate;
+	unsigned long worker_destlog_bad_page_pb_semantics;
+	unsigned long policy_retry_recovery_attempted;
+	unsigned long policy_retry_recovery_success;
+	unsigned long policy_retry_recovery_from_repollution;
+	unsigned long policy_retry_recovery_from_stale_generation;
+	unsigned long policy_retry_recovery_rediscovery_attempted;
+	unsigned long policy_retry_recovery_rediscovery_success;
+	unsigned long policy_retry_recovery_fresh_candidate_seen;
+	unsigned long policy_retry_recovery_same_boundary_success;
+	unsigned long policy_retry_recovery_new_boundary_success;
+	unsigned long policy_retry_recovery_budget_exhausted_expected;
+	unsigned long policy_retry_recovery_wrong_boundary_rejected;
+	unsigned long policy_retry_recovery_internal_failure;
+	unsigned long policy_retry_recovery_shrink_success_after_retry;
+	unsigned long policy_retry_recovery_left_isolated_pages;
+	unsigned long refusal_matrix_tested_total;
+	unsigned long refusal_matrix_live_movable_shrink_tested;
+	unsigned long refusal_matrix_metadata_shrink_tested;
+	unsigned long refusal_matrix_metadata_migration_tested;
+	unsigned long refusal_matrix_consumed_supply_shrink_tested;
+	unsigned long refusal_matrix_unknown_tested;
+	unsigned long refusal_matrix_immovable_tested;
+	unsigned long refusal_matrix_duplicate_worker_queue_tested;
+	unsigned long refusal_matrix_replay_completed_run_tested;
+	unsigned long refusal_matrix_wrong_boundary_tested;
+	unsigned long refusal_matrix_stale_generation_tested;
+	unsigned long refusal_matrix_abort_injection_tested;
+	unsigned long refusal_matrix_repollution_tested;
+	unsigned long refusal_matrix_all_tested_left_isolated_zero;
+	unsigned long refusal_matrix_all_tested_check_pass;
+	unsigned long refusal_matrix_all_tested_stale_pass;
+	unsigned long refusal_matrix_all_tested_dmesg_zero;
+	unsigned long refusal_matrix_internal_failure;
+	unsigned long policy_worker_cycle_attempted;
+	unsigned long policy_worker_cycle_success;
+	unsigned long policy_worker_cycle_success_from_current_window;
+	unsigned long policy_worker_cycle_success_from_planning_boundary;
+	unsigned long policy_worker_cycle_expected_refusal;
+	unsigned long policy_worker_cycle_failed_internal;
+	unsigned long policy_worker_distinct_source_pbs;
+	u32 policy_worker_source_pb_last;
+	unsigned long policy_worker_pages_attempted_total;
+	unsigned long policy_worker_pages_succeeded_total;
+	unsigned long policy_worker_pages_failed_internal_total;
+	unsigned long policy_worker_left_isolated_pages;
+	unsigned long policy_worker_removed_block_no_coverage;
+	unsigned long policy_worker_removed_block_no_metadata;
+	unsigned long policy_worker_removed_block_no_live_movable;
+	unsigned long policy_worker_destlog_complete;
+	unsigned long policy_worker_eventlog_complete;
+	unsigned long policy_worker_wrong_boundary_shrink;
+	unsigned long policy_worker_repolluted_boundary_shrunk;
+	unsigned long policy_concurrent_stress_started;
+	long policy_concurrent_stress_rc;
+	bool policy_concurrent_stress_active;
+	unsigned long policy_cycles_attempted_under_stress;
+	unsigned long policy_cycles_success_under_stress;
+	unsigned long policy_cycles_expected_refusal_under_stress;
+	unsigned long policy_cycles_internal_failure_under_stress;
+	unsigned long policy_generation_changed_under_stress;
+	unsigned long policy_repollution_seen_under_stress;
+	unsigned long policy_repollution_refused_under_stress;
+	unsigned long policy_repollution_retried_under_stress;
+	unsigned long policy_repollution_retry_success_under_stress;
+	unsigned long policy_wrong_boundary_shrink_under_stress;
+	unsigned long policy_left_isolated_under_stress;
+	unsigned long policy_candidate_rediscovery_under_stress;
+	unsigned long policy_check_passed_under_stress;
+	unsigned long policy_stale_check_passed_under_stress;
+	unsigned long policy_eventlog_schema_version;
+	unsigned long policy_eventlog_events_written;
+	unsigned long policy_eventlog_events_dropped;
+	unsigned long policy_eventlog_bad_run_id;
+	unsigned long policy_eventlog_bad_sequence;
+	unsigned long policy_eventlog_missing_required_event;
+	unsigned long policy_eventlog_summary_mismatch;
+	unsigned long policy_eventlog_candidate_events_seen;
+	unsigned long policy_eventlog_score_events_seen;
+	unsigned long policy_eventlog_retry_recovery_events_seen;
+	unsigned long policy_eventlog_dest_page_pb_events_seen;
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;

@@ -151,6 +151,13 @@ int madoki_boundary_worker_replay_completed_run_once(void);
 int madoki_boundary_worker_wrong_boundary_once(void);
 int madoki_boundary_worker_concurrent_stress_start(void);
 int madoki_boundary_worker_concurrent_stress_finish_success(void);
+int madoki_policy_candidate_discovery_once(void);
+int madoki_policy_worker_queue_once(void);
+int madoki_policy_worker_repeated_once(void);
+int madoki_policy_worker_wrong_boundary_once(void);
+int madoki_policy_worker_repollution_retry_once(void);
+int madoki_policy_worker_concurrent_stress_start(void);
+int madoki_policy_worker_concurrent_stress_finish_success(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -412,6 +419,41 @@ static inline int madoki_boundary_worker_concurrent_stress_start(void)
 }
 
 static inline int madoki_boundary_worker_concurrent_stress_finish_success(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_candidate_discovery_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_queue_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_repeated_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_wrong_boundary_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_repollution_retry_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_concurrent_stress_start(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_policy_worker_concurrent_stress_finish_success(void)
 {
 	return -EOPNOTSUPP;
 }

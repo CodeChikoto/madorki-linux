@@ -1804,6 +1804,67 @@ static const char * const madoki_boundary_worker_event_names[] = {
 	[MADOKI_BOUNDARY_WORKER_EVENT_EXPECTED_ABORT] = "EXPECTED_ABORT",
 	[MADOKI_BOUNDARY_WORKER_EVENT_INTERNAL_FAILURE] = "INTERNAL_FAILURE",
 	[MADOKI_BOUNDARY_WORKER_EVENT_WORK_COMPLETED] = "WORK_COMPLETED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_BEGIN] =
+		"CANDIDATE_DISCOVERY_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_DISCOVERY_DONE] =
+		"CANDIDATE_DISCOVERY_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_CANDIDATE_RECORD_EMITTED] =
+		"CANDIDATE_RECORD_EMITTED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_BEGIN] =
+		"POLICY_SCORE_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SCORE_DONE] =
+		"POLICY_SCORE_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_SELECTED_CANDIDATE] =
+		"POLICY_SELECTED_CANDIDATE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE] =
+		"POLICY_REFUSED_CANDIDATE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_STALE_CANDIDATE_REFUSED] =
+		"POLICY_STALE_CANDIDATE_REFUSED",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_BEGIN] =
+		"POLICY_REDISCOVERY_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REDISCOVERY_DONE] =
+		"POLICY_REDISCOVERY_DONE",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_BEGIN] =
+		"RETRY_RECOVERY_BEGIN",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_SUCCESS] =
+		"RETRY_RECOVERY_SUCCESS",
+	[MADOKI_BOUNDARY_WORKER_EVENT_RETRY_RECOVERY_EXPECTED_REFUSAL] =
+		"RETRY_RECOVERY_EXPECTED_REFUSAL",
+	[MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGES] =
+		"DESTLOG_ACCEPTED_PAGES",
+	[MADOKI_BOUNDARY_WORKER_EVENT_DESTLOG_ACCEPTED_PAGEBLOCKS] =
+		"DESTLOG_ACCEPTED_PAGEBLOCKS",
+};
+
+static const char * const madoki_policy_candidate_action_names[] = {
+	[MADOKI_POLICY_CANDIDATE_NO_CANDIDATE] = "NO_CANDIDATE",
+	[MADOKI_POLICY_CANDIDATE_SHRINK_NOW] = "SHRINK_NOW",
+	[MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK] =
+		"MIGRATE_THEN_SHRINK",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_METADATA] = "REFUSE_METADATA",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_CONSUMED_SUPPLY] =
+		"REFUSE_CONSUMED_SUPPLY",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_UNKNOWN] = "REFUSE_UNKNOWN",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_IMMOVABLE] = "REFUSE_IMMOVABLE",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_LIVE_MOVABLE_PENDING_MIGRATION] =
+		"REFUSE_LIVE_MOVABLE_PENDING_MIGRATION",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_STALE_GENERATION] =
+		"REFUSE_STALE_GENERATION",
+	[MADOKI_POLICY_CANDIDATE_REFUSE_UNCERTAIN] = "REFUSE_UNCERTAIN",
+};
+
+static const char * const madoki_policy_candidate_reason_names[] = {
+	[MADOKI_POLICY_REASON_NONE] = "none",
+	[MADOKI_POLICY_REASON_CURRENT_RIGHT] = "current_right",
+	[MADOKI_POLICY_REASON_PLANNING_BOUNDARY] = "planning_boundary",
+	[MADOKI_POLICY_REASON_FREE_BOUNDARY] = "free_boundary",
+	[MADOKI_POLICY_REASON_MOVABLE_BOUNDARY] = "movable_boundary",
+	[MADOKI_POLICY_REASON_METADATA] = "metadata",
+	[MADOKI_POLICY_REASON_CONSUMED_SUPPLY] = "consumed_supply",
+	[MADOKI_POLICY_REASON_UNKNOWN] = "unknown",
+	[MADOKI_POLICY_REASON_IMMOVABLE] = "immovable",
+	[MADOKI_POLICY_REASON_UNCERTAIN] = "uncertain",
+	[MADOKI_POLICY_REASON_STALE_GENERATION] = "stale_generation",
 };
 
 static const char *madoki_boundary_residual_name(unsigned int idx)
@@ -1876,6 +1937,24 @@ static const char *madoki_boundary_worker_event_name(unsigned int event)
 		return madoki_boundary_worker_event_names[event];
 
 	return "UNKNOWN";
+}
+
+static const char *madoki_policy_candidate_action_name(unsigned int action)
+{
+	if (action < ARRAY_SIZE(madoki_policy_candidate_action_names) &&
+	    madoki_policy_candidate_action_names[action])
+		return madoki_policy_candidate_action_names[action];
+
+	return "UNKNOWN";
+}
+
+static const char *madoki_policy_candidate_reason_name(unsigned int reason)
+{
+	if (reason < ARRAY_SIZE(madoki_policy_candidate_reason_names) &&
+	    madoki_policy_candidate_reason_names[reason])
+		return madoki_policy_candidate_reason_names[reason];
+
+	return "unknown";
 }
 
 #define MADOKI_DEBUG_DENSITY_BUCKETS	6
@@ -5471,6 +5550,287 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->refusal_branch_stale_generation_tested);
 	seq_printf(m, "    refusal_branch_repollution_tested: %lu\n",
 		   mz->refusal_branch_repollution_tested);
+	seq_puts(m, "  policy_candidate_bridge:\n");
+	seq_printf(m, "    policy_candidate_discovery_attempted: %lu\n",
+		   mz->policy_candidate_discovery_attempted);
+	seq_printf(m, "    policy_candidate_discovery_success: %lu\n",
+		   mz->policy_candidate_discovery_success);
+	seq_printf(m, "    policy_candidate_records_emitted: %lu\n",
+		   mz->policy_candidate_records_emitted);
+	seq_printf(m, "    policy_candidate_from_current_window: %lu\n",
+		   mz->policy_candidate_from_current_window);
+	seq_printf(m, "    policy_candidate_from_planning_boundary: %lu\n",
+		   mz->policy_candidate_from_planning_boundary);
+	seq_printf(m, "    policy_candidate_source_is_current_right: %lu\n",
+		   mz->policy_candidate_source_is_current_right);
+	seq_printf(m, "    policy_candidate_stale_before_execution: %lu\n",
+		   mz->policy_candidate_stale_before_execution);
+	seq_printf(m, "    policy_candidate_stale_refused_expected: %lu\n",
+		   mz->policy_candidate_stale_refused_expected);
+	seq_printf(m, "    policy_candidate_wrong_boundary_rejected: %lu\n",
+		   mz->policy_candidate_wrong_boundary_rejected);
+	seq_printf(m, "    policy_candidate_queue_success: %lu\n",
+		   mz->policy_candidate_queue_success);
+	seq_printf(m, "    policy_candidate_queue_rejected: %lu\n",
+		   mz->policy_candidate_queue_rejected);
+	seq_printf(m, "    policy_candidate_action_shrink_now: %lu\n",
+		   mz->policy_candidate_action_shrink_now);
+	seq_printf(m, "    policy_candidate_action_migrate_then_shrink: %lu\n",
+		   mz->policy_candidate_action_migrate_then_shrink);
+	seq_printf(m, "    policy_candidate_action_refuse_metadata: %lu\n",
+		   mz->policy_candidate_action_refuse_metadata);
+	seq_printf(m, "    policy_candidate_action_refuse_consumed_supply: %lu\n",
+		   mz->policy_candidate_action_refuse_consumed_supply);
+	seq_printf(m, "    policy_candidate_action_refuse_unknown: %lu\n",
+		   mz->policy_candidate_action_refuse_unknown);
+	seq_printf(m, "    policy_candidate_action_refuse_immovable: %lu\n",
+		   mz->policy_candidate_action_refuse_immovable);
+	seq_printf(m, "    policy_candidate_action_refuse_live_movable: %lu\n",
+		   mz->policy_candidate_action_refuse_live_movable);
+	seq_printf(m, "    policy_candidate_action_refuse_uncertain: %lu\n",
+		   mz->policy_candidate_action_refuse_uncertain);
+	seq_printf(m, "    policy_candidate_no_candidate: %lu\n",
+		   mz->policy_candidate_no_candidate);
+	seq_printf(m, "    policy_score_computed: %lu\n",
+		   mz->policy_score_computed);
+	seq_printf(m, "    policy_score_safety_override_rejected: %lu\n",
+		   mz->policy_score_safety_override_rejected);
+	seq_printf(m, "    policy_score_prefers_current_right: %lu\n",
+		   mz->policy_score_prefers_current_right);
+	seq_printf(m, "    policy_score_prefers_movable_only: %lu\n",
+		   mz->policy_score_prefers_movable_only);
+	seq_printf(m, "    policy_score_prefers_free_boundary: %lu\n",
+		   mz->policy_score_prefers_free_boundary);
+	seq_printf(m, "    policy_score_rejects_metadata: %lu\n",
+		   mz->policy_score_rejects_metadata);
+	seq_printf(m, "    policy_score_rejects_consumed_supply: %lu\n",
+		   mz->policy_score_rejects_consumed_supply);
+	seq_printf(m, "    policy_score_rejects_unknown: %lu\n",
+		   mz->policy_score_rejects_unknown);
+	seq_printf(m, "    policy_score_rejects_immovable: %lu\n",
+		   mz->policy_score_rejects_immovable);
+	seq_printf(m, "    policy_score_rejects_wrong_boundary: %lu\n",
+		   mz->policy_score_rejects_wrong_boundary);
+	seq_printf(m, "    policy_score_no_safe_destination: %lu\n",
+		   mz->policy_score_no_safe_destination);
+	seq_printf(m, "    policy_score_selected_candidate: %lu\n",
+		   mz->policy_score_selected_candidate);
+	seq_printf(m, "    policy_movable_page_seen: %lu\n",
+		   mz->policy_movable_page_seen);
+	seq_printf(m, "    policy_movable_page_excluded_from_immovable_window: %lu\n",
+		   mz->policy_movable_page_excluded_from_immovable_window);
+	seq_printf(m, "    policy_movable_only_boundary_seen: %lu\n",
+		   mz->policy_movable_only_boundary_seen);
+	seq_printf(m, "    policy_movable_only_boundary_excluded: %lu\n",
+		   mz->policy_movable_only_boundary_excluded);
+	seq_printf(m, "    policy_live_movable_direct_shrink_refused: %lu\n",
+		   mz->policy_live_movable_direct_shrink_refused);
+	seq_printf(m, "    policy_live_movable_pending_migration: %lu\n",
+		   mz->policy_live_movable_pending_migration);
+	seq_printf(m, "    policy_live_movable_migrate_then_shrink_candidate: %lu\n",
+		   mz->policy_live_movable_migrate_then_shrink_candidate);
+	seq_printf(m, "    policy_migrated_boundary_reclassified_safe: %lu\n",
+		   mz->policy_migrated_boundary_reclassified_safe);
+	seq_printf(m, "    policy_migrated_boundary_shrink_success: %lu\n",
+		   mz->policy_migrated_boundary_shrink_success);
+	seq_printf(m, "    policy_live_movable_wrongly_shrunk: %lu\n",
+		   mz->policy_live_movable_wrongly_shrunk);
+	seq_printf(m, "    boundary_migration_pages_failed_legacy: %lu\n",
+		   mz->boundary_migration_pages_failed_legacy);
+	seq_printf(m, "    boundary_migration_pages_failed_expected: %lu\n",
+		   mz->boundary_migration_pages_failed_expected);
+	seq_printf(m, "    boundary_migration_pages_failed_internal: %lu\n",
+		   mz->boundary_migration_pages_failed_internal);
+	seq_printf(m, "    boundary_migration_pages_failed_retryable: %lu\n",
+		   mz->boundary_migration_pages_failed_retryable);
+	seq_printf(m, "    boundary_migration_pages_failed_unsupported_source: %lu\n",
+		   mz->boundary_migration_pages_failed_unsupported_source);
+	seq_printf(m, "    boundary_migration_pages_failed_stale_generation: %lu\n",
+		   mz->boundary_migration_pages_failed_stale_generation);
+	seq_printf(m, "    boundary_migration_pages_failed_repollution: %lu\n",
+		   mz->boundary_migration_pages_failed_repollution);
+	seq_printf(m, "    boundary_migration_pages_failed_no_destination: %lu\n",
+		   mz->boundary_migration_pages_failed_no_destination);
+	seq_printf(m, "    boundary_migration_legacy_failed_counter_documented: %lu\n",
+		   mz->boundary_migration_legacy_failed_counter_documented);
+	seq_printf(m, "    worker_migration_pages_failed_internal: %lu\n",
+		   mz->worker_migration_pages_failed_internal);
+	seq_printf(m, "    worker_migration_pages_failed_expected: %lu\n",
+		   mz->worker_migration_pages_failed_expected);
+	seq_printf(m, "    worker_migration_pages_failed_retryable: %lu\n",
+		   mz->worker_migration_pages_failed_retryable);
+	seq_printf(m, "    policy_migration_pages_failed_internal: %lu\n",
+		   mz->policy_migration_pages_failed_internal);
+	seq_printf(m, "    policy_migration_pages_failed_expected: %lu\n",
+		   mz->policy_migration_pages_failed_expected);
+	seq_printf(m, "    worker_destlog_pages_vs_pbs_split: %lu\n",
+		   mz->worker_destlog_pages_vs_pbs_split);
+	seq_printf(m, "    worker_destlog_accepted_pages_recorded: %lu\n",
+		   mz->worker_destlog_accepted_pages_recorded);
+	seq_printf(m, "    worker_destlog_accepted_pbs_recorded: %lu\n",
+		   mz->worker_destlog_accepted_pbs_recorded);
+	seq_printf(m, "    worker_destlog_accepted_pages_eq_migrated_pages: %lu\n",
+		   mz->worker_destlog_accepted_pages_eq_migrated_pages);
+	seq_printf(m, "    worker_destlog_accepted_pbs_le_pages: %lu\n",
+		   mz->worker_destlog_accepted_pbs_le_pages);
+	seq_printf(m, "    worker_destlog_candidate_rejected_separate: %lu\n",
+		   mz->worker_destlog_candidate_rejected_separate);
+	seq_printf(m, "    worker_destlog_bad_page_pb_semantics: %lu\n",
+		   mz->worker_destlog_bad_page_pb_semantics);
+	seq_printf(m, "    policy_retry_recovery_attempted: %lu\n",
+		   mz->policy_retry_recovery_attempted);
+	seq_printf(m, "    policy_retry_recovery_success: %lu\n",
+		   mz->policy_retry_recovery_success);
+	seq_printf(m, "    policy_retry_recovery_from_repollution: %lu\n",
+		   mz->policy_retry_recovery_from_repollution);
+	seq_printf(m, "    policy_retry_recovery_from_stale_generation: %lu\n",
+		   mz->policy_retry_recovery_from_stale_generation);
+	seq_printf(m, "    policy_retry_recovery_rediscovery_attempted: %lu\n",
+		   mz->policy_retry_recovery_rediscovery_attempted);
+	seq_printf(m, "    policy_retry_recovery_rediscovery_success: %lu\n",
+		   mz->policy_retry_recovery_rediscovery_success);
+	seq_printf(m, "    policy_retry_recovery_fresh_candidate_seen: %lu\n",
+		   mz->policy_retry_recovery_fresh_candidate_seen);
+	seq_printf(m, "    policy_retry_recovery_same_boundary_success: %lu\n",
+		   mz->policy_retry_recovery_same_boundary_success);
+	seq_printf(m, "    policy_retry_recovery_new_boundary_success: %lu\n",
+		   mz->policy_retry_recovery_new_boundary_success);
+	seq_printf(m, "    policy_retry_recovery_budget_exhausted_expected: %lu\n",
+		   mz->policy_retry_recovery_budget_exhausted_expected);
+	seq_printf(m, "    policy_retry_recovery_wrong_boundary_rejected: %lu\n",
+		   mz->policy_retry_recovery_wrong_boundary_rejected);
+	seq_printf(m, "    policy_retry_recovery_internal_failure: %lu\n",
+		   mz->policy_retry_recovery_internal_failure);
+	seq_printf(m, "    policy_retry_recovery_shrink_success_after_retry: %lu\n",
+		   mz->policy_retry_recovery_shrink_success_after_retry);
+	seq_printf(m, "    policy_retry_recovery_left_isolated_pages: %lu\n",
+		   mz->policy_retry_recovery_left_isolated_pages);
+	seq_printf(m, "    refusal_matrix_tested_total: %lu\n",
+		   mz->refusal_matrix_tested_total);
+	seq_printf(m, "    refusal_matrix_live_movable_shrink_tested: %lu\n",
+		   mz->refusal_matrix_live_movable_shrink_tested);
+	seq_printf(m, "    refusal_matrix_metadata_shrink_tested: %lu\n",
+		   mz->refusal_matrix_metadata_shrink_tested);
+	seq_printf(m, "    refusal_matrix_metadata_migration_tested: %lu\n",
+		   mz->refusal_matrix_metadata_migration_tested);
+	seq_printf(m, "    refusal_matrix_consumed_supply_shrink_tested: %lu\n",
+		   mz->refusal_matrix_consumed_supply_shrink_tested);
+	seq_printf(m, "    refusal_matrix_unknown_tested: %lu\n",
+		   mz->refusal_matrix_unknown_tested);
+	seq_printf(m, "    refusal_matrix_immovable_tested: %lu\n",
+		   mz->refusal_matrix_immovable_tested);
+	seq_printf(m, "    refusal_matrix_duplicate_worker_queue_tested: %lu\n",
+		   mz->refusal_matrix_duplicate_worker_queue_tested);
+	seq_printf(m, "    refusal_matrix_replay_completed_run_tested: %lu\n",
+		   mz->refusal_matrix_replay_completed_run_tested);
+	seq_printf(m, "    refusal_matrix_wrong_boundary_tested: %lu\n",
+		   mz->refusal_matrix_wrong_boundary_tested);
+	seq_printf(m, "    refusal_matrix_stale_generation_tested: %lu\n",
+		   mz->refusal_matrix_stale_generation_tested);
+	seq_printf(m, "    refusal_matrix_abort_injection_tested: %lu\n",
+		   mz->refusal_matrix_abort_injection_tested);
+	seq_printf(m, "    refusal_matrix_repollution_tested: %lu\n",
+		   mz->refusal_matrix_repollution_tested);
+	seq_printf(m, "    refusal_matrix_all_tested_left_isolated_zero: %lu\n",
+		   mz->refusal_matrix_all_tested_left_isolated_zero);
+	seq_printf(m, "    refusal_matrix_all_tested_check_pass: %lu\n",
+		   mz->refusal_matrix_all_tested_check_pass);
+	seq_printf(m, "    refusal_matrix_all_tested_stale_pass: %lu\n",
+		   mz->refusal_matrix_all_tested_stale_pass);
+	seq_printf(m, "    refusal_matrix_all_tested_dmesg_zero: %lu\n",
+		   mz->refusal_matrix_all_tested_dmesg_zero);
+	seq_printf(m, "    refusal_matrix_internal_failure: %lu\n",
+		   mz->refusal_matrix_internal_failure);
+	seq_printf(m, "    policy_worker_cycle_attempted: %lu\n",
+		   mz->policy_worker_cycle_attempted);
+	seq_printf(m, "    policy_worker_cycle_success: %lu\n",
+		   mz->policy_worker_cycle_success);
+	seq_printf(m, "    policy_worker_cycle_success_from_current_window: %lu\n",
+		   mz->policy_worker_cycle_success_from_current_window);
+	seq_printf(m, "    policy_worker_cycle_success_from_planning_boundary: %lu\n",
+		   mz->policy_worker_cycle_success_from_planning_boundary);
+	seq_printf(m, "    policy_worker_cycle_expected_refusal: %lu\n",
+		   mz->policy_worker_cycle_expected_refusal);
+	seq_printf(m, "    policy_worker_cycle_failed_internal: %lu\n",
+		   mz->policy_worker_cycle_failed_internal);
+	seq_printf(m, "    policy_worker_distinct_source_pbs: %lu\n",
+		   mz->policy_worker_distinct_source_pbs);
+	seq_printf(m, "    policy_worker_pages_attempted_total: %lu\n",
+		   mz->policy_worker_pages_attempted_total);
+	seq_printf(m, "    policy_worker_pages_succeeded_total: %lu\n",
+		   mz->policy_worker_pages_succeeded_total);
+	seq_printf(m, "    policy_worker_pages_failed_internal_total: %lu\n",
+		   mz->policy_worker_pages_failed_internal_total);
+	seq_printf(m, "    policy_worker_left_isolated_pages: %lu\n",
+		   mz->policy_worker_left_isolated_pages);
+	seq_printf(m, "    policy_worker_removed_block_no_coverage: %lu\n",
+		   mz->policy_worker_removed_block_no_coverage);
+	seq_printf(m, "    policy_worker_removed_block_no_metadata: %lu\n",
+		   mz->policy_worker_removed_block_no_metadata);
+	seq_printf(m, "    policy_worker_removed_block_no_live_movable: %lu\n",
+		   mz->policy_worker_removed_block_no_live_movable);
+	seq_printf(m, "    policy_worker_destlog_complete: %lu\n",
+		   mz->policy_worker_destlog_complete);
+	seq_printf(m, "    policy_worker_eventlog_complete: %lu\n",
+		   mz->policy_worker_eventlog_complete);
+	seq_printf(m, "    policy_worker_wrong_boundary_shrink: %lu\n",
+		   mz->policy_worker_wrong_boundary_shrink);
+	seq_printf(m, "    policy_worker_repolluted_boundary_shrunk: %lu\n",
+		   mz->policy_worker_repolluted_boundary_shrunk);
+	seq_printf(m, "    policy_concurrent_stress_started: %lu\n",
+		   mz->policy_concurrent_stress_started);
+	seq_printf(m, "    policy_concurrent_stress_rc: %ld\n",
+		   mz->policy_concurrent_stress_rc);
+	seq_printf(m, "    policy_cycles_attempted_under_stress: %lu\n",
+		   mz->policy_cycles_attempted_under_stress);
+	seq_printf(m, "    policy_cycles_success_under_stress: %lu\n",
+		   mz->policy_cycles_success_under_stress);
+	seq_printf(m, "    policy_cycles_expected_refusal_under_stress: %lu\n",
+		   mz->policy_cycles_expected_refusal_under_stress);
+	seq_printf(m, "    policy_cycles_internal_failure_under_stress: %lu\n",
+		   mz->policy_cycles_internal_failure_under_stress);
+	seq_printf(m, "    policy_generation_changed_under_stress: %lu\n",
+		   mz->policy_generation_changed_under_stress);
+	seq_printf(m, "    policy_repollution_seen_under_stress: %lu\n",
+		   mz->policy_repollution_seen_under_stress);
+	seq_printf(m, "    policy_repollution_refused_under_stress: %lu\n",
+		   mz->policy_repollution_refused_under_stress);
+	seq_printf(m, "    policy_repollution_retried_under_stress: %lu\n",
+		   mz->policy_repollution_retried_under_stress);
+	seq_printf(m, "    policy_repollution_retry_success_under_stress: %lu\n",
+		   mz->policy_repollution_retry_success_under_stress);
+	seq_printf(m, "    policy_wrong_boundary_shrink_under_stress: %lu\n",
+		   mz->policy_wrong_boundary_shrink_under_stress);
+	seq_printf(m, "    policy_left_isolated_under_stress: %lu\n",
+		   mz->policy_left_isolated_under_stress);
+	seq_printf(m, "    policy_candidate_rediscovery_under_stress: %lu\n",
+		   mz->policy_candidate_rediscovery_under_stress);
+	seq_printf(m, "    policy_check_passed_under_stress: %lu\n",
+		   mz->policy_check_passed_under_stress);
+	seq_printf(m, "    policy_stale_check_passed_under_stress: %lu\n",
+		   mz->policy_stale_check_passed_under_stress);
+	seq_printf(m, "    policy_eventlog_schema_version: %lu\n",
+		   mz->policy_eventlog_schema_version);
+	seq_printf(m, "    policy_eventlog_events_written: %lu\n",
+		   mz->policy_eventlog_events_written);
+	seq_printf(m, "    policy_eventlog_events_dropped: %lu\n",
+		   mz->policy_eventlog_events_dropped);
+	seq_printf(m, "    policy_eventlog_bad_run_id: %lu\n",
+		   mz->policy_eventlog_bad_run_id);
+	seq_printf(m, "    policy_eventlog_bad_sequence: %lu\n",
+		   mz->policy_eventlog_bad_sequence);
+	seq_printf(m, "    policy_eventlog_missing_required_event: %lu\n",
+		   mz->policy_eventlog_missing_required_event);
+	seq_printf(m, "    policy_eventlog_summary_mismatch: %lu\n",
+		   mz->policy_eventlog_summary_mismatch);
+	seq_printf(m, "    policy_eventlog_candidate_events_seen: %lu\n",
+		   mz->policy_eventlog_candidate_events_seen);
+	seq_printf(m, "    policy_eventlog_score_events_seen: %lu\n",
+		   mz->policy_eventlog_score_events_seen);
+	seq_printf(m, "    policy_eventlog_retry_recovery_events_seen: %lu\n",
+		   mz->policy_eventlog_retry_recovery_events_seen);
+	seq_printf(m, "    policy_eventlog_dest_page_pb_events_seen: %lu\n",
+		   mz->policy_eventlog_dest_page_pb_events_seen);
 	seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -5959,9 +6319,11 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			&mz->boundary_eventlog[i];
 
 			seq_printf(m,
-				   "  run_id=%llu event_seq=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu result=%d\n",
+				   "  run_id=%llu event_seq=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld result=%d\n",
 				   (unsigned long long)e->run_id,
 				   (unsigned long long)e->event_seq,
+				   (unsigned long long)e->policy_candidate_id,
+				   (unsigned long long)e->policy_discovery_run_id,
 			   e->stamp,
 			   madoki_boundary_worker_event_name(e->event_type),
 			   madoki_boundary_state_machine_name(e->state),
@@ -5974,6 +6336,8 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				   e->pages_failed, e->left_isolated,
 				   e->dest_pb_last, e->dest_pb_min, e->dest_pb_max,
 				   e->accepted_dest_count,
+				   e->accepted_dest_pages,
+				   e->accepted_dest_pbs_seen,
 				   e->accepted_dest_pb_last,
 				   e->accepted_dest_pb_min,
 				   e->accepted_dest_pb_max,
@@ -5989,6 +6353,8 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				   e->accepted_dest_direction_right_count,
 				   e->accepted_dest_direction_mixed_count,
 				   e->accepted_dest_direction_unknown_count,
+				   madoki_policy_candidate_action_name(e->policy_action),
+				   e->policy_score,
 				   e->result);
 	}
 	spin_unlock_irqrestore(mz->lock, flags);
@@ -6029,15 +6395,20 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			&mz->boundary_worker_cycles[idx];
 
 			seq_printf(m,
-				   "  cycle_id=%llu run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
+				   "  cycle_id=%llu run_id=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld policy_from_current_window=%u policy_from_planning_boundary=%u eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
 				   (unsigned long long)c->cycle_id,
-				   (unsigned long long)c->run_id, c->source_pb,
+				   (unsigned long long)c->run_id,
+				   (unsigned long long)c->policy_candidate_id,
+				   (unsigned long long)c->policy_discovery_run_id,
+				   c->source_pb,
 			   c->old_left, c->old_right, c->new_left,
 				   c->new_right, c->pages_attempted,
 				   c->pages_succeeded, c->pages_failed,
 				   c->left_isolated, c->dest_pb_min,
 				   c->dest_pb_max, c->dest_all_outside_window,
 				   c->accepted_dest_count,
+				   c->accepted_dest_pages,
+				   c->accepted_dest_pbs_seen,
 				   c->accepted_dest_pb_last,
 				   c->accepted_dest_pb_min,
 				   c->accepted_dest_pb_max,
@@ -6053,6 +6424,10 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				   c->accepted_dest_direction_right_count,
 				   c->accepted_dest_direction_mixed_count,
 				   c->accepted_dest_direction_unknown_count,
+				   madoki_policy_candidate_action_name(c->policy_action),
+				   c->policy_score,
+				   c->policy_from_current_window ? 1 : 0,
+				   c->policy_from_planning_boundary ? 1 : 0,
 				   c->eventlog_complete ? 1 : 0,
 				   c->destlog_complete ? 1 : 0,
 				   c->removed_no_coverage, c->removed_no_metadata,
@@ -6068,6 +6443,66 @@ static int madoki_boundary_worker_cycles_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_boundary_worker_cycles);
+
+static void
+madoki_policy_candidates_show_zone(struct seq_file *m, pg_data_t *pgdat,
+				   struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	unsigned int i, start;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s policy_candidates count=%u emitted=%lu discovery_attempted=%lu discovery_success=%lu\n",
+		   pgdat->node_id, zone->name, mz->policy_candidate_count,
+		   mz->policy_candidate_records_emitted,
+		   mz->policy_candidate_discovery_attempted,
+		   mz->policy_candidate_discovery_success);
+	if (mz->policy_candidate_count == MADOKI_POLICY_CANDIDATE_SLOTS)
+		start = mz->policy_candidate_head;
+	else
+		start = 0;
+	for (i = 0; i < mz->policy_candidate_count; i++) {
+		unsigned int idx = (start + i) %
+			MADOKI_POLICY_CANDIDATE_SLOTS;
+		const struct madoki_policy_candidate_record *c =
+			&mz->policy_candidates[idx];
+
+		seq_printf(m,
+			   "  candidate_id=%llu discovery_run_id=%llu generation=%lu window=[%u,%u] source_pb=%u source_is_current_right=%u extent_covered=%u planning_boundary=%u class_free=%lu class_movable=%lu movable_pages=%lu immovable_pages=%lu unknown_pages=%lu metadata_pages=%lu consumed_supply_pages=%lu action=%s score=%ld reason=%s\n",
+			   (unsigned long long)c->candidate_id,
+			   (unsigned long long)c->discovery_run_id,
+			   c->window_generation, c->window_left,
+			   c->window_right, c->candidate_source_pb,
+			   c->candidate_source_is_current_right ? 1 : 0,
+			   c->candidate_extent_covered ? 1 : 0,
+			   c->candidate_planning_boundary ? 1 : 0,
+			   c->candidate_class_free,
+			   c->candidate_class_movable,
+			   c->candidate_class_movable_pages,
+			   c->candidate_class_immovable_pages,
+			   c->candidate_class_unknown_pages,
+			   c->candidate_class_metadata_pages,
+			   c->candidate_class_consumed_supply_pages,
+			   madoki_policy_candidate_action_name(
+				   c->candidate_policy_action),
+			   c->candidate_score,
+			   madoki_policy_candidate_reason_name(
+				   c->candidate_reason));
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_policy_candidates_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_policy_candidates_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_policy_candidates);
 
 static void madoki_boundary_drain_trace_print_residuals(struct seq_file *m,
 							const char *label,
@@ -6947,6 +7382,20 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_concurrent_stress_start,
 				 madoki_boundary_worker_concurrent_stress_start);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_boundary_worker_concurrent_stress_finish_success,
 				 madoki_boundary_worker_concurrent_stress_finish_success);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_candidate_discovery_once,
+				 madoki_policy_candidate_discovery_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_queue_once,
+				 madoki_policy_worker_queue_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_repeated_once,
+				 madoki_policy_worker_repeated_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_wrong_boundary_once,
+				 madoki_policy_worker_wrong_boundary_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_repollution_retry_once,
+				 madoki_policy_worker_repollution_retry_once);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_start,
+				 madoki_policy_worker_concurrent_stress_start);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_success,
+				 madoki_policy_worker_concurrent_stress_finish_success);
 
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -7211,6 +7660,29 @@ static int __init madoki_debugfs_init(void)
 			    NULL, &madoki_boundary_worker_events_fops);
 	debugfs_create_file("boundary_worker_cycles", 0444, madoki_debug_root,
 			    NULL, &madoki_boundary_worker_cycles_fops);
+	debugfs_create_file("policy_candidate_discovery_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_candidate_discovery_once_fops);
+	debugfs_create_file("policy_worker_queue_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_worker_queue_once_fops);
+	debugfs_create_file("policy_worker_repeated_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_worker_repeated_once_fops);
+	debugfs_create_file("policy_worker_wrong_boundary_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_worker_wrong_boundary_once_fops);
+	debugfs_create_file("policy_worker_repollution_retry_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_worker_repollution_retry_once_fops);
+	debugfs_create_file("policy_worker_concurrent_stress_start", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_policy_worker_concurrent_stress_start_fops);
+	debugfs_create_file("policy_worker_concurrent_stress_finish_success",
+			    0200, madoki_debug_root, NULL,
+			    &madoki_policy_worker_concurrent_stress_finish_success_fops);
+	debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
+			    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);
