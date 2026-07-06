@@ -5913,9 +5913,172 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->policy_eventlog_score_events_seen);
 	seq_printf(m, "    policy_eventlog_retry_recovery_events_seen: %lu\n",
 		   mz->policy_eventlog_retry_recovery_events_seen);
-	seq_printf(m, "    policy_eventlog_dest_page_pb_events_seen: %lu\n",
-		   mz->policy_eventlog_dest_page_pb_events_seen);
-	seq_puts(m, "  pageblock_type_guard:\n");
+		seq_printf(m, "    policy_eventlog_dest_page_pb_events_seen: %lu\n",
+			   mz->policy_eventlog_dest_page_pb_events_seen);
+		seq_puts(m, "  movable_migration_normal_shrink:\n");
+		seq_printf(m, "    movable_migration_candidate_scan_attempted: %lu\n",
+			   mz->movable_migration_candidate_scan_attempted);
+		seq_printf(m, "    movable_migration_candidate_scan_success: %lu\n",
+			   mz->movable_migration_candidate_scan_success);
+		seq_printf(m, "    movable_migration_candidate_current_right: %lu\n",
+			   mz->movable_migration_candidate_current_right);
+		seq_printf(m, "    movable_migration_candidate_has_live_movable: %lu\n",
+			   mz->movable_migration_candidate_has_live_movable);
+		seq_printf(m, "    movable_migration_candidate_pages_scanned: %lu\n",
+			   mz->movable_migration_candidate_pages_scanned);
+		seq_printf(m, "    movable_migration_candidate_pages_movable: %lu\n",
+			   mz->movable_migration_candidate_pages_movable);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_unknown: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_unknown);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_immovable: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_immovable);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_pinned: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_pinned);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_device: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_device);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_slab: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_slab);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_page_table: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_page_table);
+		seq_printf(m, "    movable_migration_candidate_pages_rejected_metadata: %lu\n",
+			   mz->movable_migration_candidate_pages_rejected_metadata);
+		seq_printf(m, "    movable_migration_candidate_wrong_boundary_rejected: %lu\n",
+			   mz->movable_migration_candidate_wrong_boundary_rejected);
+		seq_printf(m, "    movable_migration_candidate_stale_generation_rejected: %lu\n",
+			   mz->movable_migration_candidate_stale_generation_rejected);
+		seq_printf(m, "    normal_shrink_direct_attempted_with_live_movable: %lu\n",
+			   mz->normal_shrink_direct_attempted_with_live_movable);
+		seq_printf(m, "    normal_shrink_direct_refused_live_movable: %lu\n",
+			   mz->normal_shrink_direct_refused_live_movable);
+		seq_printf(m, "    normal_shrink_direct_refused_expected: %lu\n",
+			   mz->normal_shrink_direct_refused_expected);
+		seq_printf(m, "    normal_shrink_direct_refused_internal_failure: %lu\n",
+			   mz->normal_shrink_direct_refused_internal_failure);
+		seq_printf(m, "    normal_shrink_direct_window_unchanged: %lu\n",
+			   mz->normal_shrink_direct_window_unchanged);
+		seq_printf(m, "    normal_shrink_direct_left_isolated_pages: %lu\n",
+			   mz->normal_shrink_direct_left_isolated_pages);
+		seq_printf(m, "    movable_migration_cycle_attempted: %lu\n",
+			   mz->movable_migration_cycle_attempted);
+		seq_printf(m, "    movable_migration_cycle_success: %lu\n",
+			   mz->movable_migration_cycle_success);
+		seq_printf(m, "    movable_migration_pages_scanned_total: %lu\n",
+			   mz->movable_migration_pages_scanned_total);
+		seq_printf(m, "    movable_migration_pages_attempted_total: %lu\n",
+			   mz->movable_migration_pages_attempted_total);
+		seq_printf(m, "    movable_migration_pages_succeeded_total: %lu\n",
+			   mz->movable_migration_pages_succeeded_total);
+		seq_printf(m, "    movable_migration_pages_failed_expected_total: %lu\n",
+			   mz->movable_migration_pages_failed_expected_total);
+		seq_printf(m, "    movable_migration_pages_failed_retryable_total: %lu\n",
+			   mz->movable_migration_pages_failed_retryable_total);
+		seq_printf(m, "    movable_migration_pages_failed_internal_total: %lu\n",
+			   mz->movable_migration_pages_failed_internal_total);
+		seq_printf(m, "    movable_migration_left_isolated_pages: %lu\n",
+			   mz->movable_migration_left_isolated_pages);
+		seq_printf(m, "    movable_migration_putback_success: %lu\n",
+			   mz->movable_migration_putback_success);
+		seq_printf(m, "    movable_migration_putback_failed_internal: %lu\n",
+			   mz->movable_migration_putback_failed_internal);
+		seq_printf(m, "    movable_migration_source_current_right_confirmed: %lu\n",
+			   mz->movable_migration_source_current_right_confirmed);
+		seq_printf(m, "    movable_migration_source_generation_confirmed: %lu\n",
+			   mz->movable_migration_source_generation_confirmed);
+		seq_printf(m, "    movable_migration_stale_generation_refused: %lu\n",
+			   mz->movable_migration_stale_generation_refused);
+		seq_printf(m, "    movable_migration_wrong_boundary_refused: %lu\n",
+			   mz->movable_migration_wrong_boundary_refused);
+		seq_printf(m, "    movable_destlog_complete: %lu\n",
+			   mz->movable_destlog_complete);
+		seq_printf(m, "    movable_destlog_accepted_pages_recorded: %lu\n",
+			   mz->movable_destlog_accepted_pages_recorded);
+		seq_printf(m, "    movable_destlog_accepted_pbs_recorded: %lu\n",
+			   mz->movable_destlog_accepted_pbs_recorded);
+		seq_printf(m, "    movable_destlog_accepted_pages_eq_migrated: %lu\n",
+			   mz->movable_destlog_accepted_pages_eq_migrated);
+		seq_printf(m, "    movable_destlog_accepted_pbs_le_pages: %lu\n",
+			   mz->movable_destlog_accepted_pbs_le_pages);
+		seq_printf(m, "    movable_destlog_bad_page_pb_semantics: %lu\n",
+			   mz->movable_destlog_bad_page_pb_semantics);
+		seq_printf(m, "    movable_destlog_bad_inside_window: %lu\n",
+			   mz->movable_destlog_bad_inside_window);
+		seq_printf(m, "    movable_destlog_bad_source_pb: %lu\n",
+			   mz->movable_destlog_bad_source_pb);
+		seq_printf(m, "    movable_destlog_bad_madoki_metadata: %lu\n",
+			   mz->movable_destlog_bad_madoki_metadata);
+		seq_printf(m, "    movable_destlog_bad_selected_metadata: %lu\n",
+			   mz->movable_destlog_bad_selected_metadata);
+		seq_printf(m, "    movable_destlog_bad_consumed_supply: %lu\n",
+			   mz->movable_destlog_bad_consumed_supply);
+		seq_printf(m, "    movable_migration_direction_recorded: %lu\n",
+			   mz->movable_migration_direction_recorded);
+		seq_printf(m, "    movable_migration_direction_dest_outside_old_window: %lu\n",
+			   mz->movable_migration_direction_dest_outside_old_window);
+		seq_printf(m, "    movable_migration_direction_bad_source: %lu\n",
+			   mz->movable_migration_direction_bad_source);
+		seq_printf(m, "    movable_migration_direction_bad_dest: %lu\n",
+			   mz->movable_migration_direction_bad_dest);
+		seq_printf(m, "    migrated_boundary_reclassify_attempted: %lu\n",
+			   mz->migrated_boundary_reclassify_attempted);
+		seq_printf(m, "    migrated_boundary_reclassify_success: %lu\n",
+			   mz->migrated_boundary_reclassify_success);
+		seq_printf(m, "    migrated_boundary_reclassify_no_live_movable: %lu\n",
+			   mz->migrated_boundary_reclassify_no_live_movable);
+		seq_printf(m, "    migrated_boundary_reclassify_no_coverage: %lu\n",
+			   mz->migrated_boundary_reclassify_no_coverage);
+		seq_printf(m, "    migrated_boundary_reclassify_no_metadata: %lu\n",
+			   mz->migrated_boundary_reclassify_no_metadata);
+		seq_printf(m, "    migrated_boundary_reclassify_safe_for_shrink: %lu\n",
+			   mz->migrated_boundary_reclassify_safe_for_shrink);
+		seq_printf(m, "    migrated_boundary_reclassify_repolluted_refused: %lu\n",
+			   mz->migrated_boundary_reclassify_repolluted_refused);
+		seq_printf(m, "    migrated_boundary_reclassify_stale_refused: %lu\n",
+			   mz->migrated_boundary_reclassify_stale_refused);
+		seq_printf(m, "    migrated_boundary_reclassify_internal_failure: %lu\n",
+			   mz->migrated_boundary_reclassify_internal_failure);
+		seq_printf(m, "    normal_shrink_after_migration_attempted: %lu\n",
+			   mz->normal_shrink_after_migration_attempted);
+		seq_printf(m, "    normal_shrink_after_migration_success: %lu\n",
+			   mz->normal_shrink_after_migration_success);
+		seq_printf(m, "    normal_shrink_path_used: %lu\n",
+			   mz->normal_shrink_path_used);
+		seq_printf(m, "    normal_shrink_extent_update_success: %lu\n",
+			   mz->normal_shrink_extent_update_success);
+		seq_printf(m, "    normal_shrink_removed_current_right: %lu\n",
+			   mz->normal_shrink_removed_current_right);
+		seq_printf(m, "    normal_shrink_removed_block_seen: %lu\n",
+			   mz->normal_shrink_removed_block_seen);
+		seq_printf(m, "    normal_shrink_removed_block_no_coverage: %lu\n",
+			   mz->normal_shrink_removed_block_no_coverage);
+		seq_printf(m, "    normal_shrink_removed_block_no_metadata: %lu\n",
+			   mz->normal_shrink_removed_block_no_metadata);
+		seq_printf(m, "    normal_shrink_removed_block_no_selected_metadata: %lu\n",
+			   mz->normal_shrink_removed_block_no_selected_metadata);
+		seq_printf(m, "    normal_shrink_removed_block_no_consumed_supply: %lu\n",
+			   mz->normal_shrink_removed_block_no_consumed_supply);
+		seq_printf(m, "    normal_shrink_removed_block_no_live_movable: %lu\n",
+			   mz->normal_shrink_removed_block_no_live_movable);
+		seq_printf(m, "    normal_shrink_wrong_boundary: %lu\n",
+			   mz->normal_shrink_wrong_boundary);
+		seq_printf(m, "    normal_shrink_repolluted_boundary: %lu\n",
+			   mz->normal_shrink_repolluted_boundary);
+		seq_printf(m, "    normal_shrink_extent_update_failed: %lu\n",
+			   mz->normal_shrink_extent_update_failed);
+		seq_printf(m, "    normal_shrink_stale_after_shrink: %lu\n",
+			   mz->normal_shrink_stale_after_shrink);
+		seq_printf(m, "    movable_migration_eventlog_complete: %lu\n",
+			   mz->movable_migration_eventlog_complete);
+		seq_printf(m, "    movable_migration_eventlog_incomplete: %lu\n",
+			   mz->movable_migration_eventlog_incomplete);
+		seq_printf(m, "    normal_shrink_eventlog_complete: %lu\n",
+			   mz->normal_shrink_eventlog_complete);
+		seq_printf(m, "    normal_shrink_eventlog_incomplete: %lu\n",
+			   mz->normal_shrink_eventlog_incomplete);
+		seq_printf(m, "    migrate_shrink_summary_complete: %lu\n",
+			   mz->migrate_shrink_summary_complete);
+		seq_printf(m, "    migrate_shrink_summary_mismatch: %lu\n",
+			   mz->migrate_shrink_summary_mismatch);
+		seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
 	seq_printf(m, "    window_pageblock_type_seen_unmovable: %lu\n",
@@ -7487,10 +7650,30 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_start,
 				 madoki_policy_worker_concurrent_stress_start);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_success,
 				 madoki_policy_worker_concurrent_stress_finish_success);
-MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_eventlog_epoch_reset,
-				 madoki_eventlog_epoch_reset_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_eventlog_epoch_reset,
+					 madoki_eventlog_epoch_reset_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_migration_candidate_scan_once,
+					 madoki_movable_migration_candidate_scan_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_shrink_direct_refusal_once,
+					 madoki_normal_shrink_direct_refusal_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_migration_once,
+					 madoki_movable_migration_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_shrink_after_migration_once,
+					 madoki_normal_shrink_after_migration_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_migrate_shrink_once,
+					 madoki_normal_migrate_shrink_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_migrate_shrink_repeated_once,
+					 madoki_normal_migrate_shrink_repeated_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_reclassification_integrity_once,
+					 madoki_movable_reclassification_integrity_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_destination_safety_once,
+					 madoki_movable_destination_safety_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_migrate_shrink_eventlog_summary_once,
+					 madoki_migrate_shrink_eventlog_summary_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_refusal_internal_split_once,
+					 madoki_movable_refusal_internal_split_once);
 
-static ssize_t madoki_test_seed_expand_right_write(struct file *file,
+	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *ppos)
 {
@@ -7774,11 +7957,41 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("policy_worker_concurrent_stress_finish_success",
 			    0200, madoki_debug_root, NULL,
 			    &madoki_policy_worker_concurrent_stress_finish_success_fops);
-	debugfs_create_file("eventlog_epoch_reset", 0200,
-			    madoki_debug_root, NULL,
-			    &madoki_eventlog_epoch_reset_fops);
-	debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
-			    NULL, &madoki_policy_candidates_fops);
+		debugfs_create_file("eventlog_epoch_reset", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_eventlog_epoch_reset_fops);
+		debugfs_create_file("movable_migration_candidate_scan_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_migration_candidate_scan_once_fops);
+		debugfs_create_file("normal_shrink_direct_refusal_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_normal_shrink_direct_refusal_once_fops);
+		debugfs_create_file("movable_migration_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_migration_once_fops);
+		debugfs_create_file("normal_shrink_after_migration_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_normal_shrink_after_migration_once_fops);
+		debugfs_create_file("normal_migrate_shrink_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_normal_migrate_shrink_once_fops);
+		debugfs_create_file("normal_migrate_shrink_repeated_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_normal_migrate_shrink_repeated_once_fops);
+		debugfs_create_file("movable_reclassification_integrity_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_reclassification_integrity_once_fops);
+		debugfs_create_file("movable_destination_safety_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_destination_safety_once_fops);
+		debugfs_create_file("migrate_shrink_eventlog_summary_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_migrate_shrink_eventlog_summary_once_fops);
+		debugfs_create_file("movable_refusal_internal_split_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_refusal_internal_split_once_fops);
+		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
+				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_test_seed_expand_right_fops);

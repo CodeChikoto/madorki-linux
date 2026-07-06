@@ -159,6 +159,16 @@ int madoki_policy_worker_repollution_retry_once(void);
 int madoki_policy_worker_concurrent_stress_start(void);
 int madoki_policy_worker_concurrent_stress_finish_success(void);
 int madoki_eventlog_epoch_reset_once(void);
+int madoki_movable_migration_candidate_scan_once(void);
+int madoki_normal_shrink_direct_refusal_once(void);
+int madoki_movable_migration_once(void);
+int madoki_normal_shrink_after_migration_once(void);
+int madoki_normal_migrate_shrink_once(void);
+int madoki_normal_migrate_shrink_repeated_once(void);
+int madoki_movable_reclassification_integrity_once(void);
+int madoki_movable_destination_safety_once(void);
+int madoki_migrate_shrink_eventlog_summary_once(void);
+int madoki_movable_refusal_internal_split_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -460,6 +470,56 @@ static inline int madoki_policy_worker_concurrent_stress_finish_success(void)
 }
 
 static inline int madoki_eventlog_epoch_reset_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_migration_candidate_scan_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_normal_shrink_direct_refusal_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_migration_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_normal_shrink_after_migration_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_normal_migrate_shrink_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_normal_migrate_shrink_repeated_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_reclassification_integrity_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_destination_safety_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_migrate_shrink_eventlog_summary_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_refusal_internal_split_once(void)
 {
 	return -EOPNOTSUPP;
 }
