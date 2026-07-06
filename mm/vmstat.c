@@ -5268,12 +5268,32 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_worker_stale_state_after_return);
 	seq_printf(m, "    boundary_eventlog_enabled: %u\n",
 		   mz->boundary_eventlog_enabled ? 1 : 0);
+	seq_printf(m, "    boundary_eventlog_capacity: %lu\n",
+		   mz->boundary_eventlog_capacity);
+	seq_printf(m, "    boundary_eventlog_high_watermark: %lu\n",
+		   mz->boundary_eventlog_high_watermark);
 	seq_printf(m, "    boundary_eventlog_events_written: %lu\n",
 		   mz->boundary_eventlog_events_written);
 	seq_printf(m, "    boundary_eventlog_events_dropped: %lu\n",
 		   mz->boundary_eventlog_events_dropped);
 	seq_printf(m, "    boundary_eventlog_overflow_seen: %lu\n",
 		   mz->boundary_eventlog_overflow_seen);
+	seq_printf(m, "    boundary_eventlog_drain_attempted: %lu\n",
+		   mz->boundary_eventlog_drain_attempted);
+	seq_printf(m, "    boundary_eventlog_drain_success: %lu\n",
+		   mz->boundary_eventlog_drain_success);
+	seq_printf(m, "    boundary_eventlog_snapshot_attempted: %lu\n",
+		   mz->boundary_eventlog_snapshot_attempted);
+	seq_printf(m, "    boundary_eventlog_snapshot_success: %lu\n",
+		   mz->boundary_eventlog_snapshot_success);
+	seq_printf(m, "    boundary_eventlog_epoch: %llu\n",
+		   mz->boundary_eventlog_epoch);
+	seq_printf(m, "    boundary_eventlog_epoch_reset_attempted: %lu\n",
+		   mz->boundary_eventlog_epoch_reset_attempted);
+	seq_printf(m, "    boundary_eventlog_epoch_reset_success: %lu\n",
+		   mz->boundary_eventlog_epoch_reset_success);
+	seq_printf(m, "    boundary_eventlog_epoch_reset_preserved_failures: %lu\n",
+		   mz->boundary_eventlog_epoch_reset_preserved_failures);
 	seq_printf(m, "    boundary_eventlog_bad_run_id: %lu\n",
 		   mz->boundary_eventlog_bad_run_id);
 	seq_printf(m, "    boundary_eventlog_bad_sequence: %lu\n",
@@ -5284,6 +5304,14 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_eventlog_missing_required_event);
 	seq_printf(m, "    boundary_eventlog_summary_mismatch: %lu\n",
 		   mz->boundary_eventlog_summary_mismatch);
+	seq_printf(m, "    boundary_eventlog_per_cycle_complete: %lu\n",
+		   mz->boundary_eventlog_per_cycle_complete);
+	seq_printf(m, "    boundary_eventlog_stress_gate_no_drops: %lu\n",
+		   mz->boundary_eventlog_stress_gate_no_drops);
+	seq_printf(m, "    boundary_eventlog_drops_under_stress: %lu\n",
+		   mz->boundary_eventlog_drops_under_stress);
+	seq_printf(m, "    boundary_eventlog_drains_under_stress: %lu\n",
+		   mz->boundary_eventlog_drains_under_stress);
 	seq_printf(m, "    boundary_eventlog_retry_events_seen: %lu\n",
 		   mz->boundary_eventlog_retry_events_seen);
 	seq_printf(m, "    boundary_eventlog_guard_events_seen: %lu\n",
@@ -5773,9 +5801,35 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->policy_worker_destlog_complete);
 	seq_printf(m, "    policy_worker_eventlog_complete: %lu\n",
 		   mz->policy_worker_eventlog_complete);
+	seq_printf(m, "    policy_worker_eventlog_incomplete: %lu\n",
+		   mz->policy_worker_eventlog_incomplete);
+	seq_printf(m, "    policy_worker_eventlog_complete_for_success: %lu\n",
+		   mz->policy_worker_eventlog_complete_for_success);
+	seq_printf(m, "    policy_worker_eventlog_complete_for_refusal: %lu\n",
+		   mz->policy_worker_eventlog_complete_for_refusal);
+	seq_printf(m, "    policy_worker_eventlog_missing_cycle_summary: %lu\n",
+		   mz->policy_worker_eventlog_missing_cycle_summary);
+	seq_printf(m, "    policy_worker_eventlog_missing_candidate_event: %lu\n",
+		   mz->policy_worker_eventlog_missing_candidate_event);
+	seq_printf(m, "    policy_worker_eventlog_missing_score_event: %lu\n",
+		   mz->policy_worker_eventlog_missing_score_event);
+	seq_printf(m, "    policy_worker_eventlog_missing_worker_event: %lu\n",
+		   mz->policy_worker_eventlog_missing_worker_event);
+	seq_printf(m, "    policy_worker_eventlog_missing_shrink_event: %lu\n",
+		   mz->policy_worker_eventlog_missing_shrink_event);
+	seq_printf(m, "    policy_worker_eventlog_missing_destlog_event: %lu\n",
+		   mz->policy_worker_eventlog_missing_destlog_event);
+	seq_printf(m, "    policy_worker_eventlog_summary_matches_counters: %lu\n",
+		   mz->policy_worker_eventlog_summary_matches_counters);
+	seq_printf(m, "    policy_worker_eventlog_summary_mismatch: %lu\n",
+		   mz->policy_worker_eventlog_summary_mismatch);
 	seq_printf(m, "    policy_worker_wrong_boundary_shrink: %lu\n",
 		   mz->policy_worker_wrong_boundary_shrink);
 	seq_printf(m, "    policy_worker_repolluted_boundary_shrunk: %lu\n",
+		   mz->policy_worker_repolluted_boundary_shrunk);
+	seq_printf(m, "    policy_wrong_boundary_shrink: %lu\n",
+		   mz->policy_worker_wrong_boundary_shrink);
+	seq_printf(m, "    policy_repolluted_boundary_shrunk: %lu\n",
 		   mz->policy_worker_repolluted_boundary_shrunk);
 	seq_printf(m, "    policy_concurrent_stress_started: %lu\n",
 		   mz->policy_concurrent_stress_started);
@@ -5811,10 +5865,32 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->policy_stale_check_passed_under_stress);
 	seq_printf(m, "    policy_eventlog_schema_version: %lu\n",
 		   mz->policy_eventlog_schema_version);
+	seq_printf(m, "    policy_eventlog_capacity: %lu\n",
+		   mz->policy_eventlog_capacity);
+	seq_printf(m, "    policy_eventlog_high_watermark: %lu\n",
+		   mz->policy_eventlog_high_watermark);
 	seq_printf(m, "    policy_eventlog_events_written: %lu\n",
 		   mz->policy_eventlog_events_written);
 	seq_printf(m, "    policy_eventlog_events_dropped: %lu\n",
 		   mz->policy_eventlog_events_dropped);
+	seq_printf(m, "    policy_eventlog_overflow_seen: %lu\n",
+		   mz->policy_eventlog_overflow_seen);
+	seq_printf(m, "    policy_eventlog_drain_attempted: %lu\n",
+		   mz->policy_eventlog_drain_attempted);
+	seq_printf(m, "    policy_eventlog_drain_success: %lu\n",
+		   mz->policy_eventlog_drain_success);
+	seq_printf(m, "    policy_eventlog_snapshot_attempted: %lu\n",
+		   mz->policy_eventlog_snapshot_attempted);
+	seq_printf(m, "    policy_eventlog_snapshot_success: %lu\n",
+		   mz->policy_eventlog_snapshot_success);
+	seq_printf(m, "    policy_eventlog_epoch: %llu\n",
+		   (unsigned long long)mz->policy_eventlog_epoch);
+	seq_printf(m, "    policy_eventlog_epoch_reset_attempted: %lu\n",
+		   mz->policy_eventlog_epoch_reset_attempted);
+	seq_printf(m, "    policy_eventlog_epoch_reset_success: %lu\n",
+		   mz->policy_eventlog_epoch_reset_success);
+	seq_printf(m, "    policy_eventlog_epoch_reset_preserved_failures: %lu\n",
+		   mz->policy_eventlog_epoch_reset_preserved_failures);
 	seq_printf(m, "    policy_eventlog_bad_run_id: %lu\n",
 		   mz->policy_eventlog_bad_run_id);
 	seq_printf(m, "    policy_eventlog_bad_sequence: %lu\n",
@@ -5823,6 +5899,14 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->policy_eventlog_missing_required_event);
 	seq_printf(m, "    policy_eventlog_summary_mismatch: %lu\n",
 		   mz->policy_eventlog_summary_mismatch);
+	seq_printf(m, "    policy_eventlog_per_cycle_complete: %lu\n",
+		   mz->policy_eventlog_per_cycle_complete);
+	seq_printf(m, "    policy_eventlog_stress_gate_no_drops: %lu\n",
+		   mz->policy_eventlog_stress_gate_no_drops);
+	seq_printf(m, "    policy_eventlog_drops_under_stress: %lu\n",
+		   mz->policy_eventlog_drops_under_stress);
+	seq_printf(m, "    policy_eventlog_drains_under_stress: %lu\n",
+		   mz->policy_eventlog_drains_under_stress);
 	seq_printf(m, "    policy_eventlog_candidate_events_seen: %lu\n",
 		   mz->policy_eventlog_candidate_events_seen);
 	seq_printf(m, "    policy_eventlog_score_events_seen: %lu\n",
@@ -6308,8 +6392,11 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s worker_events count=%u written=%lu dropped=%lu bad_run_id=%lu bad_sequence=%lu\n",
+	seq_printf(m, "Node %d, zone %s worker_events count=%u capacity=%lu high_watermark=%lu epoch=%llu written=%lu dropped=%lu bad_run_id=%lu bad_sequence=%lu\n",
 		   pgdat->node_id, zone->name, mz->boundary_eventlog_count,
+		   mz->boundary_eventlog_capacity,
+		   mz->boundary_eventlog_high_watermark,
+		   (unsigned long long)mz->boundary_eventlog_epoch,
 		   mz->boundary_eventlog_events_written,
 		   mz->boundary_eventlog_events_dropped,
 		   mz->boundary_eventlog_bad_run_id,
@@ -6319,11 +6406,12 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			&mz->boundary_eventlog[i];
 
 			seq_printf(m,
-				   "  run_id=%llu event_seq=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld result=%d\n",
+				   "  run_id=%llu event_seq=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu eventlog_epoch=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld result=%d\n",
 				   (unsigned long long)e->run_id,
 				   (unsigned long long)e->event_seq,
 				   (unsigned long long)e->policy_candidate_id,
 				   (unsigned long long)e->policy_discovery_run_id,
+				   (unsigned long long)e->eventlog_epoch,
 			   e->stamp,
 			   madoki_boundary_worker_event_name(e->event_type),
 			   madoki_boundary_state_machine_name(e->state),
@@ -6380,9 +6468,11 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s worker_cycles count=%u summaries=%lu\n",
+	seq_printf(m, "Node %d, zone %s worker_cycles count=%u capacity=%u summaries=%lu epoch=%llu\n",
 		   pgdat->node_id, zone->name, mz->boundary_worker_cycle_count,
-		   mz->boundary_eventlog_per_cycle_summary_available);
+		   MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS,
+		   mz->boundary_eventlog_per_cycle_summary_available,
+		   (unsigned long long)mz->boundary_eventlog_epoch);
 	if (mz->boundary_worker_cycle_count ==
 	    MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS)
 		start = mz->boundary_worker_cycle_head;
@@ -6395,11 +6485,12 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			&mz->boundary_worker_cycles[idx];
 
 			seq_printf(m,
-				   "  cycle_id=%llu run_id=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld policy_from_current_window=%u policy_from_planning_boundary=%u eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
+				   "  cycle_id=%llu run_id=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu eventlog_epoch=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld policy_from_current_window=%u policy_from_planning_boundary=%u eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
 				   (unsigned long long)c->cycle_id,
 				   (unsigned long long)c->run_id,
 				   (unsigned long long)c->policy_candidate_id,
 				   (unsigned long long)c->policy_discovery_run_id,
+				   (unsigned long long)c->eventlog_epoch,
 				   c->source_pb,
 			   c->old_left, c->old_right, c->new_left,
 				   c->new_right, c->pages_attempted,
@@ -7396,6 +7487,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_start,
 				 madoki_policy_worker_concurrent_stress_start);
 MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_success,
 				 madoki_policy_worker_concurrent_stress_finish_success);
+MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_eventlog_epoch_reset,
+				 madoki_eventlog_epoch_reset_once);
 
 static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -7681,6 +7774,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("policy_worker_concurrent_stress_finish_success",
 			    0200, madoki_debug_root, NULL,
 			    &madoki_policy_worker_concurrent_stress_finish_success_fops);
+	debugfs_create_file("eventlog_epoch_reset", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_eventlog_epoch_reset_fops);
 	debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 			    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,

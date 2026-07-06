@@ -158,6 +158,7 @@ int madoki_policy_worker_wrong_boundary_once(void);
 int madoki_policy_worker_repollution_retry_once(void);
 int madoki_policy_worker_concurrent_stress_start(void);
 int madoki_policy_worker_concurrent_stress_finish_success(void);
+int madoki_eventlog_epoch_reset_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -454,6 +455,11 @@ static inline int madoki_policy_worker_concurrent_stress_start(void)
 }
 
 static inline int madoki_policy_worker_concurrent_stress_finish_success(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_eventlog_epoch_reset_once(void)
 {
 	return -EOPNOTSUPP;
 }

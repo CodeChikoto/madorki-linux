@@ -234,9 +234,9 @@ enum madoki_policy_candidate_reason {
 	MADOKI_POLICY_REASON_STALE_GENERATION,
 };
 
-#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	2048U
-#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	32U
-#define MADOKI_POLICY_CANDIDATE_SLOTS		64U
+#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	32768U
+#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	1024U
+#define MADOKI_POLICY_CANDIDATE_SLOTS		512U
 
 struct madoki_policy_candidate_record {
 	u64 candidate_id;
@@ -265,6 +265,7 @@ struct madoki_boundary_worker_event {
 	u64 event_seq;
 	u64 policy_candidate_id;
 	u64 policy_discovery_run_id;
+	u64 eventlog_epoch;
 	unsigned long stamp;
 	u32 state;
 	u32 event_type;
@@ -315,6 +316,7 @@ struct madoki_boundary_worker_cycle_summary {
 	u64 run_id;
 	u64 policy_candidate_id;
 	u64 policy_discovery_run_id;
+	u64 eventlog_epoch;
 	u32 source_pb;
 	u32 old_left;
 	u32 old_right;
@@ -2452,14 +2454,30 @@ struct madoki_zone {
 	unsigned long boundary_worker_left_isolated_after_return;
 	unsigned long boundary_worker_stale_state_after_return;
 	bool boundary_eventlog_enabled;
+	unsigned long boundary_eventlog_capacity;
+	unsigned long boundary_eventlog_high_watermark;
 	unsigned long boundary_eventlog_events_written;
 	unsigned long boundary_eventlog_events_dropped;
 	unsigned long boundary_eventlog_overflow_seen;
+	unsigned long boundary_eventlog_drain_attempted;
+	unsigned long boundary_eventlog_drain_success;
+	unsigned long boundary_eventlog_snapshot_attempted;
+	unsigned long boundary_eventlog_snapshot_success;
+	u64 boundary_eventlog_epoch;
+	unsigned long boundary_eventlog_epoch_reset_attempted;
+	unsigned long boundary_eventlog_epoch_reset_success;
+	unsigned long boundary_eventlog_epoch_reset_preserved_failures;
 	unsigned long boundary_eventlog_bad_run_id;
 	unsigned long boundary_eventlog_bad_sequence;
 	unsigned long boundary_eventlog_schema_version;
 	unsigned long boundary_eventlog_missing_required_event;
 	unsigned long boundary_eventlog_summary_mismatch;
+	unsigned long boundary_eventlog_per_cycle_complete;
+	unsigned long boundary_eventlog_stress_gate_no_drops;
+	unsigned long boundary_eventlog_drops_under_stress;
+	unsigned long boundary_eventlog_drains_under_stress;
+	unsigned long boundary_eventlog_stress_start_drops;
+	unsigned long boundary_eventlog_stress_start_overflow;
 	unsigned long boundary_eventlog_retry_events_seen;
 	unsigned long boundary_eventlog_guard_events_seen;
 	unsigned long boundary_eventlog_accepted_dest_events_seen;
@@ -2723,6 +2741,17 @@ struct madoki_zone {
 	unsigned long policy_worker_removed_block_no_live_movable;
 	unsigned long policy_worker_destlog_complete;
 	unsigned long policy_worker_eventlog_complete;
+	unsigned long policy_worker_eventlog_incomplete;
+	unsigned long policy_worker_eventlog_complete_for_success;
+	unsigned long policy_worker_eventlog_complete_for_refusal;
+	unsigned long policy_worker_eventlog_missing_cycle_summary;
+	unsigned long policy_worker_eventlog_missing_candidate_event;
+	unsigned long policy_worker_eventlog_missing_score_event;
+	unsigned long policy_worker_eventlog_missing_worker_event;
+	unsigned long policy_worker_eventlog_missing_shrink_event;
+	unsigned long policy_worker_eventlog_missing_destlog_event;
+	unsigned long policy_worker_eventlog_summary_matches_counters;
+	unsigned long policy_worker_eventlog_summary_mismatch;
 	unsigned long policy_worker_wrong_boundary_shrink;
 	unsigned long policy_worker_repolluted_boundary_shrunk;
 	unsigned long policy_concurrent_stress_started;
@@ -2743,12 +2772,29 @@ struct madoki_zone {
 	unsigned long policy_check_passed_under_stress;
 	unsigned long policy_stale_check_passed_under_stress;
 	unsigned long policy_eventlog_schema_version;
+	unsigned long policy_eventlog_capacity;
+	unsigned long policy_eventlog_high_watermark;
 	unsigned long policy_eventlog_events_written;
 	unsigned long policy_eventlog_events_dropped;
+	unsigned long policy_eventlog_overflow_seen;
+	unsigned long policy_eventlog_drain_attempted;
+	unsigned long policy_eventlog_drain_success;
+	unsigned long policy_eventlog_snapshot_attempted;
+	unsigned long policy_eventlog_snapshot_success;
+	u64 policy_eventlog_epoch;
+	unsigned long policy_eventlog_epoch_reset_attempted;
+	unsigned long policy_eventlog_epoch_reset_success;
+	unsigned long policy_eventlog_epoch_reset_preserved_failures;
 	unsigned long policy_eventlog_bad_run_id;
 	unsigned long policy_eventlog_bad_sequence;
 	unsigned long policy_eventlog_missing_required_event;
 	unsigned long policy_eventlog_summary_mismatch;
+	unsigned long policy_eventlog_per_cycle_complete;
+	unsigned long policy_eventlog_stress_gate_no_drops;
+	unsigned long policy_eventlog_drops_under_stress;
+	unsigned long policy_eventlog_drains_under_stress;
+	unsigned long policy_eventlog_stress_start_drops;
+	unsigned long policy_eventlog_stress_start_overflow;
 	unsigned long policy_eventlog_candidate_events_seen;
 	unsigned long policy_eventlog_score_events_seen;
 	unsigned long policy_eventlog_retry_recovery_events_seen;
