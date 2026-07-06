@@ -92,11 +92,13 @@ extern bool madoki_window_expand_boundary_drain_enabled;
 extern bool madoki_window_expand_boundary_thp_drain_enabled;
 extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
+extern bool madoki_hygiene_enabled;
 extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
 extern u32 madoki_window_internal_refresh_scan_budget_pageblocks;
 extern u32 madoki_window_internal_refresh_adopt_budget_pageblocks;
+extern u32 madoki_hygiene_max_cycles;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
@@ -169,6 +171,24 @@ int madoki_movable_reclassification_integrity_once(void);
 int madoki_movable_destination_safety_once(void);
 int madoki_migrate_shrink_eventlog_summary_once(void);
 int madoki_movable_refusal_internal_split_once(void);
+int madoki_hygiene_default_off_check_once(void);
+int madoki_hygiene_enable_once(void);
+int madoki_hygiene_disable_once(void);
+int madoki_hygiene_epoch_reset_once(void);
+int madoki_hygiene_observe_movable_alloc_once(void);
+int madoki_hygiene_pcp_movable_bypass_once(void);
+int madoki_hygiene_bulk_movable_bypass_once(void);
+int madoki_hygiene_direct_movable_bypass_once(void);
+int madoki_hygiene_fallback_movable_bypass_once(void);
+int madoki_hygiene_expected_bypass_once(void);
+int madoki_hygiene_boundary_evacuation_once(void);
+int madoki_hygiene_internal_refresh_adopt_once(void);
+int madoki_hygiene_migrate_shrink_once(void);
+int madoki_hygiene_repeated_migrate_shrink_once(void);
+int madoki_hygiene_eventlog_summary_once(void);
+int madoki_hygiene_refusal_internal_split_once(void);
+int madoki_hygiene_concurrent_stress_start(void);
+int madoki_hygiene_concurrent_stress_finish_success(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -520,6 +540,96 @@ static inline int madoki_migrate_shrink_eventlog_summary_once(void)
 }
 
 static inline int madoki_movable_refusal_internal_split_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_default_off_check_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_enable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_disable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_epoch_reset_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_observe_movable_alloc_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_pcp_movable_bypass_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_bulk_movable_bypass_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_direct_movable_bypass_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_fallback_movable_bypass_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_expected_bypass_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_boundary_evacuation_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_internal_refresh_adopt_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_migrate_shrink_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_repeated_migrate_shrink_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_eventlog_summary_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_refusal_internal_split_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_concurrent_stress_start(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_hygiene_concurrent_stress_finish_success(void)
 {
 	return -EOPNOTSUPP;
 }

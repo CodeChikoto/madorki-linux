@@ -6078,6 +6078,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			   mz->migrate_shrink_summary_complete);
 		seq_printf(m, "    migrate_shrink_summary_mismatch: %lu\n",
 			   mz->migrate_shrink_summary_mismatch);
+		seq_printf(m, "    hygiene_shrink_sustained_success: %lu\n",
+			   mz->hygiene_shrink_sustained_success);
+		seq_printf(m, "    hygiene_shrink_sustained_epochs: %lu\n",
+			   mz->hygiene_shrink_sustained_epochs);
 		seq_puts(m, "  pageblock_type_guard:\n");
 	seq_printf(m, "    window_pageblock_type_seen_movable: %lu\n",
 		   mz->window_pageblock_type_seen_movable);
@@ -6176,6 +6180,8 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_alloc_bulk_inside);
 	seq_printf(m, "    window_movable_alloc_fallback_inside: %lu\n",
 		   mz->window_movable_alloc_fallback_inside);
+	seq_printf(m, "    window_movable_alloc_direct_inside: %lu\n",
+		   mz->window_movable_alloc_direct_inside);
 	seq_printf(m, "    window_movable_alloc_fallback_outside: %lu\n",
 		   mz->window_movable_alloc_fallback_outside);
 	seq_printf(m, "    window_movable_alloc_highorder_inside: %lu\n",
@@ -6198,10 +6204,30 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_alloc_pcp_inside_blocked);
 	seq_printf(m, "    window_movable_alloc_bulk_inside_blocked: %lu\n",
 		   mz->window_movable_alloc_bulk_inside_blocked);
+	seq_printf(m, "    window_movable_alloc_fallback_inside_blocked: %lu\n",
+		   mz->window_movable_alloc_fallback_inside_blocked);
+	seq_printf(m, "    window_movable_alloc_direct_inside_blocked: %lu\n",
+		   mz->window_movable_alloc_direct_inside_blocked);
 	seq_printf(m, "    window_movable_alloc_pcp_retry_outside_success: %lu\n",
 		   mz->window_movable_alloc_pcp_retry_outside_success);
 	seq_printf(m, "    window_movable_alloc_bulk_retry_outside_success: %lu\n",
 		   mz->window_movable_alloc_bulk_retry_outside_success);
+	seq_printf(m, "    window_movable_alloc_fallback_retry_outside_success: %lu\n",
+		   mz->window_movable_alloc_fallback_retry_outside_success);
+	seq_printf(m, "    window_movable_alloc_direct_retry_outside_success: %lu\n",
+		   mz->window_movable_alloc_direct_retry_outside_success);
+	seq_printf(m, "    window_movable_alloc_special_ignored: %lu\n",
+		   mz->window_movable_alloc_special_ignored);
+	seq_printf(m, "    window_movable_alloc_highatomic_ignored: %lu\n",
+		   mz->window_movable_alloc_highatomic_ignored);
+	seq_printf(m, "    window_movable_alloc_cma_or_isolate_ignored: %lu\n",
+		   mz->window_movable_alloc_cma_or_isolate_ignored);
+	seq_printf(m, "    window_movable_alloc_watermark_risk_bypassed: %lu\n",
+		   mz->window_movable_alloc_watermark_risk_bypassed);
+	seq_printf(m, "    window_movable_alloc_wrong_migratetype_rejected: %lu\n",
+		   mz->window_movable_alloc_wrong_migratetype_rejected);
+	seq_printf(m, "    window_movable_alloc_internal_failure: %lu\n",
+		   mz->window_movable_alloc_internal_failure);
 	seq_puts(m, "  evac:\n");
 	seq_printf(m, "    boundary_evac_attempt: %lu\n",
 		   mz->boundary_evac_attempt);
@@ -6231,6 +6257,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_evac_pages_migrated);
 	seq_printf(m, "    boundary_evac_pages_failed: %lu\n",
 		   mz->boundary_evac_pages_failed);
+	seq_printf(m, "    boundary_evac_pages_failed_expected: %lu\n",
+		   mz->boundary_evac_pages_failed_expected);
+	seq_printf(m, "    boundary_evac_pages_failed_internal: %lu\n",
+		   mz->boundary_evac_pages_failed_internal);
 	seq_printf(m, "    boundary_evac_fail_no_destination: %lu\n",
 		   mz->boundary_evac_fail_no_destination);
 	seq_printf(m, "    boundary_evac_fail_isolate: %lu\n",
@@ -6249,6 +6279,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->boundary_evac_fallback);
 	seq_printf(m, "    boundary_evac_rescued_before_fallback: %lu\n",
 		   mz->boundary_evac_rescued_before_fallback);
+	seq_printf(m, "    boundary_evac_left_isolated_pages: %lu\n",
+		   mz->boundary_evac_left_isolated_pages);
+	seq_printf(m, "    boundary_evac_eventlog_complete: %lu\n",
+		   mz->boundary_evac_eventlog_complete);
+	seq_printf(m, "    boundary_evac_eventlog_incomplete: %lu\n",
+		   mz->boundary_evac_eventlog_incomplete);
 	seq_printf(m, "    final_fallback_after_evac_fail: %lu\n",
 		   mz->final_fallback_after_evac_fail);
 	seq_printf(m, "    window_movable_scan_attempted: %lu\n",
@@ -6315,6 +6351,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_internal_adopt_retry_success);
 	seq_printf(m, "    window_internal_adopt_retry_failed: %lu\n",
 		   mz->window_internal_adopt_retry_failed);
+	seq_printf(m, "    window_internal_adopt_internal_failure: %lu\n",
+		   mz->window_internal_adopt_internal_failure);
+	seq_printf(m, "    window_adopt_eventlog_complete: %lu\n",
+		   mz->window_adopt_eventlog_complete);
+	seq_printf(m, "    window_adopt_eventlog_incomplete: %lu\n",
+		   mz->window_adopt_eventlog_incomplete);
 	seq_printf(m, "    window_expand_avoided_by_internal_adopt: %lu\n",
 		   mz->window_expand_avoided_by_internal_adopt);
 	seq_printf(m, "    window_adopt_attempted: %lu\n",
@@ -6369,6 +6411,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_internal_refresh_no_candidate);
 	seq_printf(m, "    window_internal_refresh_budget_exhausted: %lu\n",
 		   mz->window_internal_refresh_budget_exhausted);
+	seq_printf(m, "    window_internal_refresh_internal_failure: %lu\n",
+		   mz->window_internal_refresh_internal_failure);
+	seq_printf(m, "    window_refresh_eventlog_complete: %lu\n",
+		   mz->window_refresh_eventlog_complete);
+	seq_printf(m, "    window_refresh_eventlog_incomplete: %lu\n",
+		   mz->window_refresh_eventlog_incomplete);
 	seq_printf(m, "    window_hygiene_attempts: %lu\n",
 		   mz->window_hygiene_attempts);
 	seq_printf(m, "    window_hygiene_scan_pageblocks: %lu\n",
@@ -6401,6 +6449,59 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_hygiene_pageblock_reprotected);
 	seq_printf(m, "    window_hygiene_pageblock_still_polluted: %lu\n",
 		   mz->window_hygiene_pageblock_still_polluted);
+	seq_printf(m, "    hygiene_enable_attempted: %lu\n",
+		   mz->hygiene_enable_attempted);
+	seq_printf(m, "    hygiene_enable_success: %lu\n",
+		   mz->hygiene_enable_success);
+	seq_printf(m, "    hygiene_disable_attempted: %lu\n",
+		   mz->hygiene_disable_attempted);
+	seq_printf(m, "    hygiene_disable_success: %lu\n",
+		   mz->hygiene_disable_success);
+	seq_printf(m, "    hygiene_default_off_confirmed: %lu\n",
+		   mz->hygiene_default_off_confirmed);
+	seq_printf(m, "    hygiene_epoch: %lu\n", mz->hygiene_epoch);
+	seq_printf(m, "    hygiene_epoch_reset_attempted: %lu\n",
+		   mz->hygiene_epoch_reset_attempted);
+	seq_printf(m, "    hygiene_epoch_reset_success: %lu\n",
+		   mz->hygiene_epoch_reset_success);
+	seq_printf(m, "    hygiene_budget_exhausted: %lu\n",
+		   mz->hygiene_budget_exhausted);
+	seq_printf(m, "    hygiene_internal_failure: %lu\n",
+		   mz->hygiene_internal_failure);
+	seq_printf(m, "    hygiene_eventlog_complete: %lu\n",
+		   mz->hygiene_eventlog_complete);
+	seq_printf(m, "    hygiene_eventlog_incomplete: %lu\n",
+		   mz->hygiene_eventlog_incomplete);
+	seq_printf(m, "    hygiene_eventlog_summary_mismatch: %lu\n",
+		   mz->hygiene_eventlog_summary_mismatch);
+	seq_printf(m, "    hygiene_concurrent_stress_started: %lu\n",
+		   mz->hygiene_concurrent_stress_started);
+	seq_printf(m, "    hygiene_concurrent_stress_rc: %ld\n",
+		   mz->hygiene_concurrent_stress_rc);
+	seq_printf(m, "    hygiene_concurrent_stress_active: %d\n",
+		   mz->hygiene_concurrent_stress_active);
+	seq_printf(m, "    hygiene_cycles_attempted_under_stress: %lu\n",
+		   mz->hygiene_cycles_attempted_under_stress);
+	seq_printf(m, "    hygiene_cycles_success_under_stress: %lu\n",
+		   mz->hygiene_cycles_success_under_stress);
+	seq_printf(m, "    hygiene_expected_bypass_under_stress: %lu\n",
+		   mz->hygiene_expected_bypass_under_stress);
+	seq_printf(m, "    hygiene_internal_failure_under_stress: %lu\n",
+		   mz->hygiene_internal_failure_under_stress);
+	seq_printf(m, "    hygiene_movable_inside_blocked_under_stress: %lu\n",
+		   mz->hygiene_movable_inside_blocked_under_stress);
+	seq_printf(m, "    hygiene_outside_retry_success_under_stress: %lu\n",
+		   mz->hygiene_outside_retry_success_under_stress);
+	seq_printf(m, "    boundary_evac_success_under_stress: %lu\n",
+		   mz->boundary_evac_success_under_stress);
+	seq_printf(m, "    normal_shrink_success_under_stress: %lu\n",
+		   mz->normal_shrink_success_under_stress);
+	seq_printf(m, "    hygiene_eventlog_drops_under_stress: %lu\n",
+		   mz->hygiene_eventlog_drops_under_stress);
+	seq_printf(m, "    hygiene_left_isolated_under_stress: %lu\n",
+		   mz->hygiene_left_isolated_under_stress);
+	seq_printf(m, "    hygiene_wrong_boundary_shrink_under_stress: %lu\n",
+		   mz->hygiene_wrong_boundary_shrink_under_stress);
 	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
 		   mz->window_movable_scan_cursor_pfn);
 	seq_puts(m, "  dryrun:\n");
@@ -7672,6 +7773,42 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_migrate_shrink_eventlog_summary_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_refusal_internal_split_once,
 					 madoki_movable_refusal_internal_split_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_default_off_check_once,
+					 madoki_hygiene_default_off_check_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_enable_once,
+					 madoki_hygiene_enable_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_disable_once,
+					 madoki_hygiene_disable_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_epoch_reset_once,
+					 madoki_hygiene_epoch_reset_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_observe_movable_alloc_once,
+					 madoki_hygiene_observe_movable_alloc_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_pcp_movable_bypass_once,
+					 madoki_hygiene_pcp_movable_bypass_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_bulk_movable_bypass_once,
+					 madoki_hygiene_bulk_movable_bypass_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_direct_movable_bypass_once,
+					 madoki_hygiene_direct_movable_bypass_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_fallback_movable_bypass_once,
+					 madoki_hygiene_fallback_movable_bypass_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_expected_bypass_once,
+					 madoki_hygiene_expected_bypass_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_boundary_evacuation_once,
+					 madoki_hygiene_boundary_evacuation_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_internal_refresh_adopt_once,
+					 madoki_hygiene_internal_refresh_adopt_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_migrate_shrink_once,
+					 madoki_hygiene_migrate_shrink_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_repeated_migrate_shrink_once,
+					 madoki_hygiene_repeated_migrate_shrink_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_eventlog_summary_once,
+					 madoki_hygiene_eventlog_summary_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_refusal_internal_split_once,
+					 madoki_hygiene_refusal_internal_split_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_start,
+					 madoki_hygiene_concurrent_stress_start);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_finish_success,
+					 madoki_hygiene_concurrent_stress_finish_success);
 
 	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -7800,6 +7937,8 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_pageblock_guard_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_pageblock_guard_enabled);
+	debugfs_create_bool("hygiene_enabled", 0644, madoki_debug_root,
+			    &madoki_hygiene_enabled);
 	debugfs_create_bool("window_movable_evict_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_movable_evict_enabled);
@@ -7827,6 +7966,8 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_u32("window_internal_refresh_adopt_budget_pageblocks", 0644,
 			   madoki_debug_root,
 			   &madoki_window_internal_refresh_adopt_budget_pageblocks);
+	debugfs_create_u32("hygiene_max_cycles", 0644, madoki_debug_root,
+			   &madoki_hygiene_max_cycles);
 	debugfs_create_u32("window_movable_evict_batch_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_batch_pages);
@@ -7990,6 +8131,60 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("movable_refusal_internal_split_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_refusal_internal_split_once_fops);
+		debugfs_create_file("hygiene_default_off_check_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_default_off_check_once_fops);
+		debugfs_create_file("hygiene_enable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_enable_once_fops);
+		debugfs_create_file("hygiene_disable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_disable_once_fops);
+		debugfs_create_file("hygiene_epoch_reset_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_epoch_reset_once_fops);
+		debugfs_create_file("hygiene_observe_movable_alloc_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_observe_movable_alloc_once_fops);
+		debugfs_create_file("hygiene_pcp_movable_bypass_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_pcp_movable_bypass_once_fops);
+		debugfs_create_file("hygiene_bulk_movable_bypass_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_bulk_movable_bypass_once_fops);
+		debugfs_create_file("hygiene_direct_movable_bypass_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_direct_movable_bypass_once_fops);
+		debugfs_create_file("hygiene_fallback_movable_bypass_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_fallback_movable_bypass_once_fops);
+		debugfs_create_file("hygiene_expected_bypass_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_expected_bypass_once_fops);
+		debugfs_create_file("hygiene_boundary_evacuation_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_boundary_evacuation_once_fops);
+		debugfs_create_file("hygiene_internal_refresh_adopt_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_internal_refresh_adopt_once_fops);
+		debugfs_create_file("hygiene_migrate_shrink_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_migrate_shrink_once_fops);
+		debugfs_create_file("hygiene_repeated_migrate_shrink_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_repeated_migrate_shrink_once_fops);
+		debugfs_create_file("hygiene_eventlog_summary_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_eventlog_summary_once_fops);
+		debugfs_create_file("hygiene_refusal_internal_split_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_refusal_internal_split_once_fops);
+		debugfs_create_file("hygiene_concurrent_stress_start", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_concurrent_stress_start_fops);
+		debugfs_create_file("hygiene_concurrent_stress_finish_success", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_hygiene_concurrent_stress_finish_success_fops);
 		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,

@@ -2880,6 +2880,8 @@ struct madoki_zone {
 	unsigned long normal_shrink_eventlog_incomplete;
 	unsigned long migrate_shrink_summary_complete;
 	unsigned long migrate_shrink_summary_mismatch;
+	unsigned long hygiene_shrink_sustained_success;
+	unsigned long hygiene_shrink_sustained_epochs;
 	unsigned long allocations_served_after_expand;
 	/* Real unmovable allocations satisfied from newly expanded window area. */
 	unsigned long allocated_after_window_expand;
@@ -2930,6 +2932,10 @@ struct madoki_zone {
 	/* Base pages migrated successfully out of boundary candidates. */
 	unsigned long boundary_evac_pages_failed;
 	/* Base pages left unmigrated on failed evacuation attempts. */
+	unsigned long boundary_evac_pages_failed_expected;
+	/* Expected no-destination/refusal pages left unmigrated. */
+	unsigned long boundary_evac_pages_failed_internal;
+	/* Internal-failure pages left unmigrated. */
 	unsigned long boundary_evac_fail_no_destination;
 	/* Attempts that failed because no safe destination folio was found. */
 	unsigned long boundary_evac_fail_isolate;
@@ -2948,6 +2954,12 @@ struct madoki_zone {
 	/* Attempts that returned to the original allocator path safely. */
 	unsigned long boundary_evac_rescued_before_fallback;
 	/* Before-fallback attempts that expanded the window for a retry. */
+	unsigned long boundary_evac_left_isolated_pages;
+	/* Pages left isolated after boundary evacuation validation. */
+	unsigned long boundary_evac_eventlog_complete;
+	/* Boundary evacuation successful cycles with complete compact evidence. */
+	unsigned long boundary_evac_eventlog_incomplete;
+	/* Boundary evacuation cycles missing required compact evidence. */
 	unsigned long final_fallback_after_evac_fail;
 	/* Off-window fallbacks taken after a boundary-evacuation attempt failed. */
 	unsigned long allocations_served_after_evac;
@@ -3016,6 +3028,12 @@ struct madoki_zone {
 	/* #73C: original allocation satisfied after internal adoption. */
 	unsigned long window_internal_adopt_retry_failed;
 	/* #73C: original allocation still failed after internal adoption. */
+	unsigned long window_internal_adopt_internal_failure;
+	/* #73S: internal adoption failures distinct from expected no-candidate. */
+	unsigned long window_adopt_eventlog_complete;
+	/* #73S: adoption cycles with complete compact evidence. */
+	unsigned long window_adopt_eventlog_incomplete;
+	/* #73S: adoption cycles missing required compact evidence. */
 	unsigned long window_expand_avoided_by_internal_adopt;
 	/* #73C: expansion attempts avoided by internal free adoption. */
 	unsigned long window_adopt_attempted;
@@ -3070,6 +3088,12 @@ struct madoki_zone {
 	/* #73D: refresh runs that found no candidate. */
 	unsigned long window_internal_refresh_budget_exhausted;
 	/* #73D: refresh scans stopped by their pageblock budget. */
+	unsigned long window_internal_refresh_internal_failure;
+	/* #73S: internal refresh failures distinct from expected no-candidate. */
+	unsigned long window_refresh_eventlog_complete;
+	/* #73S: refresh cycles with complete compact evidence. */
+	unsigned long window_refresh_eventlog_incomplete;
+	/* #73S: refresh cycles missing required compact evidence. */
 	unsigned long window_internal_refresh_cursor_pfn;
 	/* #73D: next pageblock cursor for explicit internal refresh. */
 	unsigned long window_hygiene_attempts;
@@ -3104,6 +3128,60 @@ struct madoki_zone {
 	/* #73B: hygiene pageblocks reprotected for unmovable window use. */
 	unsigned long window_hygiene_pageblock_still_polluted;
 	/* #73B: hygiene candidates still containing movable/unsafe pages after pass. */
+	unsigned long hygiene_enable_attempted;
+	/* #73S: explicit validation hygiene enable attempts. */
+	unsigned long hygiene_enable_success;
+	/* #73S: explicit validation hygiene enable successes. */
+	unsigned long hygiene_disable_attempted;
+	/* #73S: explicit validation hygiene disable attempts. */
+	unsigned long hygiene_disable_success;
+	/* #73S: explicit validation hygiene disable successes. */
+	unsigned long hygiene_default_off_confirmed;
+	/* #73S: boot/default state observed with hygiene disabled. */
+	unsigned long hygiene_epoch;
+	/* #73S: validation hygiene epoch. */
+	unsigned long hygiene_epoch_reset_attempted;
+	/* #73S: epoch reset attempts that do not clear internal failures. */
+	unsigned long hygiene_epoch_reset_success;
+	/* #73S: epoch reset successes. */
+	unsigned long hygiene_budget_exhausted;
+	/* #73S: bounded hygiene loops stopped by cycle budget. */
+	unsigned long hygiene_internal_failure;
+	/* #73S: internal hygiene failures distinct from expected bypasses. */
+	unsigned long hygiene_eventlog_complete;
+	/* #73S: hygiene cycles with complete compact evidence. */
+	unsigned long hygiene_eventlog_incomplete;
+	/* #73S: hygiene cycles missing required compact evidence. */
+	unsigned long hygiene_eventlog_summary_mismatch;
+	/* #73S: hygiene compact summary mismatches. */
+	unsigned long hygiene_concurrent_stress_started;
+	/* #73S: hygiene stress gate start markers. */
+	long hygiene_concurrent_stress_rc;
+	/* #73S: hygiene stress gate result code. */
+	bool hygiene_concurrent_stress_active;
+	/* #73S: true while the hygiene stress gate is active. */
+	unsigned long hygiene_cycles_attempted_under_stress;
+	/* #73S: bounded hygiene cycles attempted while stress-active. */
+	unsigned long hygiene_cycles_success_under_stress;
+	/* #73S: hygiene cycles that succeeded while stress-active. */
+	unsigned long hygiene_expected_bypass_under_stress;
+	/* #73S: expected bypass/refusal cases while stress-active. */
+	unsigned long hygiene_internal_failure_under_stress;
+	/* #73S: internal hygiene failures while stress-active. */
+	unsigned long hygiene_movable_inside_blocked_under_stress;
+	/* #73S: in-window movable candidates blocked while stress-active. */
+	unsigned long hygiene_outside_retry_success_under_stress;
+	/* #73S: outside retry successes while stress-active. */
+	unsigned long boundary_evac_success_under_stress;
+	/* #73S: boundary evacuation successes while stress-active. */
+	unsigned long normal_shrink_success_under_stress;
+	/* #73S: normal shrink successes while stress-active. */
+	unsigned long hygiene_eventlog_drops_under_stress;
+	/* #73S: eventlog drops observed during hygiene stress gate. */
+	unsigned long hygiene_left_isolated_under_stress;
+	/* #73S: isolated pages left during hygiene stress gate. */
+	unsigned long hygiene_wrong_boundary_shrink_under_stress;
+	/* #73S: wrong-boundary shrink during hygiene stress gate. */
 	unsigned long window_movable_scan_cursor_pfn;
 	/* #70B-r2: next manual source-scan PFN cursor, observability only. */
 	unsigned long window_pageblock_type_seen_movable;
@@ -3202,6 +3280,8 @@ struct madoki_zone {
 	/* #72A: bulk-refill movable candidates overlapping the window. */
 	unsigned long window_movable_alloc_fallback_inside;
 	/* #72A: fallback movable candidates overlapping the window. */
+	unsigned long window_movable_alloc_direct_inside;
+	/* #73S: direct-buddy movable candidates overlapping the window. */
 	unsigned long window_movable_alloc_fallback_outside;
 	/* #72A: fallback movable candidates outside the window. */
 	unsigned long window_movable_alloc_highorder_inside;
@@ -3224,10 +3304,30 @@ struct madoki_zone {
 	/* #72B1: PCP-pop in-window movable candidates rejected. */
 	unsigned long window_movable_alloc_bulk_inside_blocked;
 	/* #72B1: bulk-refill in-window movable candidates rejected. */
+	unsigned long window_movable_alloc_fallback_inside_blocked;
+	/* #73S: fallback in-window movable candidates rejected. */
+	unsigned long window_movable_alloc_direct_inside_blocked;
+	/* #73S: direct-buddy in-window movable candidates rejected. */
 	unsigned long window_movable_alloc_pcp_retry_outside_success;
 	/* #72B1: PCP-pop outside replacement selected after a reject. */
 	unsigned long window_movable_alloc_bulk_retry_outside_success;
 	/* #72B1: bulk-refill outside replacement selected after a reject. */
+	unsigned long window_movable_alloc_fallback_retry_outside_success;
+	/* #73S: fallback outside replacement selected after a reject. */
+	unsigned long window_movable_alloc_direct_retry_outside_success;
+	/* #73S: direct-buddy outside replacement selected after a reject. */
+	unsigned long window_movable_alloc_special_ignored;
+	/* #73S: special movable candidates ignored or bypassed. */
+	unsigned long window_movable_alloc_highatomic_ignored;
+	/* #73S: highatomic movable contexts bypassed. */
+	unsigned long window_movable_alloc_cma_or_isolate_ignored;
+	/* #73S: CMA or isolate candidates bypassed. */
+	unsigned long window_movable_alloc_watermark_risk_bypassed;
+	/* #73S: watermark-risk contexts allowed instead of blocked. */
+	unsigned long window_movable_alloc_wrong_migratetype_rejected;
+	/* #73S: non-MOVABLE free-list migratetypes rejected as retry targets. */
+	unsigned long window_movable_alloc_internal_failure;
+	/* #73S: internal movable-allocation hygiene failures. */
 	bool window_expand_boundary_reprotect_pending;
 	/* #71C6: transient marker for boundary expansion re-protect reach. */
 	u32 last_expand_pageblocks;
