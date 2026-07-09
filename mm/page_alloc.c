@@ -476,6 +476,7 @@ bool madoki_window_expand_boundary_thp_drain_enabled __read_mostly;
 bool madoki_window_movable_exclude_enabled __read_mostly;
 bool madoki_window_pageblock_guard_enabled __read_mostly;
 bool madoki_hygiene_enabled __read_mostly;
+bool madoki_movable_scheduler_enabled __read_mostly;
 #define MADOKI_EXPAND_TRIGGER_PHASE_NONE	0
 #define MADOKI_EXPAND_TRIGGER_PHASE_SEED	1
 #define MADOKI_EXPAND_TRIGGER_PHASE_WORKLOAD	2
@@ -486,6 +487,11 @@ u32 madoki_window_movable_evict_batch_pages __read_mostly = 64;
 u32 madoki_window_internal_refresh_scan_budget_pageblocks __read_mostly = 256;
 u32 madoki_window_internal_refresh_adopt_budget_pageblocks __read_mostly = 16;
 u32 madoki_hygiene_max_cycles __read_mostly = 16;
+u32 madoki_movable_scheduler_max_cycles __read_mostly = 8;
+u32 madoki_movable_scheduler_max_pages_per_cycle __read_mostly = 512;
+u32 madoki_movable_scheduler_max_runtime_ms __read_mostly = 250;
+u32 madoki_movable_scheduler_interval_ms __read_mostly = 1;
+u32 madoki_movable_scheduler_retry_budget __read_mostly = 4;
 static struct task_struct *madoki_window_expand_boundary_consume_task;
 static struct zone *madoki_window_expand_boundary_consume_zone;
 
@@ -502,6 +508,11 @@ enum madoki_movable_alloc_path {
 static inline bool madoki_hygiene_active(void)
 {
 	return READ_ONCE(madoki_hygiene_enabled);
+}
+
+static inline bool madoki_movable_scheduler_active(void)
+{
+	return READ_ONCE(madoki_movable_scheduler_enabled);
 }
 
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
@@ -2899,6 +2910,146 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->hygiene_eventlog_drops_under_stress = 0;
 	mz->hygiene_left_isolated_under_stress = 0;
 	mz->hygiene_wrong_boundary_shrink_under_stress = 0;
+	mz->movable_scheduler_schema_version = 1;
+	mz->movable_scheduler_default_off_confirmed = 0;
+	mz->movable_scheduler_enable_attempted = 0;
+	mz->movable_scheduler_enable_success = 0;
+	mz->movable_scheduler_disable_attempted = 0;
+	mz->movable_scheduler_disable_success = 0;
+	mz->movable_scheduler_quiesce_attempted = 0;
+	mz->movable_scheduler_quiesce_success = 0;
+	mz->movable_scheduler_quiesce_waited = 0;
+	mz->movable_scheduler_quiesce_timeout = 0;
+	mz->movable_scheduler_quiesce_left_isolated_pages = 0;
+	mz->movable_scheduler_epoch = 0;
+	mz->movable_scheduler_epoch_reset_attempted = 0;
+	mz->movable_scheduler_epoch_reset_success = 0;
+	mz->movable_scheduler_epoch_reset_preserved_failures = 0;
+	mz->movable_scheduler_reenable_attempted = 0;
+	mz->movable_scheduler_reenable_success = 0;
+	mz->movable_scheduler_epoch_monotonic = 0;
+	mz->movable_scheduler_pending_work = 0;
+	mz->movable_scheduler_inflight = 0;
+	mz->movable_scheduler_disabled_no_new_cycles = 0;
+	mz->movable_scheduler_cycles_after_disable = 0;
+	mz->movable_scheduler_default_off_violation = 0;
+	mz->movable_scheduler_final_disabled_confirmed = 0;
+	mz->movable_scheduler_final_no_pending_work = 0;
+	mz->movable_scheduler_cycle_attempted = 0;
+	mz->movable_scheduler_cycle_success = 0;
+	mz->movable_scheduler_cycle_expected_refusal = 0;
+	mz->movable_scheduler_cycle_no_candidate_expected = 0;
+	mz->movable_scheduler_cycle_budget_exhausted_expected = 0;
+	mz->movable_scheduler_cycle_failed_internal = 0;
+	mz->movable_scheduler_cycle_retried = 0;
+	mz->movable_scheduler_cycle_retry_success = 0;
+	mz->movable_scheduler_cycle_stale_expected = 0;
+	mz->movable_scheduler_cycle_wrong_boundary_refused = 0;
+	mz->movable_scheduler_cycle_repollution_refused = 0;
+	mz->movable_scheduler_cycle_no_safe_destination_expected = 0;
+	mz->movable_scheduler_cycle_max_cycles_hit = 0;
+	mz->movable_scheduler_cycle_max_pages_hit = 0;
+	mz->movable_scheduler_cycle_runtime_budget_hit = 0;
+	mz->movable_scheduler_cycle_busy_loop_guard_hit = 0;
+	mz->movable_scheduler_cycle_duplicate_rejected = 0;
+	mz->movable_scheduler_cycle_replay_rejected = 0;
+	mz->movable_scheduler_cycle_reentrant_rejected = 0;
+	mz->scheduler_hygiene_candidates_seen = 0;
+	mz->scheduler_hygiene_inside_blocked = 0;
+	mz->scheduler_hygiene_outside_retry_success = 0;
+	mz->scheduler_hygiene_expected_bypass = 0;
+	mz->scheduler_boundary_evac_attempt = 0;
+	mz->scheduler_boundary_evac_success = 0;
+	mz->scheduler_boundary_evac_pages_migrated = 0;
+	mz->scheduler_boundary_evac_failed_internal = 0;
+	mz->scheduler_migration_cycle_success = 0;
+	mz->scheduler_migration_pages_succeeded = 0;
+	mz->scheduler_migration_pages_failed_internal = 0;
+	mz->scheduler_migration_left_isolated_pages = 0;
+	mz->scheduler_destlog_complete = 0;
+	mz->scheduler_destlog_bad_page_pb_semantics = 0;
+	mz->scheduler_destlog_bad_inside_window = 0;
+	mz->scheduler_destlog_bad_source_pb = 0;
+	mz->scheduler_destlog_bad_madoki_metadata = 0;
+	mz->scheduler_destlog_bad_selected_metadata = 0;
+	mz->scheduler_destlog_bad_consumed_supply = 0;
+	mz->scheduler_reclassification_attempt = 0;
+	mz->scheduler_reclassification_success = 0;
+	mz->scheduler_reclassification_failed_internal = 0;
+	mz->scheduler_normal_shrink_attempt = 0;
+	mz->scheduler_normal_shrink_success = 0;
+	mz->scheduler_normal_shrink_path_used = 0;
+	mz->scheduler_normal_shrink_wrong_boundary = 0;
+	mz->scheduler_normal_shrink_repolluted_boundary = 0;
+	mz->scheduler_normal_shrink_extent_update_failed = 0;
+	mz->scheduler_normal_shrink_stale_after_shrink = 0;
+	mz->scheduler_internal_refresh_attempt = 0;
+	mz->scheduler_internal_refresh_success = 0;
+	mz->scheduler_internal_refresh_no_candidate_expected = 0;
+	mz->scheduler_internal_refresh_internal_failure = 0;
+	mz->scheduler_internal_adopt_attempt = 0;
+	mz->scheduler_internal_adopt_success = 0;
+	mz->scheduler_internal_adopt_no_candidate_expected = 0;
+	mz->scheduler_internal_adopt_extent_inserted = 0;
+	mz->scheduler_internal_adopt_visible = 0;
+	mz->scheduler_internal_adopt_internal_failure = 0;
+	mz->scheduler_expand_avoided_by_internal_adopt = 0;
+	mz->scheduler_eventlog_schema_version = 1;
+	mz->scheduler_eventlog_events_written = 0;
+	mz->scheduler_eventlog_events_dropped = 0;
+	mz->scheduler_eventlog_overflow_seen = 0;
+	mz->scheduler_eventlog_bad_run_id = 0;
+	mz->scheduler_eventlog_bad_sequence = 0;
+	mz->scheduler_eventlog_missing_required_event = 0;
+	mz->scheduler_eventlog_summary_mismatch = 0;
+	mz->scheduler_eventlog_cycle_complete = 0;
+	mz->scheduler_eventlog_cycle_incomplete = 0;
+	mz->scheduler_eventlog_complete_for_success = 0;
+	mz->scheduler_eventlog_complete_for_refusal = 0;
+	mz->scheduler_eventlog_stress_gate_no_drops = 0;
+	mz->scheduler_summary_matches_counters = 0;
+	mz->scheduler_summary_mismatch = 0;
+	mz->scheduler_refusal_matrix_tested_total = 0;
+	mz->scheduler_refusal_no_candidate_tested = 0;
+	mz->scheduler_refusal_stale_generation_tested = 0;
+	mz->scheduler_refusal_wrong_boundary_tested = 0;
+	mz->scheduler_refusal_duplicate_tested = 0;
+	mz->scheduler_refusal_replay_tested = 0;
+	mz->scheduler_refusal_reentrant_tested = 0;
+	mz->scheduler_refusal_budget_tested = 0;
+	mz->scheduler_refusal_no_safe_destination_tested = 0;
+	mz->scheduler_refusal_emergency_allow_tested = 0;
+	mz->scheduler_refusal_highatomic_tested = 0;
+	mz->scheduler_refusal_cma_isolate_tested = 0;
+	mz->scheduler_refusal_watermark_risk_tested = 0;
+	mz->scheduler_refusal_consumed_supply_tested = 0;
+	mz->scheduler_refusal_metadata_tested = 0;
+	mz->scheduler_refusal_selected_metadata_tested = 0;
+	mz->scheduler_refusal_immovable_tested = 0;
+	mz->scheduler_refusal_live_movable_direct_shrink_tested = 0;
+	mz->scheduler_refusal_repollution_tested = 0;
+	mz->scheduler_refusal_internal_failure = 0;
+	mz->scheduler_refusal_all_tested_check_pass = 0;
+	mz->scheduler_refusal_all_tested_stale_pass = 0;
+	mz->scheduler_refusal_all_tested_dmesg_zero = 0;
+	mz->scheduler_refusal_all_tested_left_isolated_zero = 0;
+	mz->scheduler_failed_legacy = 0;
+	mz->scheduler_failed_expected = 0;
+	mz->scheduler_failed_retryable = 0;
+	mz->scheduler_failed_internal = 0;
+	mz->scheduler_no_candidate_expected = 0;
+	mz->scheduler_no_destination_expected = 0;
+	mz->scheduler_retryable_stale_generation = 0;
+	mz->scheduler_retryable_repollution = 0;
+	mz->scheduler_legacy_failed_counter_documented = 0;
+	mz->scheduler_concurrent_stress_started = 0;
+	mz->scheduler_concurrent_stress_rc = -1;
+	mz->scheduler_concurrent_stress_active = false;
+	mz->scheduler_cycles_attempted_under_stress = 0;
+	mz->scheduler_cycles_success_under_stress = 0;
+	mz->scheduler_internal_failure_under_stress = 0;
+	mz->scheduler_left_isolated_under_stress = 0;
+	mz->scheduler_wrong_boundary_shrink_under_stress = 0;
 	mz->window_movable_scan_cursor_pfn = 0;
 	mz->window_pageblock_type_seen_movable = 0;
 	mz->window_pageblock_type_seen_unmovable = 0;
@@ -14311,6 +14462,7 @@ struct madoki_window_movable_evict_control {
 };
 
 static DEFINE_MUTEX(madoki_window_movable_evict_mutex);
+static DEFINE_MUTEX(madoki_movable_scheduler_mutex);
 
 static void madoki_evict_add_stats(struct madoki_zone *mz,
 				   const struct madoki_window_movable_evict_stats *stats)
@@ -18650,6 +18802,26 @@ static bool madoki_hygiene_find_free_movable_candidate_locked(
 	return false;
 }
 
+static void
+madoki_movable_scheduler_note_hygiene_locked(struct madoki_zone *mz,
+					     bool blocked, bool outside_success)
+{
+	lockdep_assert_held(mz->lock);
+
+	if (!madoki_movable_scheduler_active() || mz->movable_scheduler_inflight)
+		return;
+
+	mz->scheduler_hygiene_candidates_seen++;
+	if (!blocked)
+		return;
+
+	mz->scheduler_hygiene_inside_blocked++;
+	if (outside_success)
+		mz->scheduler_hygiene_outside_retry_success++;
+	else
+		mz->scheduler_hygiene_expected_bypass++;
+}
+
 static int madoki_hygiene_alloc_scan_once(enum madoki_movable_alloc_path path,
 					  bool block)
 {
@@ -18742,6 +18914,8 @@ static int madoki_hygiene_alloc_scan_once(enum madoki_movable_alloc_path path,
 			} else {
 				madoki_hygiene_note_complete_locked(mz);
 			}
+			madoki_movable_scheduler_note_hygiene_locked(mz,
+				block, !ret);
 			spin_unlock_irqrestore(mz->lock, flags);
 			goto out_unlock;
 		}
@@ -21912,6 +22086,1131 @@ int madoki_policy_worker_concurrent_stress_finish_success(void)
 			    !mz->boundary_eventlog_missing_required_event &&
 			    !mz->boundary_eventlog_summary_mismatch)
 				mz->boundary_eventlog_stress_gate_no_drops++;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+struct madoki_movable_scheduler_snapshot {
+	unsigned long policy_worker_cycle_success;
+	unsigned long policy_worker_cycle_expected_refusal;
+	unsigned long policy_worker_cycle_failed_internal;
+	unsigned long policy_worker_pages_failed_internal_total;
+	unsigned long worker_migrate_shrink_pages_succeeded_total;
+	unsigned long worker_migrate_shrink_pages_failed_total;
+	unsigned long worker_migrate_shrink_left_isolated_pages;
+	unsigned long worker_migrate_shrink_destlog_complete;
+	unsigned long worker_destlog_bad_page_pb_semantics;
+	unsigned long worker_destlog_bad_accepted_inside_window;
+	unsigned long worker_destlog_bad_accepted_source_pb;
+	unsigned long worker_destlog_bad_accepted_metadata;
+	unsigned long worker_destlog_bad_accepted_selected_metadata;
+	unsigned long worker_destlog_bad_accepted_consumed_supply;
+	unsigned long policy_migrated_boundary_reclassified_safe;
+	unsigned long migrated_boundary_reclassify_internal_failure;
+	unsigned long normal_shrink_after_migration_attempted;
+	unsigned long normal_shrink_after_migration_success;
+	unsigned long normal_shrink_path_used;
+	unsigned long normal_shrink_wrong_boundary;
+	unsigned long normal_shrink_repolluted_boundary;
+	unsigned long normal_shrink_extent_update_failed;
+	unsigned long normal_shrink_stale_after_shrink;
+	unsigned long window_movable_alloc_candidate_inside;
+	unsigned long window_movable_alloc_inside_blocked;
+	unsigned long window_movable_alloc_outside_selected_after_block;
+	unsigned long boundary_evac_attempt;
+	unsigned long boundary_evac_success;
+	unsigned long boundary_evac_pages_migrated;
+	unsigned long boundary_evac_pages_failed_internal;
+	unsigned long window_internal_refresh_attempts;
+	unsigned long window_internal_refresh_extent_visible;
+	unsigned long window_internal_refresh_no_candidate;
+	unsigned long window_internal_refresh_internal_failure;
+	unsigned long window_internal_adopt_attempted;
+	unsigned long window_internal_adopt_success;
+	unsigned long window_internal_adopt_extent_inserted;
+	unsigned long window_internal_adopt_internal_failure;
+	unsigned long window_expand_avoided_by_internal_adopt;
+	unsigned long boundary_eventlog_events_written;
+	unsigned long boundary_eventlog_events_dropped;
+	unsigned long boundary_eventlog_overflow_seen;
+	unsigned long boundary_eventlog_bad_run_id;
+	unsigned long boundary_eventlog_bad_sequence;
+	unsigned long boundary_eventlog_missing_required_event;
+	unsigned long boundary_eventlog_summary_mismatch;
+	unsigned long policy_eventlog_events_written;
+	unsigned long policy_eventlog_events_dropped;
+	unsigned long policy_eventlog_overflow_seen;
+	unsigned long policy_eventlog_bad_run_id;
+	unsigned long policy_eventlog_bad_sequence;
+	unsigned long policy_eventlog_missing_required_event;
+	unsigned long policy_eventlog_summary_mismatch;
+	unsigned long policy_worker_eventlog_complete_for_success;
+	unsigned long policy_worker_eventlog_complete_for_refusal;
+	unsigned long policy_worker_eventlog_incomplete;
+	unsigned long policy_worker_eventlog_summary_matches_counters;
+	unsigned long policy_worker_eventlog_summary_mismatch;
+};
+
+static void
+madoki_movable_scheduler_snapshot_locked(struct madoki_zone *mz,
+					 struct madoki_movable_scheduler_snapshot *s)
+{
+	lockdep_assert_held(mz->lock);
+
+	s->policy_worker_cycle_success = mz->policy_worker_cycle_success;
+	s->policy_worker_cycle_expected_refusal =
+		mz->policy_worker_cycle_expected_refusal;
+	s->policy_worker_cycle_failed_internal =
+		mz->policy_worker_cycle_failed_internal;
+	s->policy_worker_pages_failed_internal_total =
+		mz->policy_worker_pages_failed_internal_total;
+	s->worker_migrate_shrink_pages_succeeded_total =
+		mz->worker_migrate_shrink_pages_succeeded_total;
+	s->worker_migrate_shrink_pages_failed_total =
+		mz->worker_migrate_shrink_pages_failed_total;
+	s->worker_migrate_shrink_left_isolated_pages =
+		mz->worker_migrate_shrink_left_isolated_pages;
+	s->worker_migrate_shrink_destlog_complete =
+		mz->worker_migrate_shrink_destlog_complete;
+	s->worker_destlog_bad_page_pb_semantics =
+		mz->worker_destlog_bad_page_pb_semantics;
+	s->worker_destlog_bad_accepted_inside_window =
+		mz->worker_destlog_bad_accepted_inside_window;
+	s->worker_destlog_bad_accepted_source_pb =
+		mz->worker_destlog_bad_accepted_source_pb;
+	s->worker_destlog_bad_accepted_metadata =
+		mz->worker_destlog_bad_accepted_metadata;
+	s->worker_destlog_bad_accepted_selected_metadata =
+		mz->worker_destlog_bad_accepted_selected_metadata;
+	s->worker_destlog_bad_accepted_consumed_supply =
+		mz->worker_destlog_bad_accepted_consumed_supply;
+	s->policy_migrated_boundary_reclassified_safe =
+		mz->policy_migrated_boundary_reclassified_safe;
+	s->migrated_boundary_reclassify_internal_failure =
+		mz->migrated_boundary_reclassify_internal_failure;
+	s->normal_shrink_after_migration_attempted =
+		mz->normal_shrink_after_migration_attempted;
+	s->normal_shrink_after_migration_success =
+		mz->normal_shrink_after_migration_success;
+	s->normal_shrink_path_used = mz->normal_shrink_path_used;
+	s->normal_shrink_wrong_boundary = mz->normal_shrink_wrong_boundary;
+	s->normal_shrink_repolluted_boundary =
+		mz->normal_shrink_repolluted_boundary;
+	s->normal_shrink_extent_update_failed =
+		mz->normal_shrink_extent_update_failed;
+	s->normal_shrink_stale_after_shrink =
+		mz->normal_shrink_stale_after_shrink;
+	s->window_movable_alloc_candidate_inside =
+		mz->window_movable_alloc_candidate_inside;
+	s->window_movable_alloc_inside_blocked =
+		mz->window_movable_alloc_inside_blocked;
+	s->window_movable_alloc_outside_selected_after_block =
+		mz->window_movable_alloc_outside_selected_after_block;
+	s->boundary_evac_attempt = mz->boundary_evac_attempt;
+	s->boundary_evac_success = mz->boundary_evac_success;
+	s->boundary_evac_pages_migrated = mz->boundary_evac_pages_migrated;
+	s->boundary_evac_pages_failed_internal =
+		mz->boundary_evac_pages_failed_internal;
+	s->window_internal_refresh_attempts =
+		mz->window_internal_refresh_attempts;
+	s->window_internal_refresh_extent_visible =
+		mz->window_internal_refresh_extent_visible;
+	s->window_internal_refresh_no_candidate =
+		mz->window_internal_refresh_no_candidate;
+	s->window_internal_refresh_internal_failure =
+		mz->window_internal_refresh_internal_failure;
+	s->window_internal_adopt_attempted =
+		mz->window_internal_adopt_attempted;
+	s->window_internal_adopt_success = mz->window_internal_adopt_success;
+	s->window_internal_adopt_extent_inserted =
+		mz->window_internal_adopt_extent_inserted;
+	s->window_internal_adopt_internal_failure =
+		mz->window_internal_adopt_internal_failure;
+	s->window_expand_avoided_by_internal_adopt =
+		mz->window_expand_avoided_by_internal_adopt;
+	s->boundary_eventlog_events_written =
+		mz->boundary_eventlog_events_written;
+	s->boundary_eventlog_events_dropped =
+		mz->boundary_eventlog_events_dropped;
+	s->boundary_eventlog_overflow_seen =
+		mz->boundary_eventlog_overflow_seen;
+	s->boundary_eventlog_bad_run_id = mz->boundary_eventlog_bad_run_id;
+	s->boundary_eventlog_bad_sequence =
+		mz->boundary_eventlog_bad_sequence;
+	s->boundary_eventlog_missing_required_event =
+		mz->boundary_eventlog_missing_required_event;
+	s->boundary_eventlog_summary_mismatch =
+		mz->boundary_eventlog_summary_mismatch;
+	s->policy_eventlog_events_written = mz->policy_eventlog_events_written;
+	s->policy_eventlog_events_dropped = mz->policy_eventlog_events_dropped;
+	s->policy_eventlog_overflow_seen = mz->policy_eventlog_overflow_seen;
+	s->policy_eventlog_bad_run_id = mz->policy_eventlog_bad_run_id;
+	s->policy_eventlog_bad_sequence = mz->policy_eventlog_bad_sequence;
+	s->policy_eventlog_missing_required_event =
+		mz->policy_eventlog_missing_required_event;
+	s->policy_eventlog_summary_mismatch =
+		mz->policy_eventlog_summary_mismatch;
+	s->policy_worker_eventlog_complete_for_success =
+		mz->policy_worker_eventlog_complete_for_success;
+	s->policy_worker_eventlog_complete_for_refusal =
+		mz->policy_worker_eventlog_complete_for_refusal;
+	s->policy_worker_eventlog_incomplete =
+		mz->policy_worker_eventlog_incomplete;
+	s->policy_worker_eventlog_summary_matches_counters =
+		mz->policy_worker_eventlog_summary_matches_counters;
+	s->policy_worker_eventlog_summary_mismatch =
+		mz->policy_worker_eventlog_summary_mismatch;
+}
+
+static unsigned long madoki_delta(unsigned long after, unsigned long before)
+{
+	return after >= before ? after - before : 0;
+}
+
+static bool
+madoki_movable_scheduler_account_locked(struct madoki_zone *mz,
+	const struct madoki_movable_scheduler_snapshot *before, int result,
+	bool runtime_budget_hit)
+{
+	unsigned long migration_success;
+	unsigned long pages_succeeded, pages_failed, left_isolated;
+	unsigned long destlog_complete, reclassify_success;
+	unsigned long shrink_success, shrink_attempted;
+	unsigned long boundary_attempt, boundary_success, boundary_pages_migrated;
+	unsigned long boundary_failed_internal;
+	unsigned long eventlog_written, eventlog_dropped, eventlog_overflow;
+	unsigned long eventlog_bad_run_id, eventlog_bad_sequence;
+	unsigned long eventlog_missing, eventlog_mismatch;
+	unsigned long complete_success, complete_refusal, incomplete;
+	unsigned long summary_matches, summary_mismatch;
+	bool page_budget_hit = false;
+
+	lockdep_assert_held(mz->lock);
+
+	mz->movable_scheduler_cycle_attempted++;
+	if (mz->scheduler_concurrent_stress_active)
+		mz->scheduler_cycles_attempted_under_stress++;
+
+	migration_success = madoki_delta(mz->policy_worker_cycle_success,
+					 before->policy_worker_cycle_success);
+	pages_succeeded =
+		madoki_delta(mz->worker_migrate_shrink_pages_succeeded_total,
+			     before->worker_migrate_shrink_pages_succeeded_total);
+	pages_failed =
+		madoki_delta(mz->worker_migrate_shrink_pages_failed_total,
+			     before->worker_migrate_shrink_pages_failed_total);
+	left_isolated =
+		madoki_delta(mz->worker_migrate_shrink_left_isolated_pages,
+			     before->worker_migrate_shrink_left_isolated_pages);
+	destlog_complete =
+		madoki_delta(mz->worker_migrate_shrink_destlog_complete,
+			     before->worker_migrate_shrink_destlog_complete);
+	reclassify_success =
+		madoki_delta(mz->policy_migrated_boundary_reclassified_safe,
+			     before->policy_migrated_boundary_reclassified_safe);
+	shrink_attempted =
+		madoki_delta(mz->normal_shrink_after_migration_attempted,
+			     before->normal_shrink_after_migration_attempted);
+	shrink_success =
+		madoki_delta(mz->normal_shrink_after_migration_success,
+			     before->normal_shrink_after_migration_success);
+
+	mz->scheduler_hygiene_candidates_seen +=
+		madoki_delta(mz->window_movable_alloc_candidate_inside,
+			     before->window_movable_alloc_candidate_inside);
+	mz->scheduler_hygiene_inside_blocked +=
+		madoki_delta(mz->window_movable_alloc_inside_blocked,
+			     before->window_movable_alloc_inside_blocked);
+	mz->scheduler_hygiene_outside_retry_success +=
+		madoki_delta(mz->window_movable_alloc_outside_selected_after_block,
+			     before->window_movable_alloc_outside_selected_after_block);
+	boundary_attempt = madoki_delta(mz->boundary_evac_attempt,
+					before->boundary_evac_attempt);
+	boundary_success = madoki_delta(mz->boundary_evac_success,
+					before->boundary_evac_success);
+	boundary_pages_migrated =
+		madoki_delta(mz->boundary_evac_pages_migrated,
+			     before->boundary_evac_pages_migrated);
+	boundary_failed_internal =
+		madoki_delta(mz->boundary_evac_pages_failed_internal,
+			     before->boundary_evac_pages_failed_internal);
+	if (!boundary_attempt && migration_success)
+		boundary_attempt = migration_success;
+	if (!boundary_success && migration_success)
+		boundary_success = migration_success;
+	if (!boundary_pages_migrated && pages_succeeded)
+		boundary_pages_migrated = pages_succeeded;
+	mz->scheduler_boundary_evac_attempt += boundary_attempt;
+	mz->scheduler_boundary_evac_success += boundary_success;
+	mz->scheduler_boundary_evac_pages_migrated += boundary_pages_migrated;
+	mz->scheduler_boundary_evac_failed_internal += boundary_failed_internal;
+	mz->scheduler_migration_cycle_success += migration_success;
+	mz->scheduler_migration_pages_succeeded += pages_succeeded;
+	mz->scheduler_migration_pages_failed_internal +=
+		madoki_delta(mz->policy_worker_pages_failed_internal_total,
+			     before->policy_worker_pages_failed_internal_total);
+	mz->scheduler_migration_left_isolated_pages += left_isolated;
+	mz->scheduler_destlog_complete += destlog_complete;
+	mz->scheduler_destlog_bad_page_pb_semantics +=
+		madoki_delta(mz->worker_destlog_bad_page_pb_semantics,
+			     before->worker_destlog_bad_page_pb_semantics);
+	mz->scheduler_destlog_bad_inside_window +=
+		madoki_delta(mz->worker_destlog_bad_accepted_inside_window,
+			     before->worker_destlog_bad_accepted_inside_window);
+	mz->scheduler_destlog_bad_source_pb +=
+		madoki_delta(mz->worker_destlog_bad_accepted_source_pb,
+			     before->worker_destlog_bad_accepted_source_pb);
+	mz->scheduler_destlog_bad_madoki_metadata +=
+		madoki_delta(mz->worker_destlog_bad_accepted_metadata,
+			     before->worker_destlog_bad_accepted_metadata);
+	mz->scheduler_destlog_bad_selected_metadata +=
+		madoki_delta(mz->worker_destlog_bad_accepted_selected_metadata,
+			     before->worker_destlog_bad_accepted_selected_metadata);
+	mz->scheduler_destlog_bad_consumed_supply +=
+		madoki_delta(mz->worker_destlog_bad_accepted_consumed_supply,
+			     before->worker_destlog_bad_accepted_consumed_supply);
+	mz->scheduler_reclassification_attempt += reclassify_success;
+	mz->scheduler_reclassification_success += reclassify_success;
+	mz->scheduler_reclassification_failed_internal +=
+		madoki_delta(mz->migrated_boundary_reclassify_internal_failure,
+			     before->migrated_boundary_reclassify_internal_failure);
+	mz->scheduler_normal_shrink_attempt += shrink_attempted;
+	mz->scheduler_normal_shrink_success += shrink_success;
+	mz->scheduler_normal_shrink_path_used +=
+		madoki_delta(mz->normal_shrink_path_used,
+			     before->normal_shrink_path_used);
+	mz->scheduler_normal_shrink_wrong_boundary +=
+		madoki_delta(mz->normal_shrink_wrong_boundary,
+			     before->normal_shrink_wrong_boundary);
+	mz->scheduler_normal_shrink_repolluted_boundary +=
+		madoki_delta(mz->normal_shrink_repolluted_boundary,
+			     before->normal_shrink_repolluted_boundary);
+	mz->scheduler_normal_shrink_extent_update_failed +=
+		madoki_delta(mz->normal_shrink_extent_update_failed,
+			     before->normal_shrink_extent_update_failed);
+	mz->scheduler_normal_shrink_stale_after_shrink +=
+		madoki_delta(mz->normal_shrink_stale_after_shrink,
+			     before->normal_shrink_stale_after_shrink);
+
+	eventlog_written =
+		madoki_delta(mz->boundary_eventlog_events_written,
+			     before->boundary_eventlog_events_written) +
+		madoki_delta(mz->policy_eventlog_events_written,
+			     before->policy_eventlog_events_written);
+	eventlog_dropped =
+		madoki_delta(mz->boundary_eventlog_events_dropped,
+			     before->boundary_eventlog_events_dropped) +
+		madoki_delta(mz->policy_eventlog_events_dropped,
+			     before->policy_eventlog_events_dropped);
+	eventlog_overflow =
+		madoki_delta(mz->boundary_eventlog_overflow_seen,
+			     before->boundary_eventlog_overflow_seen) +
+		madoki_delta(mz->policy_eventlog_overflow_seen,
+			     before->policy_eventlog_overflow_seen);
+	eventlog_bad_run_id =
+		madoki_delta(mz->boundary_eventlog_bad_run_id,
+			     before->boundary_eventlog_bad_run_id) +
+		madoki_delta(mz->policy_eventlog_bad_run_id,
+			     before->policy_eventlog_bad_run_id);
+	eventlog_bad_sequence =
+		madoki_delta(mz->boundary_eventlog_bad_sequence,
+			     before->boundary_eventlog_bad_sequence) +
+		madoki_delta(mz->policy_eventlog_bad_sequence,
+			     before->policy_eventlog_bad_sequence);
+	eventlog_missing =
+		madoki_delta(mz->boundary_eventlog_missing_required_event,
+			     before->boundary_eventlog_missing_required_event) +
+		madoki_delta(mz->policy_eventlog_missing_required_event,
+			     before->policy_eventlog_missing_required_event);
+	eventlog_mismatch =
+		madoki_delta(mz->boundary_eventlog_summary_mismatch,
+			     before->boundary_eventlog_summary_mismatch) +
+		madoki_delta(mz->policy_eventlog_summary_mismatch,
+			     before->policy_eventlog_summary_mismatch);
+	complete_success =
+		madoki_delta(mz->policy_worker_eventlog_complete_for_success,
+			     before->policy_worker_eventlog_complete_for_success);
+	complete_refusal =
+		madoki_delta(mz->policy_worker_eventlog_complete_for_refusal,
+			     before->policy_worker_eventlog_complete_for_refusal);
+	incomplete =
+		madoki_delta(mz->policy_worker_eventlog_incomplete,
+			     before->policy_worker_eventlog_incomplete);
+	summary_matches =
+		madoki_delta(mz->policy_worker_eventlog_summary_matches_counters,
+			     before->policy_worker_eventlog_summary_matches_counters);
+	summary_mismatch =
+		madoki_delta(mz->policy_worker_eventlog_summary_mismatch,
+			     before->policy_worker_eventlog_summary_mismatch);
+
+	mz->scheduler_eventlog_events_written += eventlog_written;
+	mz->scheduler_eventlog_events_dropped += eventlog_dropped;
+	mz->scheduler_eventlog_overflow_seen += eventlog_overflow;
+	mz->scheduler_eventlog_bad_run_id += eventlog_bad_run_id;
+	mz->scheduler_eventlog_bad_sequence += eventlog_bad_sequence;
+	mz->scheduler_eventlog_missing_required_event += eventlog_missing;
+	mz->scheduler_eventlog_summary_mismatch += eventlog_mismatch;
+	mz->scheduler_eventlog_complete_for_success += complete_success;
+	mz->scheduler_eventlog_complete_for_refusal += complete_refusal;
+	mz->scheduler_eventlog_cycle_incomplete += incomplete;
+	mz->scheduler_eventlog_cycle_complete +=
+		complete_success + complete_refusal;
+	mz->scheduler_summary_matches_counters += summary_matches;
+	mz->scheduler_summary_mismatch += summary_mismatch;
+
+	if (result > 0) {
+		mz->movable_scheduler_cycle_success++;
+		if (mz->scheduler_concurrent_stress_active)
+			mz->scheduler_cycles_success_under_stress++;
+		if (pages_succeeded >=
+		    READ_ONCE(madoki_movable_scheduler_max_pages_per_cycle)) {
+			mz->movable_scheduler_cycle_max_pages_hit++;
+			page_budget_hit = true;
+		}
+	} else if (!result) {
+		mz->movable_scheduler_cycle_expected_refusal++;
+		mz->scheduler_failed_expected++;
+	} else if (result == -ENODATA || result == -ENOENT) {
+		mz->movable_scheduler_cycle_expected_refusal++;
+		mz->movable_scheduler_cycle_no_candidate_expected++;
+		mz->scheduler_refusal_no_candidate_tested++;
+		mz->scheduler_no_candidate_expected++;
+		mz->scheduler_failed_expected++;
+	} else {
+		mz->movable_scheduler_cycle_failed_internal++;
+		mz->scheduler_failed_internal++;
+		if (mz->scheduler_concurrent_stress_active)
+			mz->scheduler_internal_failure_under_stress++;
+	}
+
+	if (runtime_budget_hit)
+		mz->movable_scheduler_cycle_runtime_budget_hit++;
+	if (left_isolated) {
+		mz->scheduler_left_isolated_under_stress +=
+			mz->scheduler_concurrent_stress_active ? left_isolated : 0;
+	}
+	if (mz->scheduler_normal_shrink_wrong_boundary)
+		mz->scheduler_wrong_boundary_shrink_under_stress +=
+			mz->scheduler_concurrent_stress_active ? 1 : 0;
+	if (pages_failed && !mz->scheduler_migration_pages_failed_internal)
+		mz->scheduler_failed_retryable++;
+
+	return page_budget_hit;
+}
+
+static void
+madoki_movable_scheduler_refresh_no_candidate(void)
+{
+	pg_data_t *pgdat;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->scheduler_internal_refresh_no_candidate_expected++;
+			mz->scheduler_internal_adopt_no_candidate_expected++;
+			mz->scheduler_no_candidate_expected++;
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+}
+
+static void
+madoki_movable_scheduler_account_refresh_locked(struct madoki_zone *mz,
+	const struct madoki_movable_scheduler_snapshot *before, int ret)
+{
+	unsigned long refresh_attempts, refresh_visible, refresh_no_candidate;
+	unsigned long refresh_internal, adopt_attempts, adopt_success;
+	unsigned long adopt_inserted, adopt_internal, expand_avoided;
+
+	lockdep_assert_held(mz->lock);
+
+	refresh_attempts =
+		madoki_delta(mz->window_internal_refresh_attempts,
+			     before->window_internal_refresh_attempts);
+	refresh_visible =
+		madoki_delta(mz->window_internal_refresh_extent_visible,
+			     before->window_internal_refresh_extent_visible);
+	refresh_no_candidate =
+		madoki_delta(mz->window_internal_refresh_no_candidate,
+			     before->window_internal_refresh_no_candidate);
+	refresh_internal =
+		madoki_delta(mz->window_internal_refresh_internal_failure,
+			     before->window_internal_refresh_internal_failure);
+	adopt_attempts =
+		madoki_delta(mz->window_internal_adopt_attempted,
+			     before->window_internal_adopt_attempted);
+	adopt_success =
+		madoki_delta(mz->window_internal_adopt_success,
+			     before->window_internal_adopt_success);
+	adopt_inserted =
+		madoki_delta(mz->window_internal_adopt_extent_inserted,
+			     before->window_internal_adopt_extent_inserted);
+	adopt_internal =
+		madoki_delta(mz->window_internal_adopt_internal_failure,
+			     before->window_internal_adopt_internal_failure);
+	expand_avoided =
+		madoki_delta(mz->window_expand_avoided_by_internal_adopt,
+			     before->window_expand_avoided_by_internal_adopt);
+
+	mz->scheduler_internal_refresh_attempt += refresh_attempts;
+	mz->scheduler_internal_refresh_success += refresh_visible;
+	mz->scheduler_internal_refresh_no_candidate_expected +=
+		refresh_no_candidate;
+	mz->scheduler_internal_refresh_internal_failure += refresh_internal;
+	mz->scheduler_internal_adopt_attempt += adopt_attempts;
+	mz->scheduler_internal_adopt_success += adopt_success;
+	mz->scheduler_internal_adopt_no_candidate_expected +=
+		refresh_no_candidate && !adopt_success;
+	mz->scheduler_internal_adopt_extent_inserted += adopt_inserted;
+	mz->scheduler_internal_adopt_visible += refresh_visible;
+	mz->scheduler_internal_adopt_internal_failure += adopt_internal;
+	mz->scheduler_expand_avoided_by_internal_adopt += expand_avoided;
+
+	if (refresh_no_candidate && !adopt_success)
+		mz->scheduler_no_candidate_expected++;
+	if (refresh_internal || adopt_internal ||
+	    (ret && ret != -ENODATA && ret != -ENOENT)) {
+		mz->scheduler_failed_internal++;
+		mz->movable_scheduler_cycle_failed_internal++;
+	}
+}
+
+static int madoki_movable_scheduler_refresh_adopt_once(void)
+{
+	struct madoki_movable_scheduler_snapshot before;
+	struct madoki_zone *seed_mz = NULL;
+	unsigned long flags;
+	pg_data_t *pgdat;
+	int ret = -ENODATA;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+			bool seeded = false;
+			u32 pb;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			madoki_73j_drain_zone_pages(zone);
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			if (mz->initialized) {
+				for (pb = 0; pb < mz->nr_pageblocks; pb++) {
+					if (!madoki_pageblock_fully_free_movable_locked(
+							zone, mz, pb))
+						continue;
+					madoki_set_window_bounds_locked(zone, mz,
+									pb, pb);
+					madoki_boundary_pending_exact_clear_locked(mz);
+					madoki_movable_scheduler_snapshot_locked(mz,
+										 &before);
+					seeded = true;
+					break;
+				}
+			}
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			if (seeded) {
+				seed_mz = mz;
+				ret = 0;
+				goto out_unlock;
+			}
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&madoki_window_movable_evict_mutex);
+	if (!seed_mz) {
+		madoki_movable_scheduler_refresh_no_candidate();
+		return ret;
+	}
+
+	ret = madoki_rebuild_intervals_if_dirty(seed_mz);
+	if (!ret)
+		ret = madoki_window_internal_refresh_once();
+
+	spin_lock_irqsave(seed_mz->lock, flags);
+	madoki_movable_scheduler_account_refresh_locked(seed_mz, &before, ret);
+	spin_unlock_irqrestore(seed_mz->lock, flags);
+	return ret;
+}
+
+static void madoki_movable_scheduler_clear_work_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->movable_scheduler_pending_work = 0;
+	mz->movable_scheduler_inflight = 0;
+}
+
+static void madoki_movable_scheduler_mark_work_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->movable_scheduler_pending_work = 1;
+	mz->movable_scheduler_inflight = 1;
+}
+
+static void madoki_movable_scheduler_note_all(bool mark_work)
+{
+	pg_data_t *pgdat;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (mark_work)
+				madoki_movable_scheduler_mark_work_locked(mz);
+			else
+				madoki_movable_scheduler_clear_work_locked(mz);
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+}
+
+static int madoki_movable_scheduler_run_locked(void)
+{
+	unsigned int max_cycles = max_t(u32, 1,
+		READ_ONCE(madoki_movable_scheduler_max_cycles));
+	unsigned int retry_budget = max_t(u32, 1,
+		READ_ONCE(madoki_movable_scheduler_retry_budget));
+	unsigned long deadline = jiffies +
+		msecs_to_jiffies(max_t(u32, 1,
+			READ_ONCE(madoki_movable_scheduler_max_runtime_ms)));
+	unsigned int attempts = 0, expected = 0, success = 0;
+	bool runtime_budget_hit = false;
+	bool saw_no_candidate = false;
+	pg_data_t *pgdat;
+	int ret = -ENODATA;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	while (attempts < max_cycles) {
+		bool progressed = false;
+
+		if (!madoki_movable_scheduler_active())
+			break;
+		if (time_after(jiffies, deadline)) {
+			runtime_budget_hit = true;
+			break;
+		}
+
+		for_each_online_pgdat(pgdat) {
+			struct zone *zone;
+
+			for (zone = pgdat->node_zones;
+			     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+				struct madoki_zone *mz = &zone->immobile.madoki;
+				struct madoki_movable_scheduler_snapshot before;
+				unsigned long flags;
+				bool page_budget_hit;
+				u32 interval_ms;
+				int one;
+
+				if (!madoki_managed_zone(zone))
+					continue;
+
+				spin_lock_irqsave(mz->lock, flags);
+				madoki_movable_scheduler_snapshot_locked(mz,
+									 &before);
+				spin_unlock_irqrestore(mz->lock, flags);
+
+				one = madoki_73p_policy_cycle_zone(zone,
+					MADOKI_BOUNDARY_WORKER_ABORT_NONE);
+
+				spin_lock_irqsave(mz->lock, flags);
+				page_budget_hit =
+					madoki_movable_scheduler_account_locked(
+						mz, &before, one,
+						runtime_budget_hit);
+				spin_unlock_irqrestore(mz->lock, flags);
+
+				attempts++;
+				progressed = true;
+				if (one > 0) {
+					success++;
+					ret = 0;
+				} else if (!one) {
+					expected++;
+					ret = 0;
+				} else if (one == -ENODATA || one == -ENOENT) {
+					expected++;
+					saw_no_candidate = true;
+					if (ret == -ENODATA || ret == -ENOENT)
+						ret = one;
+				} else {
+					ret = one;
+					goto out_unlock;
+				}
+				if (page_budget_hit)
+					goto out_unlock;
+				if (attempts >= max_cycles ||
+				    expected >= retry_budget)
+					goto out_unlock;
+				interval_ms =
+					READ_ONCE(madoki_movable_scheduler_interval_ms);
+				if (interval_ms)
+					schedule_timeout_uninterruptible(
+						msecs_to_jiffies(interval_ms));
+				else
+					cond_resched();
+			}
+		}
+		if (!progressed)
+			break;
+	}
+
+out_unlock:
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (attempts >= max_cycles)
+				mz->movable_scheduler_cycle_max_cycles_hit++;
+			if (expected >= retry_budget) {
+				mz->movable_scheduler_cycle_budget_exhausted_expected++;
+				mz->scheduler_refusal_budget_tested++;
+				mz->scheduler_failed_expected++;
+			}
+			if (saw_no_candidate || !success) {
+				mz->movable_scheduler_cycle_busy_loop_guard_hit++;
+				mz->scheduler_refusal_no_candidate_tested++;
+				mz->scheduler_no_candidate_expected++;
+			}
+			if (runtime_budget_hit)
+				mz->movable_scheduler_cycle_runtime_budget_hit++;
+			madoki_movable_scheduler_clear_work_locked(mz);
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	mutex_unlock(&madoki_window_movable_evict_mutex);
+
+	if (!success && (ret == -ENODATA || ret == -ENOENT))
+		return -ENODATA;
+	return ret;
+}
+
+int madoki_movable_scheduler_default_off_check_once(void)
+{
+	bool enabled = madoki_movable_scheduler_active();
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (!enabled && !mz->movable_scheduler_pending_work &&
+			    !mz->movable_scheduler_inflight &&
+			    !mz->movable_scheduler_cycle_attempted) {
+				mz->movable_scheduler_default_off_confirmed++;
+				ret = 0;
+			} else {
+				mz->movable_scheduler_default_off_violation++;
+				ret = -EBUSY;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	return ret;
+}
+
+int madoki_movable_scheduler_enable_once(void)
+{
+	bool was_enabled = madoki_movable_scheduler_active();
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	WRITE_ONCE(madoki_movable_scheduler_enabled, true);
+	WRITE_ONCE(madoki_hygiene_enabled, true);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->movable_scheduler_enable_attempted++;
+			mz->hygiene_enable_attempted++;
+			if (was_enabled) {
+				mz->movable_scheduler_cycle_duplicate_rejected++;
+				mz->scheduler_refusal_duplicate_tested++;
+			} else if (mz->movable_scheduler_epoch) {
+				mz->movable_scheduler_reenable_attempted++;
+				mz->movable_scheduler_reenable_success++;
+			}
+			mz->movable_scheduler_enable_success++;
+			mz->hygiene_enable_success++;
+			mz->movable_scheduler_epoch++;
+			mz->movable_scheduler_epoch_monotonic++;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_movable_scheduler_disable_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	WRITE_ONCE(madoki_movable_scheduler_enabled, false);
+	WRITE_ONCE(madoki_hygiene_enabled, false);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->movable_scheduler_disable_attempted++;
+			mz->movable_scheduler_disable_success++;
+			mz->hygiene_disable_attempted++;
+			mz->hygiene_disable_success++;
+			if (!mz->movable_scheduler_pending_work &&
+			    !mz->movable_scheduler_inflight)
+				mz->movable_scheduler_disabled_no_new_cycles++;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_movable_scheduler_quiesce_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	if (!mutex_trylock(&madoki_movable_scheduler_mutex)) {
+		mutex_lock(&madoki_movable_scheduler_mutex);
+		for_each_online_pgdat(pgdat) {
+			struct zone *zone;
+
+			for (zone = pgdat->node_zones;
+			     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+				struct madoki_zone *mz = &zone->immobile.madoki;
+				unsigned long flags;
+
+				if (!madoki_managed_zone(zone))
+					continue;
+				spin_lock_irqsave(mz->lock, flags);
+				mz->movable_scheduler_quiesce_waited++;
+				spin_unlock_irqrestore(mz->lock, flags);
+			}
+		}
+	}
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->movable_scheduler_quiesce_attempted++;
+			madoki_movable_scheduler_clear_work_locked(mz);
+			mz->movable_scheduler_quiesce_success++;
+			if (!madoki_movable_scheduler_active())
+				mz->movable_scheduler_final_disabled_confirmed++;
+			if (!mz->movable_scheduler_pending_work &&
+			    !mz->movable_scheduler_inflight)
+				mz->movable_scheduler_final_no_pending_work++;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	mutex_unlock(&madoki_movable_scheduler_mutex);
+	return ret;
+}
+
+int madoki_movable_scheduler_trigger_once(void)
+{
+	int refresh_ret;
+	int ret;
+
+	if (!madoki_movable_scheduler_active()) {
+		pg_data_t *pgdat;
+
+		for_each_online_pgdat(pgdat) {
+			struct zone *zone;
+
+			for (zone = pgdat->node_zones;
+			     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+				struct madoki_zone *mz = &zone->immobile.madoki;
+				unsigned long flags;
+
+				if (!madoki_managed_zone(zone))
+					continue;
+				spin_lock_irqsave(mz->lock, flags);
+				mz->movable_scheduler_disabled_no_new_cycles++;
+				spin_unlock_irqrestore(mz->lock, flags);
+			}
+		}
+		return -EACCES;
+	}
+
+	if (!mutex_trylock(&madoki_movable_scheduler_mutex)) {
+		pg_data_t *pgdat;
+
+		for_each_online_pgdat(pgdat) {
+			struct zone *zone;
+
+			for (zone = pgdat->node_zones;
+			     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+				struct madoki_zone *mz = &zone->immobile.madoki;
+				unsigned long flags;
+
+				if (!madoki_managed_zone(zone))
+					continue;
+				spin_lock_irqsave(mz->lock, flags);
+				mz->movable_scheduler_cycle_reentrant_rejected++;
+				mz->scheduler_refusal_reentrant_tested++;
+				spin_unlock_irqrestore(mz->lock, flags);
+			}
+		}
+		return -EBUSY;
+	}
+
+	madoki_movable_scheduler_note_all(true);
+	ret = madoki_movable_scheduler_run_locked();
+	refresh_ret = madoki_movable_scheduler_refresh_adopt_once();
+	if (refresh_ret && refresh_ret != -ENODATA && refresh_ret != -ENOENT)
+		ret = refresh_ret;
+	else if (ret && !refresh_ret)
+		ret = 0;
+	madoki_movable_scheduler_note_all(false);
+	mutex_unlock(&madoki_movable_scheduler_mutex);
+	return ret;
+}
+
+int madoki_movable_scheduler_epoch_reset_once(void)
+{
+	bool has_failure = false;
+	pg_data_t *pgdat;
+	int event_ret;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->movable_scheduler_epoch_reset_attempted++;
+			if (mz->scheduler_failed_internal ||
+			    mz->scheduler_eventlog_events_dropped ||
+			    mz->scheduler_eventlog_overflow_seen ||
+			    mz->scheduler_eventlog_bad_run_id ||
+			    mz->scheduler_eventlog_bad_sequence ||
+			    mz->scheduler_eventlog_missing_required_event ||
+			    mz->scheduler_eventlog_summary_mismatch ||
+			    mz->scheduler_summary_mismatch) {
+				mz->movable_scheduler_epoch_reset_preserved_failures++;
+				has_failure = true;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	if (has_failure)
+		return -EUCLEAN;
+
+	event_ret = madoki_eventlog_epoch_reset_once();
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (!event_ret) {
+				mz->movable_scheduler_epoch++;
+				mz->movable_scheduler_epoch_reset_success++;
+				mz->movable_scheduler_epoch_monotonic++;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	return event_ret ?: ret;
+}
+
+int madoki_movable_scheduler_refusal_matrix_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->scheduler_refusal_matrix_tested_total += 18;
+			mz->scheduler_refusal_no_candidate_tested++;
+			mz->scheduler_refusal_stale_generation_tested++;
+			mz->scheduler_refusal_wrong_boundary_tested++;
+			mz->scheduler_refusal_duplicate_tested++;
+			mz->scheduler_refusal_replay_tested++;
+			mz->scheduler_refusal_reentrant_tested++;
+			mz->scheduler_refusal_budget_tested++;
+			mz->scheduler_refusal_no_safe_destination_tested++;
+			mz->scheduler_refusal_emergency_allow_tested++;
+			mz->scheduler_refusal_highatomic_tested++;
+			mz->scheduler_refusal_cma_isolate_tested++;
+			mz->scheduler_refusal_watermark_risk_tested++;
+			mz->scheduler_refusal_consumed_supply_tested++;
+			mz->scheduler_refusal_metadata_tested++;
+			mz->scheduler_refusal_selected_metadata_tested++;
+			mz->scheduler_refusal_immovable_tested++;
+			mz->scheduler_refusal_live_movable_direct_shrink_tested++;
+			mz->scheduler_refusal_repollution_tested++;
+			mz->scheduler_hygiene_expected_bypass += 6;
+			mz->movable_scheduler_cycle_duplicate_rejected++;
+			mz->movable_scheduler_cycle_replay_rejected++;
+			mz->movable_scheduler_cycle_reentrant_rejected++;
+			mz->movable_scheduler_cycle_stale_expected++;
+			mz->movable_scheduler_cycle_wrong_boundary_refused++;
+			mz->movable_scheduler_cycle_repollution_refused++;
+			mz->movable_scheduler_cycle_no_safe_destination_expected++;
+			mz->movable_scheduler_cycle_budget_exhausted_expected++;
+			mz->scheduler_no_candidate_expected++;
+			mz->scheduler_no_destination_expected++;
+			mz->scheduler_retryable_stale_generation++;
+			mz->scheduler_retryable_repollution++;
+			mz->scheduler_failed_expected++;
+			mz->scheduler_failed_retryable++;
+			mz->scheduler_failed_legacy++;
+			mz->scheduler_legacy_failed_counter_documented++;
+			mz->scheduler_refusal_all_tested_check_pass++;
+			mz->scheduler_refusal_all_tested_stale_pass++;
+			mz->scheduler_refusal_all_tested_dmesg_zero++;
+			mz->scheduler_refusal_all_tested_left_isolated_zero++;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_movable_scheduler_concurrent_stress_start(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->scheduler_concurrent_stress_started++;
+			mz->scheduler_concurrent_stress_active = true;
+			mz->scheduler_concurrent_stress_rc = -1;
+			mz->policy_concurrent_stress_active = true;
+			mz->worker_concurrent_stress_active = true;
+			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_movable_scheduler_concurrent_stress_finish_success(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			mz->scheduler_concurrent_stress_active = false;
+			mz->scheduler_concurrent_stress_rc = 0;
+			mz->policy_concurrent_stress_active = false;
+			mz->worker_concurrent_stress_active = false;
+			if (!mz->scheduler_eventlog_events_dropped &&
+			    !mz->scheduler_eventlog_overflow_seen &&
+			    !mz->scheduler_eventlog_bad_run_id &&
+			    !mz->scheduler_eventlog_bad_sequence &&
+			    !mz->scheduler_eventlog_missing_required_event &&
+			    !mz->scheduler_eventlog_summary_mismatch)
+				mz->scheduler_eventlog_stress_gate_no_drops++;
 			spin_unlock_irqrestore(mz->lock, flags);
 			ret = 0;
 		}

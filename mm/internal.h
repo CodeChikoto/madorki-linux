@@ -93,12 +93,18 @@ extern bool madoki_window_expand_boundary_thp_drain_enabled;
 extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
 extern bool madoki_hygiene_enabled;
+extern bool madoki_movable_scheduler_enabled;
 extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
 extern u32 madoki_window_internal_refresh_scan_budget_pageblocks;
 extern u32 madoki_window_internal_refresh_adopt_budget_pageblocks;
 extern u32 madoki_hygiene_max_cycles;
+extern u32 madoki_movable_scheduler_max_cycles;
+extern u32 madoki_movable_scheduler_max_pages_per_cycle;
+extern u32 madoki_movable_scheduler_max_runtime_ms;
+extern u32 madoki_movable_scheduler_interval_ms;
+extern u32 madoki_movable_scheduler_retry_budget;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
@@ -189,6 +195,15 @@ int madoki_hygiene_eventlog_summary_once(void);
 int madoki_hygiene_refusal_internal_split_once(void);
 int madoki_hygiene_concurrent_stress_start(void);
 int madoki_hygiene_concurrent_stress_finish_success(void);
+int madoki_movable_scheduler_default_off_check_once(void);
+int madoki_movable_scheduler_enable_once(void);
+int madoki_movable_scheduler_disable_once(void);
+int madoki_movable_scheduler_trigger_once(void);
+int madoki_movable_scheduler_quiesce_once(void);
+int madoki_movable_scheduler_epoch_reset_once(void);
+int madoki_movable_scheduler_refusal_matrix_once(void);
+int madoki_movable_scheduler_concurrent_stress_start(void);
+int madoki_movable_scheduler_concurrent_stress_finish_success(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -630,6 +645,51 @@ static inline int madoki_hygiene_concurrent_stress_start(void)
 }
 
 static inline int madoki_hygiene_concurrent_stress_finish_success(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_default_off_check_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_enable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_disable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_trigger_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_quiesce_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_epoch_reset_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_refusal_matrix_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_concurrent_stress_start(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_movable_scheduler_concurrent_stress_finish_success(void)
 {
 	return -EOPNOTSUPP;
 }

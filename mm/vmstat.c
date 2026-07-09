@@ -3044,6 +3044,23 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->worker_migrate_shrink_distinct_source_pbs,
 		   mz->worker_concurrent_stress_active ? 1 : 0,
 		   mz->worker_concurrent_stress_rc);
+	seq_printf(m,
+		   "  movable_scheduler_73T: enabled=%d pending=%lu inflight=%lu epoch=%lu attempted=%lu success=%lu expected=%lu no_candidate=%lu internal=%lu max_cycles_hit=%lu busy_loop_guard=%lu final_disabled=%lu final_no_pending=%lu stress_active=%d stress_rc=%ld\n",
+		   READ_ONCE(madoki_movable_scheduler_enabled),
+		   mz->movable_scheduler_pending_work,
+		   mz->movable_scheduler_inflight,
+		   mz->movable_scheduler_epoch,
+		   mz->movable_scheduler_cycle_attempted,
+		   mz->movable_scheduler_cycle_success,
+		   mz->movable_scheduler_cycle_expected_refusal,
+		   mz->movable_scheduler_cycle_no_candidate_expected,
+		   mz->movable_scheduler_cycle_failed_internal,
+		   mz->movable_scheduler_cycle_max_cycles_hit,
+		   mz->movable_scheduler_cycle_busy_loop_guard_hit,
+		   mz->movable_scheduler_final_disabled_confirmed,
+		   mz->movable_scheduler_final_no_pending_work,
+		   mz->scheduler_concurrent_stress_active ? 1 : 0,
+		   mz->scheduler_concurrent_stress_rc);
 	if (mz->window_bestfit_pre_last_success_valid)
 		seq_printf(m,
 			   "  last_bestfit_success: nid=%d zone=%s pfn=%lu pb=[%u,%u] order=%u in_window=%d\n",
@@ -3164,6 +3181,18 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks));
 	seq_printf(m, " window_internal_refresh_adopt_budget_pageblocks=%u",
 		   READ_ONCE(madoki_window_internal_refresh_adopt_budget_pageblocks));
+	seq_printf(m, " movable_scheduler_enabled=%d",
+		   READ_ONCE(madoki_movable_scheduler_enabled));
+	seq_printf(m, " movable_scheduler_max_cycles=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_cycles));
+	seq_printf(m, " movable_scheduler_max_pages_per_cycle=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_pages_per_cycle));
+	seq_printf(m, " movable_scheduler_max_runtime_ms=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_runtime_ms));
+	seq_printf(m, " movable_scheduler_interval_ms=%u",
+		   READ_ONCE(madoki_movable_scheduler_interval_ms));
+	seq_printf(m, " movable_scheduler_retry_budget=%u",
+		   READ_ONCE(madoki_movable_scheduler_retry_budget));
 	seq_printf(m,
 		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C10\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
@@ -6502,6 +6531,156 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->hygiene_left_isolated_under_stress);
 	seq_printf(m, "    hygiene_wrong_boundary_shrink_under_stress: %lu\n",
 		   mz->hygiene_wrong_boundary_shrink_under_stress);
+	seq_puts(m, "  movable_scheduler:\n");
+#define MADOKI_SCHED_COUNTER(_name)					\
+	seq_printf(m, "    " #_name ": %lu\n", mz->_name)
+#define MADOKI_SCHED_LONG(_name)					\
+	seq_printf(m, "    " #_name ": %ld\n", mz->_name)
+#define MADOKI_SCHED_BOOL(_name)					\
+	seq_printf(m, "    " #_name ": %d\n", mz->_name ? 1 : 0)
+	MADOKI_SCHED_COUNTER(movable_scheduler_schema_version);
+	MADOKI_SCHED_COUNTER(movable_scheduler_default_off_confirmed);
+	MADOKI_SCHED_COUNTER(movable_scheduler_enable_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_enable_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_disable_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_disable_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_quiesce_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_quiesce_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_quiesce_waited);
+	MADOKI_SCHED_COUNTER(movable_scheduler_quiesce_timeout);
+	MADOKI_SCHED_COUNTER(movable_scheduler_quiesce_left_isolated_pages);
+	MADOKI_SCHED_COUNTER(movable_scheduler_epoch);
+	MADOKI_SCHED_COUNTER(movable_scheduler_epoch_reset_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_epoch_reset_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_epoch_reset_preserved_failures);
+	MADOKI_SCHED_COUNTER(movable_scheduler_reenable_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_reenable_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_epoch_monotonic);
+	MADOKI_SCHED_COUNTER(movable_scheduler_pending_work);
+	MADOKI_SCHED_COUNTER(movable_scheduler_inflight);
+	MADOKI_SCHED_COUNTER(movable_scheduler_disabled_no_new_cycles);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycles_after_disable);
+	MADOKI_SCHED_COUNTER(movable_scheduler_default_off_violation);
+	MADOKI_SCHED_COUNTER(movable_scheduler_final_disabled_confirmed);
+	MADOKI_SCHED_COUNTER(movable_scheduler_final_no_pending_work);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_attempted);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_expected_refusal);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_no_candidate_expected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_budget_exhausted_expected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_failed_internal);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_retried);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_retry_success);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_stale_expected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_wrong_boundary_refused);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_repollution_refused);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_no_safe_destination_expected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_max_cycles_hit);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_max_pages_hit);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_runtime_budget_hit);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_busy_loop_guard_hit);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_duplicate_rejected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_replay_rejected);
+	MADOKI_SCHED_COUNTER(movable_scheduler_cycle_reentrant_rejected);
+	MADOKI_SCHED_COUNTER(scheduler_hygiene_candidates_seen);
+	MADOKI_SCHED_COUNTER(scheduler_hygiene_inside_blocked);
+	MADOKI_SCHED_COUNTER(scheduler_hygiene_outside_retry_success);
+	MADOKI_SCHED_COUNTER(scheduler_hygiene_expected_bypass);
+	MADOKI_SCHED_COUNTER(scheduler_boundary_evac_attempt);
+	MADOKI_SCHED_COUNTER(scheduler_boundary_evac_success);
+	MADOKI_SCHED_COUNTER(scheduler_boundary_evac_pages_migrated);
+	MADOKI_SCHED_COUNTER(scheduler_boundary_evac_failed_internal);
+	MADOKI_SCHED_COUNTER(scheduler_migration_cycle_success);
+	MADOKI_SCHED_COUNTER(scheduler_migration_pages_succeeded);
+	MADOKI_SCHED_COUNTER(scheduler_migration_pages_failed_internal);
+	MADOKI_SCHED_COUNTER(scheduler_migration_left_isolated_pages);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_complete);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_page_pb_semantics);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_inside_window);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_source_pb);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_madoki_metadata);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_selected_metadata);
+	MADOKI_SCHED_COUNTER(scheduler_destlog_bad_consumed_supply);
+	MADOKI_SCHED_COUNTER(scheduler_reclassification_attempt);
+	MADOKI_SCHED_COUNTER(scheduler_reclassification_success);
+	MADOKI_SCHED_COUNTER(scheduler_reclassification_failed_internal);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_attempt);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_success);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_path_used);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_wrong_boundary);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_repolluted_boundary);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_extent_update_failed);
+	MADOKI_SCHED_COUNTER(scheduler_normal_shrink_stale_after_shrink);
+	MADOKI_SCHED_COUNTER(scheduler_internal_refresh_attempt);
+	MADOKI_SCHED_COUNTER(scheduler_internal_refresh_success);
+	MADOKI_SCHED_COUNTER(scheduler_internal_refresh_no_candidate_expected);
+	MADOKI_SCHED_COUNTER(scheduler_internal_refresh_internal_failure);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_attempt);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_success);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_no_candidate_expected);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_extent_inserted);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_visible);
+	MADOKI_SCHED_COUNTER(scheduler_internal_adopt_internal_failure);
+	MADOKI_SCHED_COUNTER(scheduler_expand_avoided_by_internal_adopt);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_schema_version);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_events_written);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_events_dropped);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_overflow_seen);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_bad_run_id);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_bad_sequence);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_missing_required_event);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_summary_mismatch);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_cycle_complete);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_cycle_incomplete);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_complete_for_success);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_complete_for_refusal);
+	MADOKI_SCHED_COUNTER(scheduler_eventlog_stress_gate_no_drops);
+	MADOKI_SCHED_COUNTER(scheduler_summary_matches_counters);
+	MADOKI_SCHED_COUNTER(scheduler_summary_mismatch);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_matrix_tested_total);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_no_candidate_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_stale_generation_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_wrong_boundary_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_duplicate_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_replay_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_reentrant_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_budget_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_no_safe_destination_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_emergency_allow_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_highatomic_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_cma_isolate_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_watermark_risk_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_consumed_supply_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_metadata_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_selected_metadata_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_immovable_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_live_movable_direct_shrink_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_repollution_tested);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_internal_failure);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_all_tested_check_pass);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_all_tested_stale_pass);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_all_tested_dmesg_zero);
+	MADOKI_SCHED_COUNTER(scheduler_refusal_all_tested_left_isolated_zero);
+	MADOKI_SCHED_COUNTER(scheduler_failed_legacy);
+	MADOKI_SCHED_COUNTER(scheduler_failed_expected);
+	MADOKI_SCHED_COUNTER(scheduler_failed_retryable);
+	MADOKI_SCHED_COUNTER(scheduler_failed_internal);
+	MADOKI_SCHED_COUNTER(scheduler_no_candidate_expected);
+	MADOKI_SCHED_COUNTER(scheduler_no_destination_expected);
+	MADOKI_SCHED_COUNTER(scheduler_retryable_stale_generation);
+	MADOKI_SCHED_COUNTER(scheduler_retryable_repollution);
+	MADOKI_SCHED_COUNTER(scheduler_legacy_failed_counter_documented);
+	MADOKI_SCHED_COUNTER(scheduler_concurrent_stress_started);
+	MADOKI_SCHED_LONG(scheduler_concurrent_stress_rc);
+	MADOKI_SCHED_BOOL(scheduler_concurrent_stress_active);
+	MADOKI_SCHED_COUNTER(scheduler_cycles_attempted_under_stress);
+	MADOKI_SCHED_COUNTER(scheduler_cycles_success_under_stress);
+	MADOKI_SCHED_COUNTER(scheduler_internal_failure_under_stress);
+	MADOKI_SCHED_COUNTER(scheduler_left_isolated_under_stress);
+	MADOKI_SCHED_COUNTER(scheduler_wrong_boundary_shrink_under_stress);
+#undef MADOKI_SCHED_BOOL
+#undef MADOKI_SCHED_LONG
+#undef MADOKI_SCHED_COUNTER
 	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
 		   mz->window_movable_scan_cursor_pfn);
 	seq_puts(m, "  dryrun:\n");
@@ -6612,6 +6791,18 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks));
 	seq_printf(m, " window_internal_refresh_adopt_budget_pageblocks=%u",
 		   READ_ONCE(madoki_window_internal_refresh_adopt_budget_pageblocks));
+	seq_printf(m, " movable_scheduler_enabled=%d",
+		   READ_ONCE(madoki_movable_scheduler_enabled));
+	seq_printf(m, " movable_scheduler_max_cycles=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_cycles));
+	seq_printf(m, " movable_scheduler_max_pages_per_cycle=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_pages_per_cycle));
+	seq_printf(m, " movable_scheduler_max_runtime_ms=%u",
+		   READ_ONCE(madoki_movable_scheduler_max_runtime_ms));
+	seq_printf(m, " movable_scheduler_interval_ms=%u",
+		   READ_ONCE(madoki_movable_scheduler_interval_ms));
+	seq_printf(m, " movable_scheduler_retry_budget=%u",
+		   READ_ONCE(madoki_movable_scheduler_retry_budget));
 	seq_printf(m,
 		   " window_movable_evict_batch_pages=%u phase=4B+72B1+71C10\n",
 		   READ_ONCE(madoki_window_movable_evict_batch_pages));
@@ -7809,6 +8000,24 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_hygiene_concurrent_stress_start);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_finish_success,
 					 madoki_hygiene_concurrent_stress_finish_success);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
+					 madoki_movable_scheduler_default_off_check_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_enable_once,
+					 madoki_movable_scheduler_enable_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_disable_once,
+					 madoki_movable_scheduler_disable_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_trigger_once,
+					 madoki_movable_scheduler_trigger_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_quiesce,
+					 madoki_movable_scheduler_quiesce_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_epoch_reset,
+					 madoki_movable_scheduler_epoch_reset_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_refusal_matrix_once,
+					 madoki_movable_scheduler_refusal_matrix_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_concurrent_stress_start,
+					 madoki_movable_scheduler_concurrent_stress_start);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_concurrent_stress_finish_success,
+					 madoki_movable_scheduler_concurrent_stress_finish_success);
 
 	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -7939,6 +8148,9 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_window_pageblock_guard_enabled);
 	debugfs_create_bool("hygiene_enabled", 0644, madoki_debug_root,
 			    &madoki_hygiene_enabled);
+	debugfs_create_bool("movable_scheduler_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_movable_scheduler_enabled);
 	debugfs_create_bool("window_movable_evict_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_movable_evict_enabled);
@@ -7968,6 +8180,21 @@ static int __init madoki_debugfs_init(void)
 			   &madoki_window_internal_refresh_adopt_budget_pageblocks);
 	debugfs_create_u32("hygiene_max_cycles", 0644, madoki_debug_root,
 			   &madoki_hygiene_max_cycles);
+	debugfs_create_u32("movable_scheduler_max_cycles", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_scheduler_max_cycles);
+	debugfs_create_u32("movable_scheduler_max_pages_per_cycle", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_scheduler_max_pages_per_cycle);
+	debugfs_create_u32("movable_scheduler_max_runtime_ms", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_scheduler_max_runtime_ms);
+	debugfs_create_u32("movable_scheduler_interval_ms", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_scheduler_interval_ms);
+	debugfs_create_u32("movable_scheduler_retry_budget", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_scheduler_retry_budget);
 	debugfs_create_u32("window_movable_evict_batch_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_batch_pages);
@@ -8185,6 +8412,33 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("hygiene_concurrent_stress_finish_success", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_hygiene_concurrent_stress_finish_success_fops);
+		debugfs_create_file("movable_scheduler_default_off_check_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_default_off_check_once_fops);
+		debugfs_create_file("movable_scheduler_enable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_enable_once_fops);
+		debugfs_create_file("movable_scheduler_disable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_disable_once_fops);
+		debugfs_create_file("movable_scheduler_trigger_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_trigger_once_fops);
+		debugfs_create_file("movable_scheduler_quiesce", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_quiesce_fops);
+		debugfs_create_file("movable_scheduler_epoch_reset", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_epoch_reset_fops);
+		debugfs_create_file("movable_scheduler_refusal_matrix_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_refusal_matrix_once_fops);
+		debugfs_create_file("movable_scheduler_concurrent_stress_start", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_concurrent_stress_start_fops);
+		debugfs_create_file("movable_scheduler_concurrent_stress_finish_success", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_scheduler_concurrent_stress_finish_success_fops);
 		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
@@ -8198,6 +8452,8 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_window_expand_counters_reset_after_seed_fops);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
+	debugfs_create_file("movable_scheduler_state", 0444,
+			    madoki_debug_root, NULL, &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
 			    &madoki_counters_fops);
 	debugfs_create_file("boundary_drain_trace", 0444, madoki_debug_root,
