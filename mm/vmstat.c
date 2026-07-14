@@ -6727,6 +6727,25 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_no_candidate_expected);
 	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_failed_internal);
 	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycles_after_disable);
+	MADOKI_PRESSURE_COUNTER(pressure_boundary_evac_attempt);
+	MADOKI_PRESSURE_COUNTER(pressure_boundary_evac_success);
+	MADOKI_PRESSURE_COUNTER(pressure_boundary_evac_pages_migrated);
+	MADOKI_PRESSURE_COUNTER(pressure_migration_cycle_success);
+	MADOKI_PRESSURE_COUNTER(pressure_migration_pages_succeeded);
+	MADOKI_PRESSURE_COUNTER(pressure_migration_pages_failed_internal);
+	MADOKI_PRESSURE_COUNTER(pressure_migration_left_isolated_pages);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_complete);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_bad_inside_window);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_bad_source_pb);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_bad_metadata);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_bad_selected_metadata);
+	MADOKI_PRESSURE_COUNTER(pressure_destlog_bad_consumed_supply);
+	MADOKI_PRESSURE_COUNTER(pressure_reclassification_success);
+	MADOKI_PRESSURE_COUNTER(pressure_normal_shrink_success);
+	MADOKI_PRESSURE_COUNTER(pressure_normal_shrink_path_used);
+	MADOKI_PRESSURE_COUNTER(pressure_normal_shrink_wrong_boundary);
+	MADOKI_PRESSURE_COUNTER(pressure_normal_shrink_repolluted_boundary);
+	MADOKI_PRESSURE_COUNTER(pressure_normal_shrink_stale_after_shrink);
 	MADOKI_PRESSURE_COUNTER(pressure_eventlog_events_written);
 	MADOKI_PRESSURE_COUNTER(pressure_eventlog_events_dropped);
 	MADOKI_PRESSURE_COUNTER(pressure_eventlog_overflow_seen);
@@ -6741,6 +6760,7 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    pressure_last_signal_id: %llu\n",
 		   (unsigned long long)mz->pressure_last_signal_id);
 	MADOKI_PRESSURE_COUNTER(pressure_last_stamp);
+	MADOKI_PRESSURE_COUNTER(pressure_last_queue_jiffies);
 	MADOKI_PRESSURE_COUNTER(pressure_last_window_generation);
 	seq_printf(m, "    pressure_last_source_class: %u\n",
 		   mz->pressure_last_source_class);

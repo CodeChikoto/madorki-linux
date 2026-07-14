@@ -62,6 +62,7 @@
 #include <linux/pgalloc_tag.h>
 #include <linux/rbtree.h>
 #include <linux/seq_file.h>
+#include <linux/workqueue.h>
 #include <asm/div64.h>
 #include "internal.h"
 #include "shuffle.h"
@@ -500,6 +501,9 @@ u32 madoki_movable_pressure_max_queue_depth __read_mostly = 1;
 u32 madoki_movable_pressure_min_interval_ms __read_mostly = 10;
 static struct task_struct *madoki_window_expand_boundary_consume_task;
 static struct zone *madoki_window_expand_boundary_consume_zone;
+static void madoki_movable_pressure_workfn(struct work_struct *work);
+static DECLARE_WORK(madoki_movable_pressure_work,
+		    madoki_movable_pressure_workfn);
 
 enum madoki_movable_alloc_path {
 	MADOKI_MOVABLE_ALLOC_DIRECT,
@@ -1150,12 +1154,45 @@ madoki_movable_pressure_record_signal_locked(struct madoki_zone *mz,
 		return;
 	}
 
-	/*
-	 * Phase A records the explicit execute request but deliberately does
-	 * not queue scheduler work. Phase B wires this to the 73T scheduler.
-	 */
 	mz->pressure_scheduler_queue_attempted++;
-	mz->pressure_execute_disabled_suppressed++;
+	if (!madoki_movable_scheduler_active()) {
+		mz->pressure_execute_disabled_suppressed++;
+		mz->pressure_eventlog_signal_complete++;
+		return;
+	}
+	if (mz->pressure_last_queue_jiffies &&
+	    time_before(jiffies, mz->pressure_last_queue_jiffies +
+			msecs_to_jiffies(max_t(u32, 1,
+				READ_ONCE(madoki_movable_pressure_min_interval_ms))))) {
+		mz->pressure_scheduler_queue_rate_limited_expected++;
+		mz->pressure_eventlog_signal_complete++;
+		return;
+	}
+	if (mz->pressure_queued_work || mz->pressure_inflight_signal) {
+		mz->pressure_pending_signals = 1;
+		mz->pressure_scheduler_queue_coalesced++;
+		mz->pressure_scheduler_queue_deduped++;
+		mz->pressure_eventlog_signal_complete++;
+		return;
+	}
+	if (mz->pressure_queued_work + mz->pressure_inflight_signal >=
+	    max_t(u32, 1, READ_ONCE(madoki_movable_pressure_max_queue_depth))) {
+		mz->pressure_scheduler_queue_rate_limited_expected++;
+		mz->pressure_eventlog_signal_complete++;
+		return;
+	}
+
+	mz->pressure_pending_signals = 1;
+	mz->pressure_queued_work = 1;
+	mz->pressure_last_queue_jiffies = jiffies;
+	mz->pressure_last_queued = true;
+	mz->pressure_scheduler_queue_depth_max =
+		max(mz->pressure_scheduler_queue_depth_max,
+		    mz->pressure_queued_work + mz->pressure_inflight_signal);
+	if (schedule_work(&madoki_movable_pressure_work))
+		mz->pressure_scheduler_queue_success++;
+	else
+		mz->pressure_scheduler_queue_coalesced++;
 	mz->pressure_eventlog_signal_complete++;
 }
 
@@ -3167,6 +3204,25 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->pressure_scheduler_cycle_no_candidate_expected = 0;
 	mz->pressure_scheduler_cycle_failed_internal = 0;
 	mz->pressure_scheduler_cycles_after_disable = 0;
+	mz->pressure_boundary_evac_attempt = 0;
+	mz->pressure_boundary_evac_success = 0;
+	mz->pressure_boundary_evac_pages_migrated = 0;
+	mz->pressure_migration_cycle_success = 0;
+	mz->pressure_migration_pages_succeeded = 0;
+	mz->pressure_migration_pages_failed_internal = 0;
+	mz->pressure_migration_left_isolated_pages = 0;
+	mz->pressure_destlog_complete = 0;
+	mz->pressure_destlog_bad_inside_window = 0;
+	mz->pressure_destlog_bad_source_pb = 0;
+	mz->pressure_destlog_bad_metadata = 0;
+	mz->pressure_destlog_bad_selected_metadata = 0;
+	mz->pressure_destlog_bad_consumed_supply = 0;
+	mz->pressure_reclassification_success = 0;
+	mz->pressure_normal_shrink_success = 0;
+	mz->pressure_normal_shrink_path_used = 0;
+	mz->pressure_normal_shrink_wrong_boundary = 0;
+	mz->pressure_normal_shrink_repolluted_boundary = 0;
+	mz->pressure_normal_shrink_stale_after_shrink = 0;
 	mz->pressure_eventlog_events_written = 0;
 	mz->pressure_eventlog_events_dropped = 0;
 	mz->pressure_eventlog_overflow_seen = 0;
@@ -3179,6 +3235,7 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->pressure_next_signal_id = 0;
 	mz->pressure_last_signal_id = 0;
 	mz->pressure_last_stamp = 0;
+	mz->pressure_last_queue_jiffies = 0;
 	mz->pressure_last_window_generation = 0;
 	mz->pressure_last_source_class = 0;
 	mz->pressure_last_old_right = U32_MAX;
@@ -23168,6 +23225,202 @@ int madoki_movable_scheduler_trigger_once(void)
 	madoki_movable_scheduler_note_all(false);
 	mutex_unlock(&madoki_movable_scheduler_mutex);
 	return ret;
+}
+
+static void madoki_movable_pressure_workfn(struct work_struct *work)
+{
+	unsigned long before_cycle_attempted = 0;
+	unsigned long before_cycle_success = 0;
+	unsigned long before_cycle_expected = 0;
+	unsigned long before_cycle_no_candidate = 0;
+	unsigned long before_cycle_failed = 0;
+	unsigned long before_boundary_attempt = 0;
+	unsigned long before_boundary_success = 0;
+	unsigned long before_boundary_pages = 0;
+	unsigned long before_migration_success = 0;
+	unsigned long before_migration_pages = 0;
+	unsigned long before_migration_failed = 0;
+	unsigned long before_left_isolated = 0;
+	unsigned long before_destlog_complete = 0;
+	unsigned long before_bad_inside = 0;
+	unsigned long before_bad_source = 0;
+	unsigned long before_bad_metadata = 0;
+	unsigned long before_bad_selected = 0;
+	unsigned long before_bad_consumed = 0;
+	unsigned long before_reclass_success = 0;
+	unsigned long before_shrink_success = 0;
+	unsigned long before_shrink_path = 0;
+	unsigned long before_wrong_boundary = 0;
+	unsigned long before_repolluted = 0;
+	unsigned long before_stale_after = 0;
+	struct madoki_zone *target = NULL;
+	unsigned long flags;
+	pg_data_t *pgdat;
+	int ret;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (mz->pressure_queued_work ||
+			    mz->pressure_pending_signals) {
+				mz->pressure_pending_signals = 0;
+				mz->pressure_queued_work = 0;
+				mz->pressure_inflight_signal = 1;
+				before_cycle_attempted =
+					mz->movable_scheduler_cycle_attempted;
+				before_cycle_success =
+					mz->movable_scheduler_cycle_success;
+				before_cycle_expected =
+					mz->movable_scheduler_cycle_expected_refusal;
+				before_cycle_no_candidate =
+					mz->movable_scheduler_cycle_no_candidate_expected;
+				before_cycle_failed =
+					mz->movable_scheduler_cycle_failed_internal;
+				before_boundary_attempt =
+					mz->scheduler_boundary_evac_attempt;
+				before_boundary_success =
+					mz->scheduler_boundary_evac_success;
+				before_boundary_pages =
+					mz->scheduler_boundary_evac_pages_migrated;
+				before_migration_success =
+					mz->scheduler_migration_cycle_success;
+				before_migration_pages =
+					mz->scheduler_migration_pages_succeeded;
+				before_migration_failed =
+					mz->scheduler_migration_pages_failed_internal;
+				before_left_isolated =
+					mz->scheduler_migration_left_isolated_pages;
+				before_destlog_complete =
+					mz->scheduler_destlog_complete;
+				before_bad_inside =
+					mz->scheduler_destlog_bad_inside_window;
+				before_bad_source =
+					mz->scheduler_destlog_bad_source_pb;
+				before_bad_metadata =
+					mz->scheduler_destlog_bad_madoki_metadata;
+				before_bad_selected =
+					mz->scheduler_destlog_bad_selected_metadata;
+				before_bad_consumed =
+					mz->scheduler_destlog_bad_consumed_supply;
+				before_reclass_success =
+					mz->scheduler_reclassification_success;
+				before_shrink_success =
+					mz->scheduler_normal_shrink_success;
+				before_shrink_path =
+					mz->scheduler_normal_shrink_path_used;
+				before_wrong_boundary =
+					mz->scheduler_normal_shrink_wrong_boundary;
+				before_repolluted =
+					mz->scheduler_normal_shrink_repolluted_boundary;
+				before_stale_after =
+					mz->scheduler_normal_shrink_stale_after_shrink;
+				target = mz;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+			if (target)
+				goto found;
+		}
+	}
+
+	return;
+
+found:
+	if (!madoki_movable_pressure_active() ||
+	    !READ_ONCE(madoki_movable_pressure_execute_enabled) ||
+	    !madoki_movable_scheduler_active()) {
+		spin_lock_irqsave(target->lock, flags);
+		target->pressure_inflight_signal = 0;
+		target->pressure_scheduler_cycles_after_disable++;
+		spin_unlock_irqrestore(target->lock, flags);
+		return;
+	}
+
+	ret = madoki_movable_scheduler_trigger_once();
+
+	spin_lock_irqsave(target->lock, flags);
+	target->pressure_inflight_signal = 0;
+	target->pressure_scheduler_cycle_attempted +=
+		madoki_delta(target->movable_scheduler_cycle_attempted,
+			     before_cycle_attempted);
+	target->pressure_scheduler_cycle_success +=
+		madoki_delta(target->movable_scheduler_cycle_success,
+			     before_cycle_success);
+	target->pressure_scheduler_cycle_expected_refusal +=
+		madoki_delta(target->movable_scheduler_cycle_expected_refusal,
+			     before_cycle_expected);
+	target->pressure_scheduler_cycle_no_candidate_expected +=
+		madoki_delta(target->movable_scheduler_cycle_no_candidate_expected,
+			     before_cycle_no_candidate);
+	target->pressure_scheduler_cycle_failed_internal +=
+		madoki_delta(target->movable_scheduler_cycle_failed_internal,
+			     before_cycle_failed);
+	target->pressure_boundary_evac_attempt +=
+		madoki_delta(target->scheduler_boundary_evac_attempt,
+			     before_boundary_attempt);
+	target->pressure_boundary_evac_success +=
+		madoki_delta(target->scheduler_boundary_evac_success,
+			     before_boundary_success);
+	target->pressure_boundary_evac_pages_migrated +=
+		madoki_delta(target->scheduler_boundary_evac_pages_migrated,
+			     before_boundary_pages);
+	target->pressure_migration_cycle_success +=
+		madoki_delta(target->scheduler_migration_cycle_success,
+			     before_migration_success);
+	target->pressure_migration_pages_succeeded +=
+		madoki_delta(target->scheduler_migration_pages_succeeded,
+			     before_migration_pages);
+	target->pressure_migration_pages_failed_internal +=
+		madoki_delta(target->scheduler_migration_pages_failed_internal,
+			     before_migration_failed);
+	target->pressure_migration_left_isolated_pages +=
+		madoki_delta(target->scheduler_migration_left_isolated_pages,
+			     before_left_isolated);
+	target->pressure_destlog_complete +=
+		madoki_delta(target->scheduler_destlog_complete,
+			     before_destlog_complete);
+	target->pressure_destlog_bad_inside_window +=
+		madoki_delta(target->scheduler_destlog_bad_inside_window,
+			     before_bad_inside);
+	target->pressure_destlog_bad_source_pb +=
+		madoki_delta(target->scheduler_destlog_bad_source_pb,
+			     before_bad_source);
+	target->pressure_destlog_bad_metadata +=
+		madoki_delta(target->scheduler_destlog_bad_madoki_metadata,
+			     before_bad_metadata);
+	target->pressure_destlog_bad_selected_metadata +=
+		madoki_delta(target->scheduler_destlog_bad_selected_metadata,
+			     before_bad_selected);
+	target->pressure_destlog_bad_consumed_supply +=
+		madoki_delta(target->scheduler_destlog_bad_consumed_supply,
+			     before_bad_consumed);
+	target->pressure_reclassification_success +=
+		madoki_delta(target->scheduler_reclassification_success,
+			     before_reclass_success);
+	target->pressure_normal_shrink_success +=
+		madoki_delta(target->scheduler_normal_shrink_success,
+			     before_shrink_success);
+	target->pressure_normal_shrink_path_used +=
+		madoki_delta(target->scheduler_normal_shrink_path_used,
+			     before_shrink_path);
+	target->pressure_normal_shrink_wrong_boundary +=
+		madoki_delta(target->scheduler_normal_shrink_wrong_boundary,
+			     before_wrong_boundary);
+	target->pressure_normal_shrink_repolluted_boundary +=
+		madoki_delta(target->scheduler_normal_shrink_repolluted_boundary,
+			     before_repolluted);
+	target->pressure_normal_shrink_stale_after_shrink +=
+		madoki_delta(target->scheduler_normal_shrink_stale_after_shrink,
+			     before_stale_after);
+	if (ret && ret != -ENODATA && ret != -ENOENT)
+		target->pressure_scheduler_cycle_failed_internal++;
+	spin_unlock_irqrestore(target->lock, flags);
 }
 
 int madoki_movable_scheduler_epoch_reset_once(void)
