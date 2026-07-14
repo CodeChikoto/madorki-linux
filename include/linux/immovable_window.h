@@ -2104,6 +2104,70 @@ struct madoki_zone {
 	unsigned long movable_exclusion_last_movable_pages;
 	unsigned long movable_exclusion_last_immovable_pages;
 	unsigned long movable_exclusion_last_unknown_pages;
+	unsigned long window_anchor_scan_success;
+	/* #73V: anchor-envelope scans that completed successfully. */
+	unsigned long window_anchor_scan_empty_expected;
+	/* #73V: scans with no hard anchors to protect. */
+	unsigned long window_anchor_overlap_success;
+	/* #73V: observed windows overlapping the hard-anchor envelope. */
+	unsigned long window_anchor_overlap_failure;
+	/* #73V: observed windows disjoint from hard-anchor evidence. */
+	unsigned long window_anchor_drift_refused;
+	/* #73V: disjoint anchor drift refused before publication. */
+	unsigned long window_anchor_repair_success;
+	/* #73V: disjoint proposals repaired to preserve anchors. */
+	unsigned long window_anchor_repair_failed_internal;
+	/* #73V: attempted anchor repair failed internal validation. */
+	unsigned long window_anchor_movable_excluded;
+	/* #73V: movable-only pageblocks excluded from anchor evidence. */
+	unsigned long window_anchor_movable_only_refused;
+	/* #73V: movable-only adoption/window proposals refused. */
+	unsigned long window_refresh_anchor_checked;
+	/* #73V: internal refresh paths checked anchor invariants. */
+	unsigned long window_refresh_anchor_ok;
+	/* #73V: internal refresh paths kept anchor invariants. */
+	unsigned long window_refresh_anchor_refused;
+	/* #73V: internal refresh paths refused anchor drift. */
+	unsigned long window_adopt_anchor_checked;
+	/* #73V: internal adopt paths checked anchor invariants. */
+	unsigned long window_adopt_anchor_ok;
+	/* #73V: internal adopt paths kept anchor invariants. */
+	unsigned long window_adopt_movable_only_refused;
+	/* #73V: internal adopt refused movable-only evidence. */
+	unsigned long window_expand_anchor_checked;
+	/* #73V: expansion paths checked anchor invariants. */
+	unsigned long window_expand_anchor_ok;
+	/* #73V: expansion paths kept anchor invariants. */
+	unsigned long window_expand_movable_only_refused;
+	/* #73V: expansion refused movable-only evidence. */
+	unsigned long window_shrink_anchor_checked;
+	/* #73V: shrink paths checked anchor invariants. */
+	unsigned long window_shrink_anchor_ok;
+	/* #73V: shrink paths kept anchor invariants. */
+	unsigned long window_shrink_anchor_refused;
+	/* #73V: shrink paths refused anchor drift. */
+	unsigned long window_normal_shrink_success;
+	/* #73V: normal right-shrink success with anchor invariant held. */
+	unsigned long window_normal_shrink_wrong_boundary;
+	/* #73V: normal shrink reached a non-current boundary refusal. */
+	unsigned long window_normal_shrink_drift_after_shrink;
+	/* #73V: post-shrink anchor drift detected. */
+	unsigned long window_anchor_generation;
+	/* #73V: generation counter for latest anchor observation. */
+	u32 window_anchor_last_min_pb;
+	/* #73V: minimum pageblock containing hard anchor evidence. */
+	u32 window_anchor_last_max_pb;
+	/* #73V: maximum pageblock containing hard anchor evidence. */
+	u32 window_anchor_last_window_left_pb;
+	/* #73V: window left edge captured by latest anchor scan. */
+	u32 window_anchor_last_window_right_pb;
+	/* #73V: window right edge captured by latest anchor scan. */
+	unsigned long window_anchor_last_count;
+	/* #73V: hard anchor pageblocks counted in latest scan. */
+	unsigned long window_anchor_last_movable_excluded;
+	/* #73V: movable-only pageblocks excluded in latest scan. */
+	u32 window_anchor_last_empty_reason;
+	/* #73V: zero=no anchors, one=empty window, two=not initialized. */
 	unsigned long migration_dryrun_attempted;
 	/* #73J: migration direction dry-run attempts. */
 	unsigned long migration_dryrun_success;

@@ -2934,6 +2934,24 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->movable_exclusion_last_immovable_pages,
 		   mz->movable_exclusion_last_unknown_pages);
 	seq_printf(m,
+		   "  anchor_73v: generation=%lu anchors=%lu anchor_pb=[%u,%u] window_pb=[%u,%u] movable_excluded=%lu empty_reason=%u scans=%lu empty=%lu overlap_ok=%lu overlap_fail=%lu drift_refused=%lu repair_ok=%lu repair_fail=%lu movable_only_refused=%lu\n",
+		   mz->window_anchor_generation,
+		   mz->window_anchor_last_count,
+		   mz->window_anchor_last_min_pb,
+		   mz->window_anchor_last_max_pb,
+		   mz->window_anchor_last_window_left_pb,
+		   mz->window_anchor_last_window_right_pb,
+		   mz->window_anchor_last_movable_excluded,
+		   mz->window_anchor_last_empty_reason,
+		   mz->window_anchor_scan_success,
+		   mz->window_anchor_scan_empty_expected,
+		   mz->window_anchor_overlap_success,
+		   mz->window_anchor_overlap_failure,
+		   mz->window_anchor_drift_refused,
+		   mz->window_anchor_repair_success,
+		   mz->window_anchor_repair_failed_internal,
+		   mz->window_anchor_movable_only_refused);
+	seq_printf(m,
 		   "  migration_dryrun_73j: attempted=%lu success=%lu no_destination=%lu source_movable_pages=%lu dest_outside_window=%lu dest_inside_window_rejected=%lu migration_required_for_shrink=%lu real_migration_not_attempted=%lu source_pb=%u dest_pb=%u\n",
 		   mz->migration_dryrun_attempted,
 		   mz->migration_dryrun_success,
@@ -4911,6 +4929,70 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->movable_exclusion_last_immovable_pages);
 	seq_printf(m, "    movable_exclusion_last_unknown_pages: %lu\n",
 		   mz->movable_exclusion_last_unknown_pages);
+	seq_printf(m, "    window_anchor_scan_success: %lu\n",
+		   mz->window_anchor_scan_success);
+	seq_printf(m, "    window_anchor_scan_empty_expected: %lu\n",
+		   mz->window_anchor_scan_empty_expected);
+	seq_printf(m, "    window_anchor_overlap_success: %lu\n",
+		   mz->window_anchor_overlap_success);
+	seq_printf(m, "    window_anchor_overlap_failure: %lu\n",
+		   mz->window_anchor_overlap_failure);
+	seq_printf(m, "    window_anchor_drift_refused: %lu\n",
+		   mz->window_anchor_drift_refused);
+	seq_printf(m, "    window_anchor_repair_success: %lu\n",
+		   mz->window_anchor_repair_success);
+	seq_printf(m, "    window_anchor_repair_failed_internal: %lu\n",
+		   mz->window_anchor_repair_failed_internal);
+	seq_printf(m, "    window_anchor_movable_excluded: %lu\n",
+		   mz->window_anchor_movable_excluded);
+	seq_printf(m, "    window_anchor_movable_only_refused: %lu\n",
+		   mz->window_anchor_movable_only_refused);
+	seq_printf(m, "    window_refresh_anchor_checked: %lu\n",
+		   mz->window_refresh_anchor_checked);
+	seq_printf(m, "    window_refresh_anchor_ok: %lu\n",
+		   mz->window_refresh_anchor_ok);
+	seq_printf(m, "    window_refresh_anchor_refused: %lu\n",
+		   mz->window_refresh_anchor_refused);
+	seq_printf(m, "    window_adopt_anchor_checked: %lu\n",
+		   mz->window_adopt_anchor_checked);
+	seq_printf(m, "    window_adopt_anchor_ok: %lu\n",
+		   mz->window_adopt_anchor_ok);
+	seq_printf(m, "    window_adopt_movable_only_refused: %lu\n",
+		   mz->window_adopt_movable_only_refused);
+	seq_printf(m, "    window_expand_anchor_checked: %lu\n",
+		   mz->window_expand_anchor_checked);
+	seq_printf(m, "    window_expand_anchor_ok: %lu\n",
+		   mz->window_expand_anchor_ok);
+	seq_printf(m, "    window_expand_movable_only_refused: %lu\n",
+		   mz->window_expand_movable_only_refused);
+	seq_printf(m, "    window_shrink_anchor_checked: %lu\n",
+		   mz->window_shrink_anchor_checked);
+	seq_printf(m, "    window_shrink_anchor_ok: %lu\n",
+		   mz->window_shrink_anchor_ok);
+	seq_printf(m, "    window_shrink_anchor_refused: %lu\n",
+		   mz->window_shrink_anchor_refused);
+	seq_printf(m, "    window_normal_shrink_success: %lu\n",
+		   mz->window_normal_shrink_success);
+	seq_printf(m, "    window_normal_shrink_wrong_boundary: %lu\n",
+		   mz->window_normal_shrink_wrong_boundary);
+	seq_printf(m, "    window_normal_shrink_drift_after_shrink: %lu\n",
+		   mz->window_normal_shrink_drift_after_shrink);
+	seq_printf(m, "    window_anchor_generation: %lu\n",
+		   mz->window_anchor_generation);
+	seq_printf(m, "    window_anchor_last_min_pb: %u\n",
+		   mz->window_anchor_last_min_pb);
+	seq_printf(m, "    window_anchor_last_max_pb: %u\n",
+		   mz->window_anchor_last_max_pb);
+	seq_printf(m, "    window_anchor_last_window_left_pb: %u\n",
+		   mz->window_anchor_last_window_left_pb);
+	seq_printf(m, "    window_anchor_last_window_right_pb: %u\n",
+		   mz->window_anchor_last_window_right_pb);
+	seq_printf(m, "    window_anchor_last_count: %lu\n",
+		   mz->window_anchor_last_count);
+	seq_printf(m, "    window_anchor_last_movable_excluded: %lu\n",
+		   mz->window_anchor_last_movable_excluded);
+	seq_printf(m, "    window_anchor_last_empty_reason: %u\n",
+		   mz->window_anchor_last_empty_reason);
 	seq_printf(m, "    migration_dryrun_attempted: %lu\n",
 		   mz->migration_dryrun_attempted);
 	seq_printf(m, "    migration_dryrun_success: %lu\n",
@@ -8039,6 +8121,12 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_eventlog_epoch_reset_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_migration_candidate_scan_once,
 					 madoki_movable_migration_candidate_scan_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_anchor_observe_once,
+					 madoki_anchor_observe_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_anchor_drift_guard_once,
+					 madoki_anchor_drift_guard_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_anchor_movable_only_refusal_once,
+					 madoki_anchor_movable_only_refusal_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_shrink_direct_refusal_once,
 					 madoki_normal_shrink_direct_refusal_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_migration_once,
@@ -8452,6 +8540,15 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("movable_migration_candidate_scan_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_migration_candidate_scan_once_fops);
+		debugfs_create_file("anchor_observe_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_anchor_observe_once_fops);
+		debugfs_create_file("anchor_drift_guard_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_anchor_drift_guard_once_fops);
+		debugfs_create_file("anchor_movable_only_refusal_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_anchor_movable_only_refusal_once_fops);
 		debugfs_create_file("normal_shrink_direct_refusal_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_normal_shrink_direct_refusal_once_fops);
