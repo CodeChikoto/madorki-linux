@@ -6681,6 +6681,79 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 #undef MADOKI_SCHED_BOOL
 #undef MADOKI_SCHED_LONG
 #undef MADOKI_SCHED_COUNTER
+	seq_puts(m, "  movable_pressure:\n");
+#define MADOKI_PRESSURE_COUNTER(_name)					\
+	seq_printf(m, "    " #_name ": %lu\n", mz->_name)
+#define MADOKI_PRESSURE_BOOL(_name)					\
+	seq_printf(m, "    " #_name ": %d\n", mz->_name ? 1 : 0)
+	MADOKI_PRESSURE_COUNTER(pressure_schema_version);
+	MADOKI_PRESSURE_COUNTER(pressure_default_off_confirmed);
+	MADOKI_PRESSURE_COUNTER(pressure_default_off_suppressed);
+	MADOKI_PRESSURE_COUNTER(pressure_default_off_violation);
+	MADOKI_PRESSURE_COUNTER(pressure_pending_signals);
+	MADOKI_PRESSURE_COUNTER(pressure_queued_work);
+	MADOKI_PRESSURE_COUNTER(pressure_inflight_signal);
+	MADOKI_PRESSURE_COUNTER(pressure_final_disabled_confirmed);
+	MADOKI_PRESSURE_COUNTER(pressure_final_no_pending_work);
+	MADOKI_PRESSURE_COUNTER(pressure_epoch);
+	MADOKI_PRESSURE_COUNTER(pressure_epoch_reset_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_epoch_reset_success);
+	MADOKI_PRESSURE_COUNTER(pressure_epoch_reset_preserved_failures);
+	MADOKI_PRESSURE_COUNTER(pressure_quiesce_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_quiesce_success);
+	MADOKI_PRESSURE_COUNTER(pressure_quiesce_timeout);
+	MADOKI_PRESSURE_COUNTER(pressure_signal_observed_total);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_signals);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_would_schedule);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_scheduler_queued);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_migration_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_evac_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_reclassification_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_normal_shrink_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_extent_mutation);
+	MADOKI_PRESSURE_COUNTER(pressure_observe_only_no_mutation_confirmed);
+	MADOKI_PRESSURE_COUNTER(pressure_execute_disabled_suppressed);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_success);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_coalesced);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_deduped);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_rate_limited_expected);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_depth_max);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_overflow);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_queue_failed_internal);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_attempted);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_success);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_expected_refusal);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_no_candidate_expected);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycle_failed_internal);
+	MADOKI_PRESSURE_COUNTER(pressure_scheduler_cycles_after_disable);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_events_written);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_events_dropped);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_overflow_seen);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_bad_run_id);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_bad_sequence);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_missing_required_event);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_summary_mismatch);
+	MADOKI_PRESSURE_COUNTER(pressure_eventlog_signal_complete);
+	MADOKI_PRESSURE_COUNTER(pressure_signal_incomplete);
+	seq_printf(m, "    pressure_next_signal_id: %llu\n",
+		   (unsigned long long)mz->pressure_next_signal_id);
+	seq_printf(m, "    pressure_last_signal_id: %llu\n",
+		   (unsigned long long)mz->pressure_last_signal_id);
+	MADOKI_PRESSURE_COUNTER(pressure_last_stamp);
+	MADOKI_PRESSURE_COUNTER(pressure_last_window_generation);
+	seq_printf(m, "    pressure_last_source_class: %u\n",
+		   mz->pressure_last_source_class);
+	seq_printf(m, "    pressure_last_old_right: %u\n",
+		   mz->pressure_last_old_right);
+	seq_printf(m, "    pressure_last_new_right: %u\n",
+		   mz->pressure_last_new_right);
+	MADOKI_PRESSURE_BOOL(pressure_last_observe_only);
+	MADOKI_PRESSURE_BOOL(pressure_last_execute_mode);
+	MADOKI_PRESSURE_BOOL(pressure_last_would_schedule);
+	MADOKI_PRESSURE_BOOL(pressure_last_queued);
+#undef MADOKI_PRESSURE_BOOL
+#undef MADOKI_PRESSURE_COUNTER
 	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
 		   mz->window_movable_scan_cursor_pfn);
 	seq_puts(m, "  dryrun:\n");
@@ -8018,6 +8091,16 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_movable_scheduler_concurrent_stress_start);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_concurrent_stress_finish_success,
 					 madoki_movable_scheduler_concurrent_stress_finish_success);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_default_off_check_once,
+					 madoki_movable_pressure_default_off_check_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_observe_once,
+					 madoki_movable_pressure_observe_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_no_mutation_check_once,
+					 madoki_movable_pressure_no_mutation_check_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_quiesce,
+					 madoki_movable_pressure_quiesce_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_epoch_reset,
+					 madoki_movable_pressure_epoch_reset_once);
 
 	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -8151,6 +8234,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("movable_scheduler_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_movable_scheduler_enabled);
+	debugfs_create_bool("movable_pressure_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_movable_pressure_enabled);
+	debugfs_create_bool("movable_pressure_observe_only", 0644,
+			    madoki_debug_root,
+			    &madoki_movable_pressure_observe_only);
+	debugfs_create_bool("movable_pressure_execute_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_movable_pressure_execute_enabled);
 	debugfs_create_bool("window_movable_evict_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_movable_evict_enabled);
@@ -8195,6 +8287,15 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_u32("movable_scheduler_retry_budget", 0644,
 			   madoki_debug_root,
 			   &madoki_movable_scheduler_retry_budget);
+	debugfs_create_u32("movable_pressure_max_signals_per_epoch", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_pressure_max_signals_per_epoch);
+	debugfs_create_u32("movable_pressure_max_queue_depth", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_pressure_max_queue_depth);
+	debugfs_create_u32("movable_pressure_min_interval_ms", 0644,
+			   madoki_debug_root,
+			   &madoki_movable_pressure_min_interval_ms);
 	debugfs_create_u32("window_movable_evict_batch_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_batch_pages);
@@ -8439,6 +8540,21 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("movable_scheduler_concurrent_stress_finish_success", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_scheduler_concurrent_stress_finish_success_fops);
+		debugfs_create_file("movable_pressure_default_off_check_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_pressure_default_off_check_once_fops);
+		debugfs_create_file("movable_pressure_observe_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_pressure_observe_once_fops);
+		debugfs_create_file("movable_pressure_no_mutation_check_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_pressure_no_mutation_check_once_fops);
+		debugfs_create_file("movable_pressure_quiesce", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_pressure_quiesce_fops);
+		debugfs_create_file("movable_pressure_epoch_reset", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_movable_pressure_epoch_reset_fops);
 		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
@@ -8456,6 +8572,8 @@ static int __init madoki_debugfs_init(void)
 			    madoki_debug_root, NULL, &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,
 			    &madoki_counters_fops);
+	debugfs_create_file("movable_pressure_state", 0444,
+			    madoki_debug_root, NULL, &madoki_counters_fops);
 	debugfs_create_file("boundary_drain_trace", 0444, madoki_debug_root,
 			    NULL, &madoki_boundary_drain_trace_fops);
 	debugfs_create_file("window_expand_target_inventory", 0444,
