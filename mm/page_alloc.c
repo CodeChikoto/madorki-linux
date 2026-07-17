@@ -3667,6 +3667,34 @@ madoki_anchor_scan_locked(struct zone *zone, struct madoki_zone *mz,
 		anchor->window_overlaps = true;
 }
 
+static bool
+madoki_anchor_range_has_hard_anchor_locked(struct zone *zone,
+					   struct madoki_zone *mz,
+					   unsigned long left,
+					   unsigned long right)
+{
+	u32 start_pb, end_pb, pb;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!mz->nr_pageblocks || left > right)
+		return false;
+
+	start_pb = (u32)min_t(unsigned long, left, mz->nr_pageblocks - 1);
+	end_pb = (u32)min_t(unsigned long, right, mz->nr_pageblocks - 1);
+	for (pb = start_pb; ; pb++) {
+		enum madoki_pageblock_state state;
+
+		if (!madoki_pageblock_state_locked(zone, pb, &state) &&
+		    madoki_pageblock_state_is_hard_anchor(state))
+			return true;
+		if (pb == end_pb)
+			break;
+	}
+
+	return false;
+}
+
 static void madoki_note_unmovable_alloc_attempt(struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
@@ -7555,6 +7583,7 @@ madoki_anchor_prepare_window_bounds_locked(struct zone *zone,
 {
 	struct madoki_anchor_envelope anchor;
 	bool empty_proposal;
+	bool proposal_overlaps;
 
 	lockdep_assert_held(mz->lock);
 
@@ -7576,14 +7605,24 @@ madoki_anchor_prepare_window_bounds_locked(struct zone *zone,
 
 	*left = min_t(unsigned long, *left, mz->nr_pageblocks - 1);
 	*right = min_t(unsigned long, *right, mz->nr_pageblocks - 1);
-	if (*left <= anchor.max_pb && *right >= anchor.min_pb) {
+	proposal_overlaps = *left <= anchor.max_pb && *right >= anchor.min_pb;
+	if (proposal_overlaps &&
+	    madoki_anchor_range_has_hard_anchor_locked(zone, mz, *left, *right)) {
 		madoki_anchor_note_path_ok_locked(mz, path);
 		return true;
+	}
+	if (proposal_overlaps) {
+		mz->window_anchor_overlap_failure++;
+		mz->window_anchor_drift_refused++;
+		mz->window_anchor_movable_only_refused++;
+		madoki_anchor_note_path_refused_locked(mz, path);
+		return false;
 	}
 
 	*left = min_t(unsigned long, *left, anchor.min_pb);
 	*right = max_t(unsigned long, *right, anchor.max_pb);
-	if (*left <= *right && *right < mz->nr_pageblocks) {
+	if (*left <= *right && *right < mz->nr_pageblocks &&
+	    madoki_anchor_range_has_hard_anchor_locked(zone, mz, *left, *right)) {
 		mz->window_anchor_overlap_failure++;
 		mz->window_anchor_repair_success++;
 		madoki_anchor_note_path_ok_locked(mz, path);
@@ -17716,7 +17755,7 @@ static bool madoki_boundary_movable_seed_zone_locked(struct zone *zone,
 {
 	bool old_empty;
 	bool fallback_scan = false;
-	u32 old_left, old_right;
+	u32 old_left, old_right, proposal_left;
 	u32 scan_start;
 	u32 right_pb;
 
@@ -17758,8 +17797,27 @@ retry:
 		if (!madoki_73k_boundary_movable_source_ok(&right_state))
 			continue;
 
-		madoki_set_window_bounds_locked(zone, mz, left_pb, right_pb);
+		if (!old_empty) {
+			if (right_pb <= old_left)
+				continue;
+			proposal_left = old_left;
+		} else {
+			proposal_left = left_pb;
+		}
+		if (!madoki_set_window_bounds_locked(zone, mz, proposal_left,
+						    right_pb))
+			continue;
 		madoki_boundary_pending_exact_clear_locked(mz);
+		if (mz->window_empty || mz->window_left_pb != proposal_left ||
+		    mz->window_right_pb != right_pb) {
+			if (old_empty)
+				madoki_window_reset_locked(mz);
+			else
+				madoki_set_window_bounds_locked(zone, mz,
+								old_left,
+								old_right);
+			continue;
+		}
 		mz->window_shrink_last_released_pb = U32_MAX;
 		madoki_pageblock_guard_reprotect_one_locked(zone, mz, left_pb,
 							    false);
@@ -17803,7 +17861,7 @@ static bool madoki_73r_movable_seed_three_zone_locked(struct zone *zone,
 {
 	bool old_empty;
 	bool fallback_scan = false;
-	u32 old_left, old_right;
+	u32 old_left, old_right, proposal_left;
 	u32 scan_start;
 	u32 right_pb;
 
@@ -17850,10 +17908,29 @@ retry:
 		if (madoki_73r_pb_metadata_or_supply_locked(zone, mz, right_pb))
 			continue;
 
-		madoki_set_window_bounds_locked(zone, mz, left_pb, right_pb);
+		if (!old_empty) {
+			if (right_pb <= old_left)
+				continue;
+			proposal_left = old_left;
+		} else {
+			proposal_left = left_pb;
+		}
+		if (!madoki_set_window_bounds_locked(zone, mz, proposal_left,
+						    right_pb))
+			continue;
 		madoki_boundary_pending_exact_clear_locked(mz);
+		if (mz->window_empty || mz->window_left_pb != proposal_left ||
+		    mz->window_right_pb != right_pb) {
+			if (old_empty)
+				madoki_window_reset_locked(mz);
+			else
+				madoki_set_window_bounds_locked(zone, mz,
+								old_left, old_right);
+			continue;
+		}
 		mz->window_shrink_last_released_pb = U32_MAX;
-		madoki_pageblock_guard_reprotect_one_locked(zone, mz, left_pb, false);
+		madoki_pageblock_guard_reprotect_one_locked(zone, mz, left_pb,
+							    false);
 		madoki_count_window_metadata_locked(zone, mz, &blocks, &extents);
 		if (!blocks || !extents ||
 		    madoki_73k_pb_has_madoki_coverage_locked(zone, mid_pb) ||
@@ -25439,9 +25516,13 @@ retry:
 								 &second_scan))
 			continue;
 
-		madoki_set_window_bounds_locked(zone, mz, anchor_pb,
-						anchor_pb);
+		if (!madoki_set_window_bounds_locked(zone, mz, anchor_pb,
+						    anchor_pb))
+			continue;
 		madoki_boundary_pending_exact_clear_locked(mz);
+		if (mz->window_empty || mz->window_left_pb != anchor_pb ||
+		    mz->window_right_pb != anchor_pb)
+			continue;
 		madoki_pageblock_guard_reprotect_one_locked(zone, mz,
 							    anchor_pb, false);
 		madoki_count_window_metadata_locked(zone, mz, &blocks_before,
@@ -25525,9 +25606,13 @@ madoki_test_seed_expand_right_zone_locked(struct zone *zone,
 							     &scan))
 			continue;
 
-		madoki_set_window_bounds_locked(zone, mz, target_pb - 1,
-						target_pb - 1);
+		if (!madoki_set_window_bounds_locked(zone, mz, target_pb - 1,
+						    target_pb - 1))
+			continue;
 		madoki_boundary_pending_exact_clear_locked(mz);
+		if (mz->window_empty || mz->window_left_pb != target_pb - 1 ||
+		    mz->window_right_pb != target_pb - 1)
+			continue;
 		madoki_pageblock_pfn_range(mz, target_pb, &start_pfn,
 					   &end_pfn);
 		mz->test_seed_expand_right_success++;
@@ -26005,7 +26090,7 @@ out_unlock:
 static bool madoki_anchor_drift_guard_zone(struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
-	struct madoki_anchor_envelope anchor;
+	unsigned long left = 1, right = 0;
 	unsigned long flags;
 	bool refused = false;
 
@@ -26013,16 +26098,10 @@ static bool madoki_anchor_drift_guard_zone(struct zone *zone)
 	if (!mz->initialized || !mz->nr_pageblocks)
 		goto out_unlock;
 
-	madoki_anchor_scan_locked(zone, mz, &anchor);
-	madoki_anchor_record_locked(mz, &anchor, false);
-	if (!anchor.has_anchor)
-		goto out_unlock;
-
-	if (anchor.min_pb > 0 || anchor.max_pb < mz->nr_pageblocks - 1) {
-		mz->window_anchor_overlap_failure++;
-		mz->window_anchor_drift_refused++;
+	/* Exercise the pre-publication empty/disjoint refusal path. */
+	if (!madoki_anchor_prepare_window_bounds_locked(zone, mz,
+			MADOKI_ANCHOR_PATH_GENERIC, &left, &right))
 		refused = true;
-	}
 
 out_unlock:
 	spin_unlock_irqrestore(mz->lock, flags);
