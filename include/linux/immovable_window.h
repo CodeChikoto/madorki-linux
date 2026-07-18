@@ -3675,6 +3675,56 @@ struct madoki_zone {
 	/* #73S: non-MOVABLE free-list migratetypes rejected as retry targets. */
 	unsigned long window_movable_alloc_internal_failure;
 	/* #73S: internal movable-allocation hygiene failures. */
+	unsigned long cache_validation_epoch;
+	/* #73Y: current movable cache validation epoch for window bounds. */
+	unsigned long cache_validation_epoch_bumps;
+	/* #73Y: accepted window publications that changed the cache epoch. */
+	unsigned long cache_validation_default_off_confirmed;
+	/* #73Y: cache coherence validation confirmed disabled by default. */
+	unsigned long cache_validation_enable_attempted;
+	/* #73Y: explicit cache validation enable attempts. */
+	unsigned long cache_validation_enable_success;
+	/* #73Y: explicit cache validation enable successes. */
+	unsigned long cache_validation_disable_attempted;
+	/* #73Y: explicit cache validation disable attempts. */
+	unsigned long cache_validation_disable_success;
+	/* #73Y: explicit cache validation disable successes. */
+	unsigned long cache_validation_probe_attempted;
+	/* #73Y: deterministic cache-transition probes attempted. */
+	unsigned long cache_validation_probe_success;
+	/* #73Y: deterministic cache-transition probes completed. */
+	unsigned long cache_validation_expected_no_candidate;
+	/* #73Y: probes with source-visible absent candidates. */
+	unsigned long cache_validation_internal_failure;
+	/* #73Y: internal cache-coherence validation failures. */
+	unsigned long cache_pcp_existing_checked;
+	/* #73Y: existing PCP entries checked against current window. */
+	unsigned long cache_pcp_refill_checked;
+	/* #73Y: PCP refill entries checked against current window. */
+	unsigned long cache_bulk_checked;
+	/* #73Y: exported/bulk-style movable entries checked. */
+	unsigned long cache_direct_checked;
+	/* #73Y: direct buddy movable returns observed at handoff. */
+	unsigned long cache_fallback_checked;
+	/* #73Y: fallback movable returns observed at handoff. */
+	unsigned long cache_inside_candidate_seen;
+	/* #73Y: strict-mode candidates overlapping the current window. */
+	unsigned long cache_inside_blocked;
+	/* #73Y: strict-mode inside-window candidates rejected. */
+	unsigned long cache_outside_retry_success;
+	/* #73Y: outside-window replacement after strict rejection. */
+	unsigned long cache_expected_no_outside;
+	/* #73Y: bounded retry found no outside replacement. */
+	unsigned long cache_strict_inside_returned;
+	/* #73Y: strict-mode inside-window movable pages returned to caller. */
+	unsigned long cache_free_to_pcp_checked;
+	/* #73Y: movable free-to-PCP entries checked against current window. */
+	unsigned long cache_free_to_pcp_inside;
+	/* #73Y: movable free-to-PCP entries inside current window. */
+	unsigned long cache_stale_generation_seen;
+	/* #73Y: stale cache generation observed at validation handoff. */
+	unsigned long cache_stale_generation_refused;
+	/* #73Y: stale cache generation rejected/retried. */
 	bool window_expand_boundary_reprotect_pending;
 	/* #71C6: transient marker for boundary expansion re-protect reach. */
 	u32 last_expand_pageblocks;

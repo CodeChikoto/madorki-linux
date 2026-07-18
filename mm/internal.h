@@ -93,6 +93,7 @@ extern bool madoki_window_expand_boundary_thp_drain_enabled;
 extern bool madoki_window_movable_exclude_enabled;
 extern bool madoki_window_pageblock_guard_enabled;
 extern bool madoki_hygiene_enabled;
+extern bool madoki_cache_coherent_enabled;
 extern bool madoki_movable_scheduler_enabled;
 extern bool madoki_movable_pressure_enabled;
 extern bool madoki_movable_pressure_observe_only;
@@ -206,6 +207,10 @@ int madoki_hygiene_eventlog_summary_once(void);
 int madoki_hygiene_refusal_internal_split_once(void);
 int madoki_hygiene_concurrent_stress_start(void);
 int madoki_hygiene_concurrent_stress_finish_success(void);
+int madoki_cache_validation_default_off_check_once(void);
+int madoki_cache_validation_enable_once(void);
+int madoki_cache_validation_disable_once(void);
+int madoki_cache_pcp_transition_probe_once(void);
 int madoki_movable_scheduler_default_off_check_once(void);
 int madoki_movable_scheduler_enable_once(void);
 int madoki_movable_scheduler_disable_once(void);
@@ -688,6 +693,26 @@ static inline int madoki_hygiene_concurrent_stress_start(void)
 }
 
 static inline int madoki_hygiene_concurrent_stress_finish_success(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_cache_validation_default_off_check_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_cache_validation_enable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_cache_validation_disable_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_cache_pcp_transition_probe_once(void)
 {
 	return -EOPNOTSUPP;
 }

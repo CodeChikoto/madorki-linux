@@ -6434,6 +6434,56 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_alloc_wrong_migratetype_rejected);
 	seq_printf(m, "    window_movable_alloc_internal_failure: %lu\n",
 		   mz->window_movable_alloc_internal_failure);
+	seq_printf(m, "    cache_validation_epoch: %lu\n",
+		   mz->cache_validation_epoch);
+	seq_printf(m, "    cache_validation_epoch_bumps: %lu\n",
+		   mz->cache_validation_epoch_bumps);
+	seq_printf(m, "    cache_validation_default_off_confirmed: %lu\n",
+		   mz->cache_validation_default_off_confirmed);
+	seq_printf(m, "    cache_validation_enable_attempted: %lu\n",
+		   mz->cache_validation_enable_attempted);
+	seq_printf(m, "    cache_validation_enable_success: %lu\n",
+		   mz->cache_validation_enable_success);
+	seq_printf(m, "    cache_validation_disable_attempted: %lu\n",
+		   mz->cache_validation_disable_attempted);
+	seq_printf(m, "    cache_validation_disable_success: %lu\n",
+		   mz->cache_validation_disable_success);
+	seq_printf(m, "    cache_validation_probe_attempted: %lu\n",
+		   mz->cache_validation_probe_attempted);
+	seq_printf(m, "    cache_validation_probe_success: %lu\n",
+		   mz->cache_validation_probe_success);
+	seq_printf(m, "    cache_validation_expected_no_candidate: %lu\n",
+		   mz->cache_validation_expected_no_candidate);
+	seq_printf(m, "    cache_validation_internal_failure: %lu\n",
+		   mz->cache_validation_internal_failure);
+	seq_printf(m, "    cache_pcp_existing_checked: %lu\n",
+		   mz->cache_pcp_existing_checked);
+	seq_printf(m, "    cache_pcp_refill_checked: %lu\n",
+		   mz->cache_pcp_refill_checked);
+	seq_printf(m, "    cache_bulk_checked: %lu\n",
+		   mz->cache_bulk_checked);
+	seq_printf(m, "    cache_direct_checked: %lu\n",
+		   mz->cache_direct_checked);
+	seq_printf(m, "    cache_fallback_checked: %lu\n",
+		   mz->cache_fallback_checked);
+	seq_printf(m, "    cache_inside_candidate_seen: %lu\n",
+		   mz->cache_inside_candidate_seen);
+	seq_printf(m, "    cache_inside_blocked: %lu\n",
+		   mz->cache_inside_blocked);
+	seq_printf(m, "    cache_outside_retry_success: %lu\n",
+		   mz->cache_outside_retry_success);
+	seq_printf(m, "    cache_expected_no_outside: %lu\n",
+		   mz->cache_expected_no_outside);
+	seq_printf(m, "    cache_strict_inside_returned: %lu\n",
+		   mz->cache_strict_inside_returned);
+	seq_printf(m, "    cache_free_to_pcp_checked: %lu\n",
+		   mz->cache_free_to_pcp_checked);
+	seq_printf(m, "    cache_free_to_pcp_inside: %lu\n",
+		   mz->cache_free_to_pcp_inside);
+	seq_printf(m, "    cache_stale_generation_seen: %lu\n",
+		   mz->cache_stale_generation_seen);
+	seq_printf(m, "    cache_stale_generation_refused: %lu\n",
+		   mz->cache_stale_generation_refused);
 	seq_puts(m, "  evac:\n");
 	seq_printf(m, "    boundary_evac_attempt: %lu\n",
 		   mz->boundary_evac_attempt);
@@ -8278,10 +8328,18 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_hygiene_refusal_internal_split_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_start,
 					 madoki_hygiene_concurrent_stress_start);
-	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_finish_success,
-					 madoki_hygiene_concurrent_stress_finish_success);
-	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
-					 madoki_movable_scheduler_default_off_check_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_hygiene_concurrent_stress_finish_success,
+						 madoki_hygiene_concurrent_stress_finish_success);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_cache_validation_default_off_check_once,
+						 madoki_cache_validation_default_off_check_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_cache_validation_enable_once,
+						 madoki_cache_validation_enable_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_cache_validation_disable_once,
+						 madoki_cache_validation_disable_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_cache_pcp_transition_probe_once,
+						 madoki_cache_pcp_transition_probe_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
+						 madoki_movable_scheduler_default_off_check_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_enable_once,
 					 madoki_movable_scheduler_enable_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_disable_once,
@@ -8442,6 +8500,8 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_window_pageblock_guard_enabled);
 	debugfs_create_bool("hygiene_enabled", 0644, madoki_debug_root,
 			    &madoki_hygiene_enabled);
+	debugfs_create_bool("cache_coherent_enabled", 0644, madoki_debug_root,
+			    &madoki_cache_coherent_enabled);
 	debugfs_create_bool("movable_scheduler_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_movable_scheduler_enabled);
@@ -8739,6 +8799,18 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("hygiene_concurrent_stress_finish_success", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_hygiene_concurrent_stress_finish_success_fops);
+		debugfs_create_file("cache_validation_default_off_check_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_cache_validation_default_off_check_once_fops);
+		debugfs_create_file("cache_validation_enable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_cache_validation_enable_once_fops);
+		debugfs_create_file("cache_validation_disable_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_cache_validation_disable_once_fops);
+		debugfs_create_file("cache_pcp_transition_probe_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_cache_pcp_transition_probe_once_fops);
 		debugfs_create_file("movable_scheduler_default_off_check_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_scheduler_default_off_check_once_fops);
