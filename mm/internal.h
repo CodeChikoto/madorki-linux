@@ -146,6 +146,8 @@ int madoki_movable_exclusion_scan_once(void);
 int madoki_anchor_observe_once(void);
 int madoki_anchor_drift_guard_once(void);
 int madoki_anchor_movable_only_refusal_once(void);
+int madoki_adopt_movable_only_refusal_once(void);
+int madoki_expand_movable_only_refusal_once(void);
 int madoki_migration_dryrun_once(void);
 int madoki_boundary_movable_seed_once(void);
 int madoki_boundary_real_migration_once(void);
@@ -384,6 +386,16 @@ static inline int madoki_anchor_drift_guard_once(void)
 }
 
 static inline int madoki_anchor_movable_only_refusal_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_adopt_movable_only_refusal_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_expand_movable_only_refusal_once(void)
 {
 	return -EOPNOTSUPP;
 }

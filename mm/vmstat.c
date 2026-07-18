@@ -4957,12 +4957,16 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_adopt_anchor_checked);
 	seq_printf(m, "    window_adopt_anchor_ok: %lu\n",
 		   mz->window_adopt_anchor_ok);
+	seq_printf(m, "    window_adopt_anchor_refused: %lu\n",
+		   mz->window_adopt_anchor_refused);
 	seq_printf(m, "    window_adopt_movable_only_refused: %lu\n",
 		   mz->window_adopt_movable_only_refused);
 	seq_printf(m, "    window_expand_anchor_checked: %lu\n",
 		   mz->window_expand_anchor_checked);
 	seq_printf(m, "    window_expand_anchor_ok: %lu\n",
 		   mz->window_expand_anchor_ok);
+	seq_printf(m, "    window_expand_anchor_refused: %lu\n",
+		   mz->window_expand_anchor_refused);
 	seq_printf(m, "    window_expand_movable_only_refused: %lu\n",
 		   mz->window_expand_movable_only_refused);
 	seq_printf(m, "    window_shrink_anchor_checked: %lu\n",
@@ -8127,6 +8131,10 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_anchor_drift_guard_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_anchor_movable_only_refusal_once,
 					 madoki_anchor_movable_only_refusal_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_adopt_movable_only_refusal_once,
+					 madoki_adopt_movable_only_refusal_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_expand_movable_only_refusal_once,
+					 madoki_expand_movable_only_refusal_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_normal_shrink_direct_refusal_once,
 					 madoki_normal_shrink_direct_refusal_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_migration_once,
@@ -8549,6 +8557,12 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("anchor_movable_only_refusal_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_anchor_movable_only_refusal_once_fops);
+		debugfs_create_file("adopt_movable_only_refusal_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_adopt_movable_only_refusal_once_fops);
+		debugfs_create_file("expand_movable_only_refusal_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_expand_movable_only_refusal_once_fops);
 		debugfs_create_file("normal_shrink_direct_refusal_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_normal_shrink_direct_refusal_once_fops);

@@ -1496,9 +1496,11 @@ static void madoki_73j_validation_counters_reset_locked(struct madoki_zone *mz)
 	mz->window_refresh_anchor_refused = 0;
 	mz->window_adopt_anchor_checked = 0;
 	mz->window_adopt_anchor_ok = 0;
+	mz->window_adopt_anchor_refused = 0;
 	mz->window_adopt_movable_only_refused = 0;
 	mz->window_expand_anchor_checked = 0;
 	mz->window_expand_anchor_ok = 0;
+	mz->window_expand_anchor_refused = 0;
 	mz->window_expand_movable_only_refused = 0;
 	mz->window_shrink_anchor_checked = 0;
 	mz->window_shrink_anchor_ok = 0;
@@ -7560,9 +7562,11 @@ madoki_anchor_note_path_refused_locked(struct madoki_zone *mz,
 		mz->window_refresh_anchor_refused++;
 		break;
 	case MADOKI_ANCHOR_PATH_ADOPT:
+		mz->window_adopt_anchor_refused++;
 		mz->window_adopt_movable_only_refused++;
 		break;
 	case MADOKI_ANCHOR_PATH_EXPAND:
+		mz->window_expand_anchor_refused++;
 		mz->window_expand_movable_only_refused++;
 		break;
 	case MADOKI_ANCHOR_PATH_SHRINK:
@@ -24984,16 +24988,20 @@ madoki_window_internal_refresh_zone(struct zone *zone,
 		return 0;
 	}
 	madoki_anchor_note_path_checked_locked(mz, MADOKI_ANCHOR_PATH_REFRESH);
+	madoki_anchor_note_path_checked_locked(mz, MADOKI_ANCHOR_PATH_ADOPT);
 	madoki_anchor_scan_locked(zone, mz, &anchor);
 	madoki_anchor_record_locked(mz, &anchor, false);
 	if (anchor.has_anchor && !anchor.window_overlaps) {
 		mz->window_anchor_drift_refused++;
 		madoki_anchor_note_path_refused_locked(mz,
 						       MADOKI_ANCHOR_PATH_REFRESH);
+		madoki_anchor_note_path_refused_locked(mz,
+						       MADOKI_ANCHOR_PATH_ADOPT);
 		spin_unlock_irqrestore(mz->lock, flags);
 		return 0;
 	}
 	madoki_anchor_note_path_ok_locked(mz, MADOKI_ANCHOR_PATH_REFRESH);
+	madoki_anchor_note_path_ok_locked(mz, MADOKI_ANCHOR_PATH_ADOPT);
 
 	left_pb = mz->window_left_pb;
 	right_pb = mz->window_right_pb;
@@ -26231,6 +26239,97 @@ out_unlock:
 int madoki_anchor_movable_only_refusal_once(void)
 {
 	return madoki_movable_exclusion_scan_once();
+}
+
+static bool
+madoki_anchor_path_movable_only_refusal_zone(struct zone *zone,
+					     enum madoki_window_anchor_path path)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct madoki_anchor_envelope anchor;
+	unsigned long flags;
+	u32 pb, start_pb, end_pb;
+	bool refused = false;
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized || !mz->nr_pageblocks) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return false;
+	}
+	madoki_anchor_scan_locked(zone, mz, &anchor);
+	if (!anchor.has_anchor || anchor.min_pb == U32_MAX) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return false;
+	}
+	start_pb = min_t(u32, anchor.min_pb, mz->nr_pageblocks - 1);
+	end_pb = min_t(u32, anchor.max_pb, mz->nr_pageblocks - 1);
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	for (pb = start_pb; pb <= end_pb; pb++) {
+		struct madoki_boundary_prepare_state state;
+		unsigned long unknown;
+		unsigned long left = pb, right = pb;
+		bool movable_only;
+
+		madoki_boundary_prepare_scan_state(zone, mz, pb, &state);
+		unknown = madoki_73j_unknown_pages(&state);
+		movable_only = state.migratetype == MIGRATE_MOVABLE &&
+			       state.movable_pages &&
+			       !state.unmovable_pages &&
+			       !unknown;
+		if (!movable_only)
+			continue;
+
+		spin_lock_irqsave(mz->lock, flags);
+		refused = !madoki_anchor_prepare_window_bounds_locked(zone, mz,
+				path, &left, &right);
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (refused)
+			return true;
+	}
+
+	return false;
+}
+
+static int
+madoki_anchor_path_movable_only_refusal_once(enum madoki_window_anchor_path path)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			if (!madoki_managed_zone(zone))
+				continue;
+			if (madoki_anchor_path_movable_only_refusal_zone(zone,
+									path)) {
+				ret = 0;
+				goto out_unlock;
+			}
+			if (ret == -ENOENT)
+				ret = -ENODATA;
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&madoki_window_movable_evict_mutex);
+	return ret;
+}
+
+int madoki_adopt_movable_only_refusal_once(void)
+{
+	return madoki_anchor_path_movable_only_refusal_once(
+		MADOKI_ANCHOR_PATH_ADOPT);
+}
+
+int madoki_expand_movable_only_refusal_once(void)
+{
+	return madoki_anchor_path_movable_only_refusal_once(
+		MADOKI_ANCHOR_PATH_EXPAND);
 }
 
 int madoki_migration_dryrun_once(void)

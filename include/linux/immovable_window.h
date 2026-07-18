@@ -2132,12 +2132,16 @@ struct madoki_zone {
 	/* #73V: internal adopt paths checked anchor invariants. */
 	unsigned long window_adopt_anchor_ok;
 	/* #73V: internal adopt paths kept anchor invariants. */
+	unsigned long window_adopt_anchor_refused;
+	/* #73W: internal adopt paths refused anchor drift. */
 	unsigned long window_adopt_movable_only_refused;
 	/* #73V: internal adopt refused movable-only evidence. */
 	unsigned long window_expand_anchor_checked;
 	/* #73V: expansion paths checked anchor invariants. */
 	unsigned long window_expand_anchor_ok;
 	/* #73V: expansion paths kept anchor invariants. */
+	unsigned long window_expand_anchor_refused;
+	/* #73W: expansion paths refused anchor drift. */
 	unsigned long window_expand_movable_only_refused;
 	/* #73V: expansion refused movable-only evidence. */
 	unsigned long window_shrink_anchor_checked;
