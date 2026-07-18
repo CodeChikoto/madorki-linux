@@ -1975,6 +1975,40 @@ struct madoki_zone {
 	/* #73I: second seeded append target had a contained MOVABLE buddy. */
 	unsigned long test_seed_append_right_two_targets;
 	/* #73I: seed installed two consecutive clean right targets. */
+	unsigned long freshstate_setup_attempted;
+	/* #73X: bounded fresh-state setup attempts. */
+	unsigned long freshstate_setup_success;
+	/* #73X: fresh-state setup installations. */
+	unsigned long freshstate_setup_expected_no_candidate;
+	/* #73X: fresh-state setup attempts with no suitable live-movable target. */
+	unsigned long freshstate_setup_internal_failure;
+	/* #73X: fresh-state setup invariant failures. */
+	unsigned long freshstate_setup_epoch;
+	/* #73X: fresh-state setup sequence number. */
+	u32 freshstate_setup_anchor_pb;
+	/* #73X: hard-anchor pageblock installed as the active window. */
+	u32 freshstate_setup_target_pb;
+	/* #73X: live MOVABLE pageblock immediately right of the anchor. */
+	u32 freshstate_setup_window_left_pb;
+	/* #73X: setup window left pageblock. */
+	u32 freshstate_setup_window_right_pb;
+	/* #73X: setup window right pageblock. */
+	unsigned long freshstate_setup_target_start_pfn;
+	/* #73X: selected live-movable target start PFN. */
+	unsigned long freshstate_setup_target_end_pfn;
+	/* #73X: selected live-movable target end PFN. */
+	unsigned long freshstate_setup_target_movable_pages;
+	/* #73X: movable pages present in the selected target. */
+	unsigned long freshstate_setup_target_free_pages;
+	/* #73X: free pages present in the selected target. */
+	unsigned long freshstate_setup_blocks_before;
+	/* #73X: metadata pageblocks in the installed anchor window. */
+	unsigned long freshstate_setup_extents_before;
+	/* #73X: metadata extents in the installed anchor window. */
+	unsigned long freshstate_setup_anchor_overlap;
+	/* #73X: installed window overlaps the hard-anchor envelope. */
+	unsigned long freshstate_setup_anchor_contained;
+	/* #73X: installed window contains the hard-anchor envelope. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;

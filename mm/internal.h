@@ -220,6 +220,7 @@ int madoki_movable_pressure_observe_once(void);
 int madoki_movable_pressure_no_mutation_check_once(void);
 int madoki_movable_pressure_quiesce_once(void);
 int madoki_movable_pressure_epoch_reset_once(void);
+int madoki_freshstate_setup_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
@@ -756,6 +757,11 @@ static inline int madoki_movable_pressure_quiesce_once(void)
 }
 
 static inline int madoki_movable_pressure_epoch_reset_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_freshstate_setup_once(void)
 {
 	return -EOPNOTSUPP;
 }

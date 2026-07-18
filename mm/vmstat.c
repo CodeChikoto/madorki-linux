@@ -2868,6 +2868,25 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_append_right_second_has_contained_buddy,
 		   mz->test_seed_append_right_two_targets);
 	seq_printf(m,
+		   "  freshstate_setup: attempted=%lu success=%lu expected_no_candidate=%lu internal_failure=%lu epoch=%lu window=[%u,%u] anchor_pb=%u target_pb=%u target_pfn=[%lu,%lu) movable_pages=%lu free_pages=%lu blocks_before=%lu extents_before=%lu anchor_overlap=%lu anchor_contained=%lu\n",
+		   mz->freshstate_setup_attempted,
+		   mz->freshstate_setup_success,
+		   mz->freshstate_setup_expected_no_candidate,
+		   mz->freshstate_setup_internal_failure,
+		   mz->freshstate_setup_epoch,
+		   mz->freshstate_setup_window_left_pb,
+		   mz->freshstate_setup_window_right_pb,
+		   mz->freshstate_setup_anchor_pb,
+		   mz->freshstate_setup_target_pb,
+		   mz->freshstate_setup_target_start_pfn,
+		   mz->freshstate_setup_target_end_pfn,
+		   mz->freshstate_setup_target_movable_pages,
+		   mz->freshstate_setup_target_free_pages,
+		   mz->freshstate_setup_blocks_before,
+		   mz->freshstate_setup_extents_before,
+		   mz->freshstate_setup_anchor_overlap,
+		   mz->freshstate_setup_anchor_contained);
+	seq_printf(m,
 		   "  last_expand_selected: target_pb=%u target_pfn=[%lu,%lu) requested_order=%u selected_order=%u buddy_order=%u buddy_pb=[%u,%u] selected_pb=[%u,%u] selected_pfn=[%lu,%lu) right_before=%u right_after=%u alloc_pfn=%lu alloc_in_target=%u event_seq=%lu trigger_phase=%u workload_success=%lu debug_success=%lu\n",
 		   mz->window_expand_last_target_pb,
 		   mz->window_expand_last_target_start_pfn,
@@ -4785,6 +4804,40 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_append_right_second_has_contained_buddy);
 	seq_printf(m, "    test_seed_append_right_two_targets: %lu\n",
 		   mz->test_seed_append_right_two_targets);
+	seq_printf(m, "    freshstate_setup_attempted: %lu\n",
+		   mz->freshstate_setup_attempted);
+	seq_printf(m, "    freshstate_setup_success: %lu\n",
+		   mz->freshstate_setup_success);
+	seq_printf(m, "    freshstate_setup_expected_no_candidate: %lu\n",
+		   mz->freshstate_setup_expected_no_candidate);
+	seq_printf(m, "    freshstate_setup_internal_failure: %lu\n",
+		   mz->freshstate_setup_internal_failure);
+	seq_printf(m, "    freshstate_setup_epoch: %lu\n",
+		   mz->freshstate_setup_epoch);
+	seq_printf(m, "    freshstate_setup_anchor_pb: %u\n",
+		   mz->freshstate_setup_anchor_pb);
+	seq_printf(m, "    freshstate_setup_target_pb: %u\n",
+		   mz->freshstate_setup_target_pb);
+	seq_printf(m, "    freshstate_setup_window_left_pb: %u\n",
+		   mz->freshstate_setup_window_left_pb);
+	seq_printf(m, "    freshstate_setup_window_right_pb: %u\n",
+		   mz->freshstate_setup_window_right_pb);
+	seq_printf(m, "    freshstate_setup_target_start_pfn: %lu\n",
+		   mz->freshstate_setup_target_start_pfn);
+	seq_printf(m, "    freshstate_setup_target_end_pfn: %lu\n",
+		   mz->freshstate_setup_target_end_pfn);
+	seq_printf(m, "    freshstate_setup_target_movable_pages: %lu\n",
+		   mz->freshstate_setup_target_movable_pages);
+	seq_printf(m, "    freshstate_setup_target_free_pages: %lu\n",
+		   mz->freshstate_setup_target_free_pages);
+	seq_printf(m, "    freshstate_setup_blocks_before: %lu\n",
+		   mz->freshstate_setup_blocks_before);
+	seq_printf(m, "    freshstate_setup_extents_before: %lu\n",
+		   mz->freshstate_setup_extents_before);
+	seq_printf(m, "    freshstate_setup_anchor_overlap: %lu\n",
+		   mz->freshstate_setup_anchor_overlap);
+	seq_printf(m, "    freshstate_setup_anchor_contained: %lu\n",
+		   mz->freshstate_setup_anchor_contained);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -8217,6 +8270,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_movable_pressure_quiesce_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_epoch_reset,
 					 madoki_movable_pressure_epoch_reset_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_freshstate_setup_once,
+					 madoki_freshstate_setup_once);
 
 	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -8686,6 +8741,9 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("movable_pressure_epoch_reset", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_pressure_epoch_reset_fops);
+		debugfs_create_file("freshstate_setup_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_freshstate_setup_once_fops);
 		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,
