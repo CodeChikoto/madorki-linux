@@ -2882,6 +2882,18 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->freshstate_setup_extents_before = 0;
 	mz->freshstate_setup_anchor_overlap = 0;
 	mz->freshstate_setup_anchor_contained = 0;
+	mz->freshstate_expand_chain_attempted = 0;
+	mz->freshstate_expand_chain_setup_calls = 0;
+	mz->freshstate_expand_chain_success = 0;
+	mz->freshstate_expand_chain_prepare_calls = 0;
+	mz->freshstate_expand_chain_drain_calls = 0;
+	mz->freshstate_expand_chain_consume_calls = 0;
+	mz->freshstate_expand_chain_no_pending = 0;
+	mz->freshstate_expand_chain_lost_pending = 0;
+	mz->freshstate_expand_chain_success_before = 0;
+	mz->freshstate_expand_chain_success_after = 0;
+	mz->freshstate_expand_chain_window_right_before = U32_MAX;
+	mz->freshstate_expand_chain_window_right_after = U32_MAX;
 	mz->window_expand_boundary_residual_free = 0;
 	mz->window_expand_boundary_residual_movable_lru_base = 0;
 	mz->window_expand_boundary_residual_lru_dirty_writeback = 0;
@@ -26737,6 +26749,177 @@ found:
 
 	if (page)
 		__free_pages(page, pageblock_order);
+
+	return 0;
+}
+
+#define MADOKI_FRESHSTATE_EXPAND_CHAIN_MAX_DRAINS 12
+
+static void
+madoki_freshstate_expand_chain_snapshot(unsigned long *success_after_prepare,
+					bool *pending_exact,
+					u32 *window_right)
+{
+	pg_data_t *pgdat;
+
+	*success_after_prepare = 0;
+	*pending_exact = false;
+	*window_right = U32_MAX;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			*success_after_prepare +=
+				mz->window_expand_success_after_prepare;
+			if (mz->window_expand_boundary_pending_exact.valid)
+				*pending_exact = true;
+			if (*window_right == U32_MAX && !mz->window_empty)
+				*window_right = mz->window_right_pb;
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+		}
+	}
+}
+
+static void
+madoki_freshstate_expand_chain_record(unsigned long success_before,
+				      unsigned long success_after,
+				      bool pending_before_consume,
+				      u32 right_before, u32 right_after,
+				      unsigned int setup_calls,
+				      unsigned int prepare_calls,
+				      unsigned int drain_calls,
+				      unsigned int consume_calls)
+{
+	bool success = success_after > success_before &&
+		       right_after != U32_MAX && right_after > right_before;
+	pg_data_t *pgdat;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			mz->freshstate_expand_chain_attempted++;
+			mz->freshstate_expand_chain_setup_calls += setup_calls;
+			mz->freshstate_expand_chain_prepare_calls +=
+				prepare_calls;
+			mz->freshstate_expand_chain_drain_calls += drain_calls;
+			mz->freshstate_expand_chain_consume_calls +=
+				consume_calls;
+			mz->freshstate_expand_chain_success_before =
+				success_before;
+			mz->freshstate_expand_chain_success_after =
+				success_after;
+			mz->freshstate_expand_chain_window_right_before =
+				right_before;
+			mz->freshstate_expand_chain_window_right_after =
+				right_after;
+			if (success)
+				mz->freshstate_expand_chain_success++;
+			else if (pending_before_consume)
+				mz->freshstate_expand_chain_lost_pending++;
+			else
+				mz->freshstate_expand_chain_no_pending++;
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+		}
+	}
+}
+
+int madoki_freshstate_expand_chain_once(void)
+{
+	bool old_evict_enabled;
+	bool old_dryrun;
+	bool old_prepare_enabled;
+	bool old_drain_enabled;
+	bool old_thp_drain_enabled;
+	bool old_expand_enabled;
+	unsigned long success_before, success_after;
+	bool pending, pending_before_consume;
+	u32 right_before, right_after;
+	unsigned int setup_calls = 0;
+	unsigned int prepare_calls = 0;
+	unsigned int drain_calls = 0;
+	unsigned int consume_calls = 0;
+	unsigned int i;
+
+	old_evict_enabled = READ_ONCE(madoki_window_movable_evict_enabled);
+	old_dryrun = READ_ONCE(madoki_window_movable_evict_dryrun);
+	old_prepare_enabled =
+		READ_ONCE(madoki_window_expand_boundary_prepare_enabled);
+	old_drain_enabled =
+		READ_ONCE(madoki_window_expand_boundary_drain_enabled);
+	old_thp_drain_enabled =
+		READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled);
+	old_expand_enabled = READ_ONCE(madoki_window_expand_enabled);
+
+	WRITE_ONCE(madoki_window_movable_evict_enabled, true);
+	WRITE_ONCE(madoki_window_movable_evict_dryrun, false);
+	WRITE_ONCE(madoki_window_expand_boundary_prepare_enabled, true);
+	WRITE_ONCE(madoki_window_expand_boundary_drain_enabled, true);
+	WRITE_ONCE(madoki_window_expand_boundary_thp_drain_enabled, true);
+	WRITE_ONCE(madoki_window_expand_enabled, true);
+
+	madoki_freshstate_setup_once();
+	setup_calls++;
+	madoki_freshstate_expand_chain_snapshot(&success_before, &pending,
+						&right_before);
+
+	madoki_window_expand_boundary_prepare_once();
+	prepare_calls++;
+
+	pending_before_consume = false;
+	for (i = 0; i < MADOKI_FRESHSTATE_EXPAND_CHAIN_MAX_DRAINS; i++) {
+		madoki_window_expand_boundary_drain_once();
+		drain_calls++;
+		madoki_freshstate_expand_chain_snapshot(&success_after,
+							&pending,
+							&right_after);
+		if (pending) {
+			pending_before_consume = true;
+			break;
+		}
+	}
+
+	madoki_window_expand_boundary_consume_once();
+	consume_calls++;
+
+	WRITE_ONCE(madoki_window_movable_evict_enabled, old_evict_enabled);
+	WRITE_ONCE(madoki_window_movable_evict_dryrun, old_dryrun);
+	WRITE_ONCE(madoki_window_expand_boundary_prepare_enabled,
+		   old_prepare_enabled);
+	WRITE_ONCE(madoki_window_expand_boundary_drain_enabled,
+		   old_drain_enabled);
+	WRITE_ONCE(madoki_window_expand_boundary_thp_drain_enabled,
+		   old_thp_drain_enabled);
+	WRITE_ONCE(madoki_window_expand_enabled, old_expand_enabled);
+
+	madoki_freshstate_expand_chain_snapshot(&success_after, &pending,
+						&right_after);
+	madoki_freshstate_expand_chain_record(success_before, success_after,
+					      pending_before_consume,
+					      right_before, right_after,
+					      setup_calls, prepare_calls,
+					      drain_calls, consume_calls);
 
 	return 0;
 }

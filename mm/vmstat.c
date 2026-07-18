@@ -2887,6 +2887,20 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->freshstate_setup_anchor_overlap,
 		   mz->freshstate_setup_anchor_contained);
 	seq_printf(m,
+		   "  freshstate_expand_chain: attempted=%lu setup_calls=%lu success=%lu prepare_calls=%lu drain_calls=%lu consume_calls=%lu no_pending=%lu lost_pending=%lu success_before=%lu success_after=%lu window_right_before=%u window_right_after=%u\n",
+		   mz->freshstate_expand_chain_attempted,
+		   mz->freshstate_expand_chain_setup_calls,
+		   mz->freshstate_expand_chain_success,
+		   mz->freshstate_expand_chain_prepare_calls,
+		   mz->freshstate_expand_chain_drain_calls,
+		   mz->freshstate_expand_chain_consume_calls,
+		   mz->freshstate_expand_chain_no_pending,
+		   mz->freshstate_expand_chain_lost_pending,
+		   mz->freshstate_expand_chain_success_before,
+		   mz->freshstate_expand_chain_success_after,
+		   mz->freshstate_expand_chain_window_right_before,
+		   mz->freshstate_expand_chain_window_right_after);
+	seq_printf(m,
 		   "  last_expand_selected: target_pb=%u target_pfn=[%lu,%lu) requested_order=%u selected_order=%u buddy_order=%u buddy_pb=[%u,%u] selected_pb=[%u,%u] selected_pfn=[%lu,%lu) right_before=%u right_after=%u alloc_pfn=%lu alloc_in_target=%u event_seq=%lu trigger_phase=%u workload_success=%lu debug_success=%lu\n",
 		   mz->window_expand_last_target_pb,
 		   mz->window_expand_last_target_start_pfn,
@@ -4838,6 +4852,30 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->freshstate_setup_anchor_overlap);
 	seq_printf(m, "    freshstate_setup_anchor_contained: %lu\n",
 		   mz->freshstate_setup_anchor_contained);
+	seq_printf(m, "    freshstate_expand_chain_attempted: %lu\n",
+		   mz->freshstate_expand_chain_attempted);
+	seq_printf(m, "    freshstate_expand_chain_setup_calls: %lu\n",
+		   mz->freshstate_expand_chain_setup_calls);
+	seq_printf(m, "    freshstate_expand_chain_success: %lu\n",
+		   mz->freshstate_expand_chain_success);
+	seq_printf(m, "    freshstate_expand_chain_prepare_calls: %lu\n",
+		   mz->freshstate_expand_chain_prepare_calls);
+	seq_printf(m, "    freshstate_expand_chain_drain_calls: %lu\n",
+		   mz->freshstate_expand_chain_drain_calls);
+	seq_printf(m, "    freshstate_expand_chain_consume_calls: %lu\n",
+		   mz->freshstate_expand_chain_consume_calls);
+	seq_printf(m, "    freshstate_expand_chain_no_pending: %lu\n",
+		   mz->freshstate_expand_chain_no_pending);
+	seq_printf(m, "    freshstate_expand_chain_lost_pending: %lu\n",
+		   mz->freshstate_expand_chain_lost_pending);
+	seq_printf(m, "    freshstate_expand_chain_success_before: %lu\n",
+		   mz->freshstate_expand_chain_success_before);
+	seq_printf(m, "    freshstate_expand_chain_success_after: %lu\n",
+		   mz->freshstate_expand_chain_success_after);
+	seq_printf(m, "    freshstate_expand_chain_window_right_before: %u\n",
+		   mz->freshstate_expand_chain_window_right_before);
+	seq_printf(m, "    freshstate_expand_chain_window_right_after: %u\n",
+		   mz->freshstate_expand_chain_window_right_after);
 	seq_printf(m, "    window_expand_boundary_residual_free: %lu\n",
 		   mz->window_expand_boundary_residual_free);
 	seq_printf(m, "    window_expand_boundary_residual_movable_lru_base: %lu\n",
@@ -8272,6 +8310,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_movable_pressure_epoch_reset_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_freshstate_setup_once,
 					 madoki_freshstate_setup_once);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_freshstate_expand_chain_once,
+					 madoki_freshstate_expand_chain_once);
 
 	static ssize_t madoki_test_seed_expand_right_write(struct file *file,
 						   const char __user *buf,
@@ -8744,6 +8784,9 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("freshstate_setup_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_freshstate_setup_once_fops);
+		debugfs_create_file("freshstate_expand_chain_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_freshstate_expand_chain_once_fops);
 		debugfs_create_file("policy_candidates", 0444, madoki_debug_root,
 				    NULL, &madoki_policy_candidates_fops);
 	debugfs_create_file("test_seed_expand_right", 0200,

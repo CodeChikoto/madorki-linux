@@ -2009,6 +2009,30 @@ struct madoki_zone {
 	/* #73X: installed window overlaps the hard-anchor envelope. */
 	unsigned long freshstate_setup_anchor_contained;
 	/* #73X: installed window contains the hard-anchor envelope. */
+	unsigned long freshstate_expand_chain_attempted;
+	/* #73X: bounded kernel-side prepare/drain/consume chain attempts. */
+	unsigned long freshstate_expand_chain_setup_calls;
+	/* #73X: fresh-state setup calls issued by the chain trigger. */
+	unsigned long freshstate_expand_chain_success;
+	/* #73X: chain attempts where the real expand path advanced. */
+	unsigned long freshstate_expand_chain_prepare_calls;
+	/* #73X: prepare calls issued by the bounded chain trigger. */
+	unsigned long freshstate_expand_chain_drain_calls;
+	/* #73X: drain calls issued before consume. */
+	unsigned long freshstate_expand_chain_consume_calls;
+	/* #73X: consume calls issued by the bounded chain trigger. */
+	unsigned long freshstate_expand_chain_no_pending;
+	/* #73X: chain attempts that reached consume without pending exact. */
+	unsigned long freshstate_expand_chain_lost_pending;
+	/* #73X: chain attempts with pending exact but no real expand. */
+	unsigned long freshstate_expand_chain_success_before;
+	/* #73X: window_expand_success_after_prepare before last chain. */
+	unsigned long freshstate_expand_chain_success_after;
+	/* #73X: window_expand_success_after_prepare after last chain. */
+	u32 freshstate_expand_chain_window_right_before;
+	/* #73X: active window right edge before last chain. */
+	u32 freshstate_expand_chain_window_right_after;
+	/* #73X: active window right edge after last chain. */
 	unsigned long window_expand_boundary_residual_free;
 	unsigned long window_expand_boundary_residual_movable_lru_base;
 	unsigned long window_expand_boundary_residual_lru_dirty_writeback;
