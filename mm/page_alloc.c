@@ -553,6 +553,10 @@ static void madoki_clear_active_evac_region_locked(struct madoki_zone *mz);
 static void madoki_pageblock_guard_reprotect_one_locked(struct zone *zone,
 							struct madoki_zone *mz,
 							u32 pb, bool on_expand);
+static void madoki_pageblock_guard_reprotect_range_locked(struct zone *zone,
+							  struct madoki_zone *mz,
+							  u32 start_pb,
+							  u32 end_pb);
 
 static void madoki_update_offwindow_violations_locked(struct zone *zone,
 						      struct madoki_zone *mz);
@@ -19598,6 +19602,7 @@ int madoki_cache_validation_enable_once(void)
 	int ret = -ENOENT;
 
 	WRITE_ONCE(madoki_cache_coherent_enabled, true);
+	WRITE_ONCE(madoki_window_pageblock_guard_enabled, true);
 	for_each_online_pgdat(pgdat) {
 		struct zone *zone;
 
@@ -19605,19 +19610,34 @@ int madoki_cache_validation_enable_once(void)
 		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
 			struct madoki_zone *mz = &zone->immobile.madoki;
 			unsigned long flags;
+			u32 left, right;
 
 			if (!madoki_managed_zone(zone))
 				continue;
-			spin_lock_irqsave(mz->lock, flags);
+
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
 			mz->cache_validation_enable_attempted++;
 			if (madoki_cache_coherent_active()) {
 				mz->cache_validation_enable_success++;
+				madoki_zone_metadata_refresh_locked(mz);
+				if (mz->initialized)
+					madoki_window_sync_locked(mz);
+				if (mz->initialized && !mz->window_empty) {
+					left = mz->window_left_pb;
+					right = mz->window_right_pb;
+					madoki_pageblock_guard_reprotect_range_locked(zone,
+										      mz,
+										      left,
+										      right);
+				}
 				ret = 0;
 			} else {
 				mz->cache_validation_internal_failure++;
 				ret = -EINVAL;
 			}
-			spin_unlock_irqrestore(mz->lock, flags);
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
 		}
 	}
 
@@ -19630,6 +19650,7 @@ int madoki_cache_validation_disable_once(void)
 	int ret = -ENOENT;
 
 	WRITE_ONCE(madoki_cache_coherent_enabled, false);
+	WRITE_ONCE(madoki_window_pageblock_guard_enabled, false);
 	for_each_online_pgdat(pgdat) {
 		struct zone *zone;
 
@@ -28851,6 +28872,9 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 			madoki_skipped++;
 			if (madoki_skipped >= MADOKI_MOVABLE_ALLOC_SCAN_LIMIT) {
 				madoki_note_movable_alloc_no_outside(zone);
+				free_pcppages_bulk(zone, pcp->count, pcp,
+						   order_to_pindex(migratetype,
+								   order));
 				return NULL;
 			}
 			continue;
