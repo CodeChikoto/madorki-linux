@@ -20638,27 +20638,35 @@ static bool madoki_73m_guarded_cycle_zone(struct zone *zone)
 				pages_succeeded_before;
 	pages_failed_delta = mz->boundary_migration_pages_failed -
 			     pages_failed_before;
-	left_isolated_delta = mz->boundary_migration_left_isolated_pages -
-			      left_isolated_before;
-	if (!migrated) {
-		mz->migration_failed_internal_total++;
-		mz->migrate_shrink_internal_failure++;
-		mz->guarded_migrate_shrink_cycle_failed++;
-		mz->guarded_migrate_shrink_pages_attempted_total +=
-			pages_attempted_delta;
-		mz->guarded_migrate_shrink_pages_succeeded_total +=
-			pages_succeeded_delta;
-		mz->guarded_migrate_shrink_pages_failed_total +=
-			pages_failed_delta;
-		mz->guarded_migrate_shrink_left_isolated_pages +=
-			left_isolated_delta;
-		madoki_73m_run_finish_locked(mz,
-			MADOKI_BOUNDARY_STATE_FAILED_INTERNAL,
-			false, false, left_isolated_delta);
-		spin_unlock(mz->lock);
-		spin_unlock_irqrestore(&zone->lock, flags);
-		return false;
-	}
+		left_isolated_delta = mz->boundary_migration_left_isolated_pages -
+				      left_isolated_before;
+		if (!migrated) {
+			if (!pages_succeeded_delta && !left_isolated_delta) {
+				mz->migration_refused_expected_total++;
+				mz->migration_refused_unknown++;
+				madoki_73m_run_finish_locked(mz,
+					MADOKI_BOUNDARY_STATE_ABORTED_EXPECTED_REFUSAL,
+					false, true, 0);
+			} else {
+				mz->migration_failed_internal_total++;
+				mz->migrate_shrink_internal_failure++;
+				madoki_73m_run_finish_locked(mz,
+					MADOKI_BOUNDARY_STATE_FAILED_INTERNAL,
+					false, false, left_isolated_delta);
+			}
+			mz->guarded_migrate_shrink_cycle_failed++;
+			mz->guarded_migrate_shrink_pages_attempted_total +=
+				pages_attempted_delta;
+			mz->guarded_migrate_shrink_pages_succeeded_total +=
+				pages_succeeded_delta;
+			mz->guarded_migrate_shrink_pages_failed_total +=
+				pages_failed_delta;
+			mz->guarded_migrate_shrink_left_isolated_pages +=
+				left_isolated_delta;
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			return false;
+		}
 
 	madoki_73m_state_set_locked(mz, MADOKI_BOUNDARY_STATE_MIGRATION_DONE);
 	mz->boundary_repollution_checked++;
