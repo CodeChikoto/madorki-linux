@@ -521,7 +521,7 @@ enum madoki_cache_check_path {
 	MADOKI_CACHE_CHECK_FALLBACK,
 };
 
-#define MADOKI_MOVABLE_ALLOC_SCAN_LIMIT	32U
+#define MADOKI_MOVABLE_ALLOC_SCAN_LIMIT	512U
 #define MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT	4U
 
 static inline bool madoki_hygiene_active(void)
@@ -1141,7 +1141,7 @@ madoki_movable_pressure_record_signal_locked(struct madoki_zone *mz,
 
 	if (!madoki_movable_pressure_active())
 		return;
-	if (!movable_pressure || !inside_window)
+	if (!movable_pressure)
 		return;
 
 	max_signals = max_t(u32, 1,
@@ -1566,6 +1566,35 @@ static void madoki_note_movable_alloc_from_source(struct zone *zone,
 		     MADOKI_CACHE_CHECK_BULK : MADOKI_CACHE_CHECK_DIRECT;
 	madoki_cache_check_movable_handoff(zone, page, order, migratetype,
 					   cache_path, true);
+	madoki_note_movable_alloc_candidate(zone, page, order, migratetype, path);
+}
+
+static void madoki_note_rmqueue_movable_pressure(struct zone *zone,
+						 struct page *page,
+						 unsigned int order,
+						 gfp_t gfp_flags,
+						 unsigned int alloc_flags,
+						 int migratetype,
+						 enum madoki_attribution_path attr_path)
+{
+	enum madoki_movable_alloc_path path;
+
+	if (!page || migratetype != MIGRATE_MOVABLE)
+		return;
+	if (!madoki_movable_pressure_active() && !madoki_hygiene_active() &&
+	    !madoki_cache_coherent_active())
+		return;
+	if (!madoki_managed_zone(zone))
+		return;
+	if (!gfpflags_allow_blocking(gfp_flags))
+		return;
+	if (current->flags & PF_MEMALLOC)
+		return;
+	if (alloc_flags & (ALLOC_CMA | ALLOC_HIGHATOMIC | ALLOC_RESERVES))
+		return;
+
+	path = attr_path == MADOKI_ATTR_PATH_PCP ?
+	       MADOKI_MOVABLE_ALLOC_PCP : MADOKI_MOVABLE_ALLOC_DIRECT;
 	madoki_note_movable_alloc_candidate(zone, page, order, migratetype, path);
 }
 
@@ -7818,11 +7847,12 @@ madoki_anchor_prepare_window_bounds_locked(struct zone *zone,
 }
 
 static bool
-madoki_set_window_bounds_for_path_locked(struct zone *zone,
-					 struct madoki_zone *mz,
-					 unsigned long left,
-					 unsigned long right,
-					 enum madoki_window_anchor_path path)
+madoki_set_window_bounds_for_path_reprotect_locked(struct zone *zone,
+						   struct madoki_zone *mz,
+						   unsigned long left,
+						   unsigned long right,
+						   enum madoki_window_anchor_path path,
+						   bool reprotect_new)
 {
 	struct immobile_window *w = mz->window;
 	bool old_empty = mz->window_empty;
@@ -7845,8 +7875,9 @@ madoki_set_window_bounds_for_path_locked(struct zone *zone,
 	}
 
 	madoki_window_sync_locked(mz);
-	madoki_pageblock_guard_reprotect_new_locked(zone, mz, old_empty,
-						    old_left, old_right);
+	if (reprotect_new)
+		madoki_pageblock_guard_reprotect_new_locked(zone, mz, old_empty,
+							    old_left, old_right);
 	madoki_update_offwindow_violations_locked(zone, mz);
 
 #ifdef CONFIG_MADOKI_DEBUG
@@ -7858,6 +7889,18 @@ madoki_set_window_bounds_for_path_locked(struct zone *zone,
 #endif
 
 	return true;
+}
+
+static bool
+madoki_set_window_bounds_for_path_locked(struct zone *zone,
+					 struct madoki_zone *mz,
+					 unsigned long left,
+					 unsigned long right,
+					 enum madoki_window_anchor_path path)
+{
+	return madoki_set_window_bounds_for_path_reprotect_locked(zone, mz,
+								 left, right,
+								 path, true);
 }
 
 static bool madoki_set_window_bounds_locked(struct zone *zone,
@@ -22709,6 +22752,7 @@ madoki_73p_discover_zone_locked(struct zone *zone, struct madoki_zone *mz,
 
 static bool
 madoki_73p_select_candidate_locked(struct madoki_zone *mz, u64 discovery_id,
+				   long max_score,
 				   struct madoki_policy_candidate_record *selected)
 {
 	unsigned int i;
@@ -22727,6 +22771,8 @@ madoki_73p_select_candidate_locked(struct madoki_zone *mz, u64 discovery_id,
 		if (rec->discovery_run_id != discovery_id)
 			continue;
 		if (!madoki_73p_action_executable(rec->candidate_policy_action))
+			continue;
+		if (rec->candidate_score >= max_score)
 			continue;
 		if (rec->candidate_score <= best_score)
 			continue;
@@ -22752,6 +22798,11 @@ madoki_73p_install_planning_candidate_locked(struct zone *zone,
 {
 	struct madoki_boundary_prepare_state left_state, right_state;
 	unsigned long blocks = 0, extents = 0;
+	bool old_empty;
+	u32 old_left, old_right;
+	u32 proposal_left;
+	u32 left, right, start, end, pb;
+	bool ok;
 
 	lockdep_assert_held(&zone->lock);
 	lockdep_assert_held(mz->lock);
@@ -22769,16 +22820,74 @@ madoki_73p_install_planning_candidate_locked(struct zone *zone,
 	    !madoki_73k_boundary_movable_source_ok(&right_state))
 		return false;
 
-	madoki_set_window_bounds_locked(zone, mz, rec->window_left,
-					rec->candidate_source_pb);
+	old_empty = mz->window_empty;
+	old_left = mz->window_left_pb;
+	old_right = mz->window_right_pb;
+	if (!old_empty && rec->candidate_source_pb <= old_right)
+		return false;
+	proposal_left = old_empty ? rec->window_left : old_left;
+	if (!madoki_set_window_bounds_for_path_reprotect_locked(zone, mz,
+			proposal_left, rec->candidate_source_pb,
+			MADOKI_ANCHOR_PATH_GENERIC, false))
+		return false;
 	madoki_boundary_pending_exact_clear_locked(mz);
 	mz->window_shrink_last_released_pb = U32_MAX;
-	madoki_pageblock_guard_reprotect_one_locked(zone, mz,
-						    rec->window_left, false);
+	if (mz->window_empty || mz->window_left_pb != proposal_left ||
+	    mz->window_right_pb != rec->candidate_source_pb) {
+		ok = false;
+		goto restore;
+	}
+	left = mz->window_left_pb;
+	right = mz->window_right_pb;
+	if (old_empty) {
+		start = left;
+		end = right;
+		for (pb = start; pb <= end; pb++) {
+			if (pb != rec->candidate_source_pb)
+				madoki_pageblock_guard_reprotect_one_locked(zone,
+									    mz,
+									    pb,
+									    false);
+			if (pb == end)
+				break;
+		}
+	} else {
+		if (left < old_left) {
+			start = left;
+			end = min(right, old_left - 1);
+			for (pb = start; pb <= end; pb++) {
+				if (pb != rec->candidate_source_pb)
+					madoki_pageblock_guard_reprotect_one_locked(
+						zone, mz, pb, false);
+				if (pb == end)
+					break;
+			}
+		}
+		if (right > old_right) {
+			start = max(left, old_right + 1);
+			end = right;
+			for (pb = start; pb <= end; pb++) {
+				if (pb != rec->candidate_source_pb)
+					madoki_pageblock_guard_reprotect_one_locked(
+						zone, mz, pb, false);
+				if (pb == end)
+					break;
+			}
+		}
+	}
 	madoki_count_window_metadata_locked(zone, mz, &blocks, &extents);
-	return blocks && extents &&
-	       !madoki_73k_pb_has_madoki_coverage_locked(
-		       zone, rec->candidate_source_pb);
+	ok = blocks && extents &&
+	     !madoki_73k_pb_has_madoki_coverage_locked(
+		     zone, rec->candidate_source_pb);
+restore:
+	if (!ok) {
+		if (old_empty)
+			madoki_window_reset_locked(mz);
+		else
+			madoki_set_window_bounds_locked(zone, mz, old_left,
+							old_right);
+	}
+	return ok;
 }
 
 static int
@@ -22790,13 +22899,20 @@ madoki_73p_policy_cycle_zone(struct zone *zone,
 	unsigned long flags;
 	u64 discovery_id;
 	bool found;
+	bool planning_old_empty = false;
+	u32 planning_old_left = U32_MAX;
+	u32 planning_old_right = U32_MAX;
+	unsigned int retries = 0;
+	long max_score = LONG_MAX;
 	int ret;
 
 	madoki_73j_drain_zone_pages(zone);
 	spin_lock_irqsave(&zone->lock, flags);
 	spin_lock(mz->lock);
 	madoki_73p_discover_zone_locked(zone, mz, &discovery_id);
-	found = madoki_73p_select_candidate_locked(mz, discovery_id, &selected);
+retry_select:
+	found = madoki_73p_select_candidate_locked(mz, discovery_id, max_score,
+						   &selected);
 	if (!found) {
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
@@ -22812,9 +22928,20 @@ madoki_73p_policy_cycle_zone(struct zone *zone,
 		spin_unlock_irqrestore(&zone->lock, flags);
 		return 0;
 	}
+	if (selected.candidate_planning_boundary) {
+		planning_old_empty = mz->window_empty;
+		planning_old_left = mz->window_left_pb;
+		planning_old_right = mz->window_right_pb;
+	}
 	if (!madoki_73p_install_planning_candidate_locked(zone, mz,
 							 &selected)) {
 		mz->policy_candidate_queue_rejected++;
+		madoki_73p_emit_event_locked(mz, &selected,
+			MADOKI_BOUNDARY_WORKER_EVENT_POLICY_REFUSED_CANDIDATE,
+			-ENODATA);
+		max_score = selected.candidate_score;
+		if (++retries < MADOKI_POLICY_CANDIDATE_SLOTS)
+			goto retry_select;
 		spin_unlock(mz->lock);
 		spin_unlock_irqrestore(&zone->lock, flags);
 		return -ENODATA;
@@ -22832,7 +22959,16 @@ madoki_73p_policy_cycle_zone(struct zone *zone,
 			&current_rec);
 		if (current_rec.candidate_policy_action !=
 		    MADOKI_POLICY_CANDIDATE_MIGRATE_THEN_SHRINK) {
+			if (planning_old_empty)
+				madoki_window_reset_locked(mz);
+			else
+				madoki_set_window_bounds_locked(zone, mz,
+								planning_old_left,
+								planning_old_right);
 			mz->policy_candidate_queue_rejected++;
+			max_score = selected.candidate_score;
+			if (++retries < MADOKI_POLICY_CANDIDATE_SLOTS)
+				goto retry_select;
 			spin_unlock(mz->lock);
 			spin_unlock_irqrestore(&zone->lock, flags);
 			return -ENODATA;
@@ -29026,6 +29162,9 @@ out:
 							   madoki_attr_path);
 		madoki_attr_lifetime_note_alloc(page, order, madoki_attr_path);
 	}
+	madoki_note_rmqueue_movable_pressure(zone, page, order, gfp_flags,
+					     alloc_flags, migratetype,
+					     madoki_attr_path);
 #endif
 
 	VM_BUG_ON_PAGE(page && bad_range(zone, page), page);
