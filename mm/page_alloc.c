@@ -463,6 +463,7 @@ bool madoki_dryrun_enabled __read_mostly;
 bool madoki_pre_fallback_evac_enabled __read_mostly;
 bool madoki_bulk_refill_enabled __read_mostly;
 bool madoki_window_expand_enabled __read_mostly;
+bool madoki_window_expand_direct_boundary_enabled __read_mostly;
 bool madoki_fallback_filter_enabled __read_mostly;
 bool madoki_fallback_filter_validate_first_enabled __read_mostly;
 bool madoki_window_bestfit_enabled __read_mostly;
@@ -480,8 +481,11 @@ bool madoki_hygiene_enabled __read_mostly;
 bool madoki_cache_coherent_enabled __read_mostly;
 bool madoki_movable_scheduler_enabled __read_mostly;
 bool madoki_movable_pressure_enabled __read_mostly;
-bool madoki_movable_pressure_observe_only __read_mostly = true;
+bool madoki_movable_pressure_observe_only __read_mostly;
 bool madoki_movable_pressure_execute_enabled __read_mostly;
+bool madoki_unmovable_pressure_enabled __read_mostly;
+bool madoki_unmovable_pressure_observe_only __read_mostly;
+bool madoki_unmovable_pressure_execute_enabled __read_mostly;
 #define MADOKI_EXPAND_TRIGGER_PHASE_NONE	0
 #define MADOKI_EXPAND_TRIGGER_PHASE_SEED	1
 #define MADOKI_EXPAND_TRIGGER_PHASE_WORKLOAD	2
@@ -500,17 +504,31 @@ u32 madoki_movable_scheduler_retry_budget __read_mostly = 4;
 u32 madoki_movable_pressure_max_signals_per_epoch __read_mostly = 64;
 u32 madoki_movable_pressure_max_queue_depth __read_mostly = 1;
 u32 madoki_movable_pressure_min_interval_ms __read_mostly = 10;
+u32 madoki_unmovable_pressure_max_signals_per_epoch __read_mostly = 64;
+u32 madoki_unmovable_pressure_max_queue_depth __read_mostly = 1;
+u32 madoki_unmovable_pressure_min_interval_ms __read_mostly = 10;
+u32 madoki_unmovable_pressure_pending_timeout_ms __read_mostly = 5000;
 static struct task_struct *madoki_window_expand_boundary_consume_task;
 static struct zone *madoki_window_expand_boundary_consume_zone;
+static struct task_struct *madoki_unmovable_pressure_worker_task;
 static void madoki_movable_pressure_workfn(struct work_struct *work);
 static DECLARE_WORK(madoki_movable_pressure_work,
 		    madoki_movable_pressure_workfn);
+static void madoki_unmovable_pressure_workfn(struct work_struct *work);
+static DECLARE_WORK(madoki_unmovable_pressure_work,
+		    madoki_unmovable_pressure_workfn);
 
 enum madoki_movable_alloc_path {
 	MADOKI_MOVABLE_ALLOC_DIRECT,
 	MADOKI_MOVABLE_ALLOC_PCP,
 	MADOKI_MOVABLE_ALLOC_BULK,
 	MADOKI_MOVABLE_ALLOC_FALLBACK,
+};
+
+enum madoki_unmovable_pressure_source {
+	MADOKI_UNMOVABLE_PRESSURE_DIRECT,
+	MADOKI_UNMOVABLE_PRESSURE_BULK,
+	MADOKI_UNMOVABLE_PRESSURE_FALLBACK,
 };
 
 enum madoki_cache_check_path {
@@ -523,6 +541,7 @@ enum madoki_cache_check_path {
 
 #define MADOKI_MOVABLE_ALLOC_SCAN_LIMIT	512U
 #define MADOKI_BOUNDARY_EXPAND_SCAN_LIMIT	4U
+#define MADOKI_UNMOVABLE_PRESSURE_MAX_DRAINS	4U
 
 static inline bool madoki_hygiene_active(void)
 {
@@ -542,6 +561,11 @@ static inline bool madoki_movable_scheduler_active(void)
 static inline bool madoki_movable_pressure_active(void)
 {
 	return READ_ONCE(madoki_movable_pressure_enabled);
+}
+
+static inline bool madoki_unmovable_pressure_active(void)
+{
+	return READ_ONCE(madoki_unmovable_pressure_enabled);
 }
 
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
@@ -2873,9 +2897,12 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_expand_boundary_pending_exact_right = 0;
 	mz->window_expand_boundary_pending_exact_overwritten = 0;
 	mz->window_expand_boundary_pending_exact_cleared = 0;
+	mz->window_expand_boundary_pending_exact_refused_live = 0;
 	mz->window_expand_boundary_handoff_checked = 0;
 	mz->window_expand_boundary_handoff_still_adjacent = 0;
 	mz->window_expand_boundary_handoff_lost_not_adjacent = 0;
+	mz->window_expand_boundary_handoff_lost_expired = 0;
+	mz->window_expand_boundary_handoff_lost_generation = 0;
 	mz->window_expand_boundary_handoff_lost_not_buddy = 0;
 	mz->window_expand_boundary_handoff_lost_wrong_order = 0;
 	mz->window_expand_boundary_handoff_lost_wrong_migratetype = 0;
@@ -3459,6 +3486,89 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->pressure_last_execute_mode = false;
 	mz->pressure_last_would_schedule = false;
 	mz->pressure_last_queued = false;
+	mz->unmovable_pressure_schema_version = 1;
+	mz->unmovable_pressure_default_off_confirmed = 0;
+	mz->unmovable_pressure_default_off_suppressed = 0;
+	mz->unmovable_pressure_default_off_violation = 0;
+	mz->unmovable_pressure_pending_signals = 0;
+	mz->unmovable_pressure_queued_work = 0;
+	mz->unmovable_pressure_inflight_signal = 0;
+	mz->unmovable_pressure_final_disabled_confirmed = 0;
+	mz->unmovable_pressure_final_no_pending_work = 0;
+	mz->unmovable_pressure_epoch = 0;
+	mz->unmovable_pressure_epoch_reset_attempted = 0;
+	mz->unmovable_pressure_epoch_reset_success = 0;
+	mz->unmovable_pressure_epoch_reset_preserved_failures = 0;
+	mz->unmovable_pressure_quiesce_attempted = 0;
+	mz->unmovable_pressure_quiesce_success = 0;
+	mz->unmovable_pressure_signal_observed_total = 0;
+	mz->unmovable_pressure_observe_only_signals = 0;
+	mz->unmovable_pressure_observe_only_would_schedule = 0;
+	mz->unmovable_pressure_observe_only_no_mutation_confirmed = 0;
+	mz->unmovable_pressure_observe_only_worker_queued = 0;
+	mz->unmovable_pressure_observe_only_migration_attempted = 0;
+	mz->unmovable_pressure_observe_only_pending_recorded = 0;
+	mz->unmovable_pressure_observe_only_bounds_mutation = 0;
+	mz->unmovable_pressure_execute_disabled_suppressed = 0;
+	mz->unmovable_pressure_queue_attempted = 0;
+	mz->unmovable_pressure_queue_success = 0;
+	mz->unmovable_pressure_queue_coalesced = 0;
+	mz->unmovable_pressure_queue_deduped = 0;
+	mz->unmovable_pressure_queue_rate_limited_expected = 0;
+	mz->unmovable_pressure_queue_depth_max = 0;
+	mz->unmovable_pressure_queue_overflow = 0;
+	mz->unmovable_pressure_queue_failed_internal = 0;
+	mz->unmovable_pressure_skip_order = 0;
+	mz->unmovable_pressure_skip_context = 0;
+	mz->unmovable_pressure_skip_no_window = 0;
+	mz->unmovable_pressure_worker_cycle_attempted = 0;
+	mz->unmovable_pressure_worker_cycle_success = 0;
+	mz->unmovable_pressure_worker_cycle_no_candidate_expected = 0;
+	mz->unmovable_pressure_worker_cycle_failed_internal = 0;
+	mz->unmovable_pressure_worker_cycles_after_disable = 0;
+	mz->unmovable_pressure_worker_prepare_attempted = 0;
+	mz->unmovable_pressure_worker_prepare_success = 0;
+	mz->unmovable_pressure_worker_drain_attempted = 0;
+	mz->unmovable_pressure_worker_drain_success = 0;
+	mz->unmovable_pressure_worker_pending_recorded = 0;
+	mz->unmovable_pressure_worker_pending_live_refused = 0;
+	mz->unmovable_pressure_eventlog_schema_version = 1;
+	mz->unmovable_pressure_eventlog_events_written = 0;
+	mz->unmovable_pressure_eventlog_events_dropped = 0;
+	mz->unmovable_pressure_eventlog_overflow_seen = 0;
+	mz->unmovable_pressure_eventlog_bad_sequence = 0;
+	mz->unmovable_pressure_eventlog_missing_required_event = 0;
+	mz->unmovable_pressure_eventlog_summary_mismatch = 0;
+	memset(mz->unmovable_pressure_eventlog, 0,
+	       sizeof(mz->unmovable_pressure_eventlog));
+	mz->unmovable_pressure_eventlog_next_seq = 0;
+	mz->unmovable_pressure_eventlog_count = 0;
+	mz->unmovable_pressure_pending_cleared = 0;
+	mz->unmovable_pressure_claim_seen = 0;
+	mz->unmovable_pressure_claim_matched = 0;
+	mz->unmovable_pressure_claim_selected = 0;
+	mz->unmovable_pressure_claim_success = 0;
+	mz->unmovable_pressure_claim_lost = 0;
+	mz->unmovable_pressure_claim_order_mismatch = 0;
+	mz->unmovable_pressure_claim_expired = 0;
+	mz->unmovable_pressure_claim_generation_lost = 0;
+	mz->unmovable_pressure_claim_reprotect_attempted = 0;
+	mz->unmovable_pressure_claim_reprotect_success = 0;
+	mz->unmovable_pressure_internal_failure = 0;
+	mz->unmovable_pressure_next_signal_id = 0;
+	mz->unmovable_pressure_last_signal_id = 0;
+	mz->unmovable_pressure_last_stamp = 0;
+	mz->unmovable_pressure_last_queue_jiffies = 0;
+	mz->unmovable_pressure_last_window_generation = 0;
+	mz->unmovable_pressure_last_source_class = 0;
+	mz->unmovable_pressure_last_order = 0;
+	mz->unmovable_pressure_last_old_left = U32_MAX;
+	mz->unmovable_pressure_last_old_right = U32_MAX;
+	mz->unmovable_pressure_last_pending_pb = U32_MAX;
+	mz->unmovable_pressure_last_observe_only = false;
+	mz->unmovable_pressure_last_execute_mode = false;
+	mz->unmovable_pressure_last_would_schedule = false;
+	mz->unmovable_pressure_last_queued = false;
 	mz->window_movable_scan_cursor_pfn = 0;
 	mz->window_pageblock_type_seen_movable = 0;
 	mz->window_pageblock_type_seen_unmovable = 0;
@@ -4073,6 +4183,216 @@ static bool madoki_zone_dma_or_dma32(struct zone *zone)
 		return true;
 #endif
 	return false;
+}
+
+static void
+madoki_unmovable_pressure_log_locked(struct madoki_zone *mz,
+		enum madoki_unmovable_pressure_event_type type,
+		u64 signal_id, u32 source_class, unsigned int order,
+		u32 pb, unsigned long value)
+{
+	struct madoki_unmovable_pressure_event *event;
+	u64 seq;
+	u32 slot;
+
+	lockdep_assert_held(mz->lock);
+
+	seq = ++mz->unmovable_pressure_eventlog_next_seq;
+	slot = (u32)(seq - 1) % MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS;
+	if (mz->unmovable_pressure_eventlog_count >=
+	    MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS) {
+		mz->unmovable_pressure_eventlog_events_dropped++;
+		mz->unmovable_pressure_eventlog_overflow_seen++;
+	} else {
+		mz->unmovable_pressure_eventlog_count++;
+	}
+	event = &mz->unmovable_pressure_eventlog[slot];
+	memset(event, 0, sizeof(*event));
+	event->run_id = signal_id;
+	event->seq = seq;
+	event->signal_id = signal_id;
+	event->stamp = jiffies;
+	event->type = type;
+	event->source_class = source_class;
+	event->order = order;
+	event->pb = pb;
+	event->old_left = mz->window_left_pb;
+	event->old_right = mz->window_right_pb;
+	event->new_left = mz->window_left_pb;
+	event->new_right = mz->window_right_pb;
+	event->generation = mz->rebuild_seq;
+	event->value = value;
+	mz->unmovable_pressure_eventlog_events_written++;
+	if (event->seq != seq)
+		mz->unmovable_pressure_eventlog_bad_sequence++;
+}
+
+static void
+madoki_unmovable_pressure_eventlog_reset_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->unmovable_pressure_eventlog_schema_version = 1;
+	mz->unmovable_pressure_eventlog_events_written = 0;
+	mz->unmovable_pressure_eventlog_events_dropped = 0;
+	mz->unmovable_pressure_eventlog_overflow_seen = 0;
+	mz->unmovable_pressure_eventlog_bad_sequence = 0;
+	mz->unmovable_pressure_eventlog_missing_required_event = 0;
+	mz->unmovable_pressure_eventlog_summary_mismatch = 0;
+	memset(mz->unmovable_pressure_eventlog, 0,
+	       sizeof(mz->unmovable_pressure_eventlog));
+	mz->unmovable_pressure_eventlog_next_seq = 0;
+	mz->unmovable_pressure_eventlog_count = 0;
+}
+
+static void
+madoki_unmovable_pressure_record_signal_locked(struct madoki_zone *mz,
+		enum madoki_unmovable_pressure_source source, unsigned int order)
+{
+	unsigned long max_signals;
+	bool observe_only, execute_enabled, would_schedule;
+
+	lockdep_assert_held(mz->lock);
+
+	if (!madoki_unmovable_pressure_active())
+		return;
+
+	max_signals = max_t(u32, 1,
+		READ_ONCE(madoki_unmovable_pressure_max_signals_per_epoch));
+	if (mz->unmovable_pressure_signal_observed_total >= max_signals) {
+		mz->unmovable_pressure_queue_rate_limited_expected++;
+		return;
+	}
+
+	observe_only = READ_ONCE(madoki_unmovable_pressure_observe_only);
+	execute_enabled = READ_ONCE(madoki_unmovable_pressure_execute_enabled);
+	would_schedule = !mz->window_empty;
+
+	mz->unmovable_pressure_signal_observed_total++;
+	mz->unmovable_pressure_next_signal_id++;
+	mz->unmovable_pressure_last_signal_id =
+		mz->unmovable_pressure_next_signal_id;
+	mz->unmovable_pressure_last_stamp = jiffies;
+	mz->unmovable_pressure_last_source_class = source;
+	mz->unmovable_pressure_last_order = order;
+	mz->unmovable_pressure_last_old_left = mz->window_left_pb;
+	mz->unmovable_pressure_last_old_right = mz->window_right_pb;
+	mz->unmovable_pressure_last_window_generation = mz->rebuild_seq;
+	mz->unmovable_pressure_last_observe_only = observe_only;
+	mz->unmovable_pressure_last_execute_mode = execute_enabled;
+	mz->unmovable_pressure_last_would_schedule = would_schedule;
+	mz->unmovable_pressure_last_queued = false;
+	madoki_unmovable_pressure_log_locked(mz,
+		MADOKI_UPRESSURE_EVENT_PRESSURE_OBSERVED,
+		mz->unmovable_pressure_last_signal_id, source, order,
+		U32_MAX, would_schedule ? 1 : 0);
+
+	if (observe_only) {
+		mz->unmovable_pressure_observe_only_signals++;
+		if (would_schedule)
+			mz->unmovable_pressure_observe_only_would_schedule++;
+		return;
+	}
+
+	if (!execute_enabled || !would_schedule) {
+		mz->unmovable_pressure_execute_disabled_suppressed++;
+		if (!would_schedule)
+			mz->unmovable_pressure_skip_no_window++;
+		return;
+	}
+
+	mz->unmovable_pressure_queue_attempted++;
+	if (mz->window_expand_boundary_pending_exact.valid) {
+		mz->window_expand_boundary_pending_exact_refused_live++;
+		mz->unmovable_pressure_worker_pending_live_refused++;
+		mz->unmovable_pressure_queue_coalesced++;
+		return;
+	}
+	if (mz->unmovable_pressure_last_queue_jiffies &&
+	    time_before(jiffies, mz->unmovable_pressure_last_queue_jiffies +
+		msecs_to_jiffies(max_t(u32, 1,
+			READ_ONCE(madoki_unmovable_pressure_min_interval_ms))))) {
+		mz->unmovable_pressure_queue_rate_limited_expected++;
+		return;
+	}
+	if (mz->unmovable_pressure_queued_work ||
+	    mz->unmovable_pressure_inflight_signal) {
+		mz->unmovable_pressure_pending_signals = 1;
+		mz->unmovable_pressure_queue_coalesced++;
+		mz->unmovable_pressure_queue_deduped++;
+		return;
+	}
+	if (mz->unmovable_pressure_queued_work +
+	    mz->unmovable_pressure_inflight_signal >=
+	    max_t(u32, 1, READ_ONCE(madoki_unmovable_pressure_max_queue_depth))) {
+		mz->unmovable_pressure_queue_overflow++;
+		mz->unmovable_pressure_queue_rate_limited_expected++;
+		return;
+	}
+
+	mz->unmovable_pressure_pending_signals = 1;
+	mz->unmovable_pressure_queued_work = 1;
+	mz->unmovable_pressure_last_queue_jiffies = jiffies;
+	mz->unmovable_pressure_last_queued = true;
+	mz->unmovable_pressure_queue_depth_max =
+		max(mz->unmovable_pressure_queue_depth_max,
+		    mz->unmovable_pressure_queued_work +
+		    mz->unmovable_pressure_inflight_signal);
+	if (schedule_work(&madoki_unmovable_pressure_work))
+		mz->unmovable_pressure_queue_success++;
+	else
+		mz->unmovable_pressure_queue_coalesced++;
+	madoki_unmovable_pressure_log_locked(mz,
+		MADOKI_UPRESSURE_EVENT_PRESSURE_QUEUED,
+		mz->unmovable_pressure_last_signal_id, source, order,
+		U32_MAX, mz->unmovable_pressure_queue_depth_max);
+}
+
+static void
+madoki_note_unmovable_pressure(struct zone *zone, unsigned int order,
+			       gfp_t gfp_flags, unsigned int alloc_flags,
+			       int migratetype,
+			       enum madoki_unmovable_pressure_source source)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (migratetype != MIGRATE_UNMOVABLE)
+		return;
+	if (!madoki_unmovable_pressure_active())
+		return;
+	if (!madoki_managed_zone(zone))
+		return;
+	if (READ_ONCE(madoki_unmovable_pressure_worker_task) == current) {
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->initialized)
+			mz->unmovable_pressure_skip_context++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+
+	if (order > pageblock_order || order >= NR_PAGE_ORDERS) {
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->initialized)
+			mz->unmovable_pressure_skip_order++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+	if (!gfpflags_allow_blocking(gfp_flags) ||
+	    (current->flags & PF_MEMALLOC) ||
+	    (alloc_flags & (ALLOC_CMA | ALLOC_HIGHATOMIC | ALLOC_RESERVES)) ||
+	    madoki_zone_dma_or_dma32(zone)) {
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->initialized)
+			mz->unmovable_pressure_skip_context++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->initialized)
+		madoki_unmovable_pressure_record_signal_locked(mz, source, order);
+	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static bool madoki_bulk_unmovable_context_eligible(struct zone *zone,
@@ -5065,6 +5385,8 @@ struct madoki_free_page_pick {
 	struct page *page;
 	u32 start_pb;
 	u32 end_pb;
+	u64 unmovable_pressure_signal_id;
+	u32 unmovable_pressure_source_class;
 	unsigned int requested_order;
 	unsigned int selected_order;
 	int selected_migratetype;
@@ -5076,6 +5398,7 @@ struct madoki_free_page_pick {
 	bool existing_madoki_supply;
 	bool bulk_refill;
 	bool bulk_offwindow_prevented;
+	bool unmovable_pressure_claim;
 };
 
 enum madoki_adopt_source {
@@ -5258,9 +5581,12 @@ struct madoki_boundary_expand_pick {
 	unsigned long added;
 	u32 start_pb;
 	u32 end_pb;
+	u64 unmovable_pressure_signal_id;
+	u32 unmovable_pressure_source_class;
 	unsigned int buddy_order;
 	int migratetype;
 	bool from_prepare;
+	bool from_unmovable_pressure;
 };
 
 struct madoki_pageblock_buddy_scan {
@@ -5814,8 +6140,11 @@ madoki_boundary_pending_exact_clear_locked(struct madoki_zone *mz)
 {
 	lockdep_assert_held(mz->lock);
 
-	if (mz->window_expand_boundary_pending_exact.valid)
+	if (mz->window_expand_boundary_pending_exact.valid) {
 		mz->window_expand_boundary_pending_exact_cleared++;
+		if (mz->window_expand_boundary_pending_exact.unmovable_pressure)
+			mz->unmovable_pressure_pending_cleared++;
+	}
 	memset(&mz->window_expand_boundary_pending_exact, 0,
 	       sizeof(mz->window_expand_boundary_pending_exact));
 }
@@ -5865,6 +6194,26 @@ madoki_boundary_pending_exact_revalidate_locked(struct zone *zone,
 		return false;
 
 	mz->window_expand_boundary_handoff_checked++;
+
+	if (pending->expires_jiffies &&
+	    time_after(jiffies, pending->expires_jiffies)) {
+		mz->window_expand_boundary_handoff_lost_expired++;
+		if (pending->unmovable_pressure) {
+			mz->unmovable_pressure_claim_expired++;
+			mz->unmovable_pressure_claim_lost++;
+		}
+		madoki_boundary_pending_exact_clear_locked(mz);
+		return false;
+	}
+
+	if (pending->unmovable_pressure &&
+	    pending->window_generation != mz->rebuild_seq) {
+		mz->window_expand_boundary_handoff_lost_generation++;
+		mz->unmovable_pressure_claim_generation_lost++;
+		mz->unmovable_pressure_claim_lost++;
+		madoki_boundary_pending_exact_clear_locked(mz);
+		return false;
+	}
 
 	if (!madoki_managed_zone(zone) || madoki_zone_dma_or_dma32(zone)) {
 		mz->window_expand_boundary_handoff_reject_policy++;
@@ -6029,6 +6378,89 @@ madoki_boundary_selector_note_pending_locked(struct zone *zone,
 	return true;
 }
 
+static bool
+madoki_unmovable_pressure_selector_note_pending_locked(struct zone *zone,
+						       struct madoki_zone *mz,
+						       unsigned int order)
+{
+	struct madoki_boundary_selector_trace *trace =
+		&mz->window_expand_boundary_selector_trace;
+	struct madoki_boundary_pending_exact pending =
+		mz->window_expand_boundary_pending_exact;
+	unsigned int requested_order;
+	bool immediate;
+	bool valid;
+
+	lockdep_assert_held(&zone->lock);
+	lockdep_assert_held(mz->lock);
+
+	memset(trace, 0, sizeof(*trace));
+	trace->request_order = order;
+	trace->current_order = order;
+	trace->request_migratetype = MIGRATE_UNMOVABLE;
+	trace->immediate_left_pb = (!mz->window_empty && mz->window_left_pb) ?
+		mz->window_left_pb - 1 : U32_MAX;
+	trace->immediate_right_pb =
+		(!mz->window_empty &&
+		 mz->window_right_pb + 1 < mz->nr_pageblocks) ?
+		mz->window_right_pb + 1 : U32_MAX;
+	trace->pending_exists = pending.valid;
+	trace->pending_pb = pending.valid ? pending.pb : U32_MAX;
+	trace->pending_side = pending.side;
+	trace->pending_order = pending.buddy_order;
+	trace->pending_migratetype = pending.migratetype;
+
+	if (!madoki_unmovable_pressure_active() ||
+	    !READ_ONCE(madoki_unmovable_pressure_execute_enabled))
+		return false;
+	if (!pending.valid || !pending.unmovable_pressure)
+		return false;
+
+	mz->unmovable_pressure_claim_seen++;
+	mz->window_expand_boundary_selector_pending_seen++;
+	valid = madoki_boundary_pending_exact_revalidate_locked(zone, mz, NULL);
+	trace->pending_valid = valid;
+	if (!valid) {
+		trace->pending_lost_before_select = true;
+		mz->window_expand_boundary_selector_pending_lost_before_select++;
+		mz->unmovable_pressure_claim_lost++;
+		return false;
+	}
+
+	requested_order = pending.requested_order;
+	if (order != requested_order || order > pending.buddy_order) {
+		trace->pending_order_mismatch = true;
+		mz->window_expand_boundary_selector_pending_order_mismatch++;
+		mz->unmovable_pressure_claim_order_mismatch++;
+		return false;
+	}
+
+	if (pending.migratetype != MIGRATE_MOVABLE) {
+		trace->pending_mt_mismatch = true;
+		mz->window_expand_boundary_selector_pending_mt_mismatch++;
+		mz->unmovable_pressure_claim_lost++;
+		return false;
+	}
+
+	immediate = pending.pb == trace->immediate_left_pb ||
+		    pending.pb == trace->immediate_right_pb;
+	if (!immediate) {
+		trace->pending_not_immediate = true;
+		mz->window_expand_boundary_selector_pending_not_immediate++;
+		mz->unmovable_pressure_claim_lost++;
+		return false;
+	}
+
+	trace->pending_matched = true;
+	mz->window_expand_boundary_selector_pending_matched++;
+	mz->unmovable_pressure_claim_matched++;
+	madoki_unmovable_pressure_log_locked(mz,
+		MADOKI_UPRESSURE_EVENT_SELECTOR_CLAIMED,
+		pending.signal_id, pending.source_class, order, pending.pb,
+		pending.buddy_order);
+	return true;
+}
+
 static bool madoki_boundary_consume_active(struct zone *zone)
 {
 	return READ_ONCE(madoki_window_expand_boundary_consume_task) == current &&
@@ -6093,11 +6525,13 @@ madoki_boundary_pending_exact_record_locked(struct madoki_zone *mz,
 	pending->pb = entry->target_pb;
 	pending->window_left_pb = mz->window_left_pb;
 	pending->window_right_pb = mz->window_right_pb;
+	pending->requested_order = buddy_order;
 	pending->buddy_order = buddy_order;
 	pending->migratetype = migratetype;
 	pending->start_pfn = entry->start_pfn;
 	pending->end_pfn = entry->end_pfn;
 	pending->recorded_jiffies = jiffies;
+	pending->window_generation = mz->rebuild_seq;
 
 	mz->window_expand_boundary_pending_exact_recorded++;
 	if (entry->side == MADOKI_BOUNDARY_SIDE_LEFT)
@@ -6121,15 +6555,24 @@ madoki_try_boundary_expand_locked(struct zone *zone, struct madoki_zone *mz,
 	u32 buddy_start_pb = U32_MAX;
 	u32 buddy_end_pb = 0;
 	struct page *page;
+	bool left_boundary;
+	bool right_boundary;
 
 	lockdep_assert_held(&zone->lock);
 	lockdep_assert_held(mz->lock);
 
+	memset(pick, 0, sizeof(*pick));
 	mz->window_expand_boundary_candidate_checked++;
 	mz->window_expand_scan_checked++;
 	mz->window_expand_scan_depth_total += scan_depth;
 
-	if (mz->window_empty || pb != mz->window_right_pb + 1) {
+	left_boundary = !mz->window_empty && mz->window_left_pb &&
+			pb == mz->window_left_pb - 1;
+	right_boundary = !mz->window_empty &&
+			 mz->window_right_pb + 1 < mz->nr_pageblocks &&
+			 pb == mz->window_right_pb + 1;
+
+	if (mz->window_empty || (!left_boundary && !right_boundary)) {
 		mz->window_expand_boundary_candidate_reject_no_boundary++;
 		mz->window_expand_scan_reject_not_boundary++;
 		return false;
@@ -6222,10 +6665,23 @@ madoki_try_boundary_expand_locked(struct zone *zone, struct madoki_zone *mz,
 	if (mz->window_expand_boundary_pending_exact.valid &&
 	    mz->window_expand_boundary_pending_exact.pb == pb &&
 	    mz->window_expand_boundary_pending_exact.buddy_order == buddy_order &&
-	    mz->window_expand_boundary_pending_exact.migratetype == MIGRATE_MOVABLE) {
+	    mz->window_expand_boundary_pending_exact.migratetype == migratetype) {
+		bool unmovable_pressure =
+			mz->window_expand_boundary_pending_exact.unmovable_pressure;
+		u64 signal_id =
+			mz->window_expand_boundary_pending_exact.signal_id;
+		u32 source_class =
+			mz->window_expand_boundary_pending_exact.source_class;
+
 		mz->window_expand_boundary_selector_pending_selected++;
 		mz->window_expand_boundary_selector_trace.pending_selected = true;
 		pick->from_prepare = true;
+		if (unmovable_pressure) {
+			mz->unmovable_pressure_claim_selected++;
+			pick->from_unmovable_pressure = true;
+			pick->unmovable_pressure_signal_id = signal_id;
+			pick->unmovable_pressure_source_class = source_class;
+		}
 		madoki_boundary_pending_exact_clear_locked(mz);
 	}
 	pick->page = page;
@@ -8853,6 +9309,11 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 	bool scan_reject_zone_boundary = false;
 	bool expand_boundary_candidate = false;
 	bool expand_from_prepare = false;
+	bool expand_from_unmovable_pressure = false;
+	u64 expand_unmovable_pressure_signal_id = 0;
+	u32 expand_unmovable_pressure_source_class = 0;
+	bool direct_boundary_enabled =
+		READ_ONCE(madoki_window_expand_direct_boundary_enabled);
 	unsigned int scanned = 0;
 
 	lockdep_assert_held(&zone->lock);
@@ -8867,6 +9328,36 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 	spin_lock(mz->lock);
 	if (shrink_window)
 		madoki_shrink_window_locked(zone, mz);
+
+	if (window_expand_enabled && migratetype == MIGRATE_UNMOVABLE &&
+	    madoki_unmovable_pressure_selector_note_pending_locked(zone, mz,
+								   order)) {
+		u32 pending_pb =
+			mz->window_expand_boundary_selector_trace.pending_pb;
+
+		if (madoki_try_boundary_expand_locked(zone, mz, pending_pb,
+						      MIGRATE_MOVABLE, order,
+						      1, &boundary_pick,
+						      &expand_primary_reject)) {
+			expand_page = boundary_pick.page;
+			expand_left = boundary_pick.new_left;
+			expand_right = boundary_pick.new_right;
+			expand_added = boundary_pick.added;
+			expand_start_pb = boundary_pick.start_pb;
+			expand_end_pb = boundary_pick.end_pb;
+			expand_order = boundary_pick.buddy_order;
+			expand_migratetype = boundary_pick.migratetype;
+			expand_boundary_candidate = true;
+			expand_from_prepare = boundary_pick.from_prepare;
+			expand_from_unmovable_pressure =
+				boundary_pick.from_unmovable_pressure;
+			expand_unmovable_pressure_signal_id =
+				boundary_pick.unmovable_pressure_signal_id;
+			expand_unmovable_pressure_source_class =
+				boundary_pick.unmovable_pressure_source_class;
+			goto scan_done;
+		}
+	}
 
 	if (window_expand_enabled &&
 	    madoki_boundary_selector_note_pending_locked(zone, mz, migratetype,
@@ -8888,6 +9379,12 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 			expand_migratetype = boundary_pick.migratetype;
 			expand_boundary_candidate = true;
 			expand_from_prepare = boundary_pick.from_prepare;
+			expand_from_unmovable_pressure =
+				boundary_pick.from_unmovable_pressure;
+			expand_unmovable_pressure_signal_id =
+				boundary_pick.unmovable_pressure_signal_id;
+			expand_unmovable_pressure_source_class =
+				boundary_pick.unmovable_pressure_source_class;
 			goto scan_done;
 		}
 	}
@@ -8931,7 +9428,7 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 			return page;
 		}
 
-		if (window_expand_enabled) {
+		if (window_expand_enabled && direct_boundary_enabled) {
 			if (!mz->window_empty) {
 				if (end_pb < mz->window_left_pb)
 					scan_seen_left = true;
@@ -9008,7 +9505,7 @@ scan_done:
 		return NULL;
 	}
 
-	if (!expand_page &&
+	if (!expand_page && direct_boundary_enabled &&
 	    madoki_select_boundary_expand_locked(zone, mz, migratetype, order,
 						 &boundary_pick,
 						 &expand_primary_reject)) {
@@ -9022,6 +9519,8 @@ scan_done:
 		expand_migratetype = boundary_pick.migratetype;
 		expand_boundary_candidate = true;
 		expand_from_prepare = boundary_pick.from_prepare;
+		expand_from_unmovable_pressure =
+			boundary_pick.from_unmovable_pressure;
 	}
 
 	mz->window_expand_attempted++;
@@ -9119,6 +9618,12 @@ scan_done:
 		mz->window_expand_new_left_pb_after = mz->window_left_pb;
 		mz->window_expand_new_right_pb_after = mz->window_right_pb;
 		mz->window_expand_bounds_updated_before_alloc++;
+		if (expand_from_unmovable_pressure)
+			madoki_unmovable_pressure_log_locked(mz,
+				MADOKI_UPRESSURE_EVENT_BOUNDS_COMMITTED,
+				expand_unmovable_pressure_signal_id,
+				expand_unmovable_pressure_source_class,
+				expand_order, expand_start_pb, expand_added);
 		if (!madoki_pageblock_range_in_window_locked(mz, expand_start_pb,
 							     expand_end_pb)) {
 			mz->window_expand_failed++;
@@ -9132,14 +9637,33 @@ scan_done:
 			spin_unlock(mz->lock);
 			return NULL;
 		}
-		if (expand_boundary_candidate) {
-			u32 actual_start_pb = U32_MAX;
-			u32 actual_end_pb = U32_MAX;
-			int current_mt;
+			if (expand_boundary_candidate) {
+				u32 actual_start_pb = U32_MAX;
+				u32 actual_end_pb = U32_MAX;
+				int current_mt;
 
-			if (!PageBuddy(expand_page) ||
-			    !madoki_page_order_pb_range(mz, expand_page,
-							expand_order,
+				if (expand_from_unmovable_pressure) {
+					unsigned long before_reprotect =
+						mz->window_pageblock_guard_reprotect_success;
+
+					mz->unmovable_pressure_claim_reprotect_attempted++;
+					madoki_pageblock_guard_reprotect_one_locked(zone, mz,
+										    expand_start_pb,
+										    true);
+					if (mz->window_pageblock_guard_reprotect_success !=
+					    before_reprotect) {
+						mz->unmovable_pressure_claim_reprotect_success++;
+						madoki_unmovable_pressure_log_locked(mz,
+							MADOKI_UPRESSURE_EVENT_WINDOW_REPROTECTED,
+							expand_unmovable_pressure_signal_id,
+							expand_unmovable_pressure_source_class,
+							expand_order, expand_start_pb, 1);
+					}
+				}
+
+				if (!PageBuddy(expand_page) ||
+				    !madoki_page_order_pb_range(mz, expand_page,
+								expand_order,
 							&actual_start_pb,
 							&actual_end_pb) ||
 			    actual_start_pb != expand_start_pb ||
@@ -9202,8 +9726,14 @@ scan_done:
 						  expand_order,
 						  expand_migratetype);
 			pick->requested_order = order;
-			pick->expanded = true;
-		}
+				pick->expanded = true;
+				pick->unmovable_pressure_claim =
+					expand_from_unmovable_pressure;
+				pick->unmovable_pressure_signal_id =
+					expand_unmovable_pressure_signal_id;
+				pick->unmovable_pressure_source_class =
+					expand_unmovable_pressure_source_class;
+			}
 		spin_unlock(mz->lock);
 		return expand_page;
 	}
@@ -9688,13 +10218,37 @@ static void madoki_note_allocation_success(struct zone *zone,
 								    &extents_after);
 			mz->window_expand_blocks_after = blocks_after;
 			mz->window_expand_extents_after = extents_after;
-			if (metadata_attached &&
-			    madoki_pageblock_range_unmovable_locked(zone, mz,
-								    pick->start_pb,
-								    pick->end_pb))
-				mz->window_expand_new_target_metadata_attached++;
-			if (mz->window_expand_blocks_before &&
-			    blocks_after >= mz->window_expand_blocks_before &&
+					if (metadata_attached &&
+					    madoki_pageblock_range_unmovable_locked(zone, mz,
+										    pick->start_pb,
+										    pick->end_pb))
+						mz->window_expand_new_target_metadata_attached++;
+					if (pick->unmovable_pressure_claim) {
+						u64 signal_id =
+							pick->unmovable_pressure_signal_id;
+						u32 source_class =
+							pick->unmovable_pressure_source_class;
+
+						mz->unmovable_pressure_claim_success++;
+						madoki_unmovable_pressure_log_locked(mz,
+							MADOKI_UPRESSURE_EVENT_ALLOCATION_COMPLETED,
+							signal_id, source_class,
+							alloc_order, pick->start_pb,
+							1UL << alloc_order);
+						if (metadata_attached) {
+							madoki_unmovable_pressure_log_locked(mz,
+								MADOKI_UPRESSURE_EVENT_METADATA_ATTACHED,
+								signal_id, source_class,
+								alloc_order, pick->start_pb,
+								remaining_pages);
+							madoki_unmovable_pressure_log_locked(mz,
+								MADOKI_UPRESSURE_EVENT_CYCLE_COMPLETE,
+								signal_id, source_class,
+								alloc_order, pick->start_pb, 1);
+						}
+					}
+					if (mz->window_expand_blocks_before &&
+					    blocks_after >= mz->window_expand_blocks_before &&
 			    mz->window_expand_old_left_pb_before != U32_MAX &&
 			    mz->window_expand_old_right_pb_before != U32_MAX &&
 			    mz->window_expand_old_left_pb_before ==
@@ -24417,6 +24971,190 @@ found:
 	spin_unlock_irqrestore(target->lock, flags);
 }
 
+static bool
+madoki_unmovable_pressure_mark_pending(struct zone *zone, struct madoki_zone *mz,
+				       unsigned long before_recorded,
+				       u64 signal_id, u32 source_class,
+				       unsigned int requested_order)
+{
+	struct madoki_boundary_pending_exact *pending;
+	unsigned long flags;
+	bool marked = false;
+
+	spin_lock_irqsave(&zone->lock, flags);
+	spin_lock(mz->lock);
+	pending = &mz->window_expand_boundary_pending_exact;
+	if (pending->valid && !pending->unmovable_pressure &&
+	    mz->window_expand_boundary_pending_exact_recorded > before_recorded) {
+		pending->unmovable_pressure = true;
+		pending->signal_id = signal_id;
+		pending->source_class = source_class;
+		pending->requested_order = requested_order;
+		pending->window_generation = mz->rebuild_seq;
+		pending->expires_jiffies = jiffies +
+			msecs_to_jiffies(max_t(u32, 1,
+				READ_ONCE(madoki_unmovable_pressure_pending_timeout_ms)));
+		mz->unmovable_pressure_worker_pending_recorded++;
+		mz->unmovable_pressure_last_pending_pb = pending->pb;
+		madoki_unmovable_pressure_log_locked(mz,
+			MADOKI_UPRESSURE_EVENT_EXACT_BUDDY_READY,
+			signal_id, source_class, pending->buddy_order,
+			pending->pb, pending->end_pfn - pending->start_pfn);
+		madoki_unmovable_pressure_log_locked(mz,
+			MADOKI_UPRESSURE_EVENT_PENDING_EXACT_PUBLISHED,
+			signal_id, source_class, pending->buddy_order,
+			pending->pb, pending->expires_jiffies);
+		marked = true;
+	}
+	spin_unlock(mz->lock);
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	return marked;
+}
+
+static void madoki_unmovable_pressure_workfn(struct work_struct *work)
+{
+	unsigned long before_prepare_attempted = 0;
+	unsigned long before_prepare_success = 0;
+	unsigned long before_drain_attempted = 0;
+	unsigned long before_drain_success = 0;
+	unsigned long before_pending_recorded = 0;
+	struct madoki_zone *target = NULL;
+	struct zone *target_zone = NULL;
+	u32 old_phase;
+	u32 source_class = 0;
+	u64 signal_id = 0;
+	unsigned int signal_order = 0;
+	unsigned long flags;
+	pg_data_t *pgdat;
+	unsigned int i;
+	bool marked;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (mz->unmovable_pressure_queued_work ||
+			    mz->unmovable_pressure_pending_signals) {
+				mz->unmovable_pressure_pending_signals = 0;
+				mz->unmovable_pressure_queued_work = 0;
+				mz->unmovable_pressure_inflight_signal = 1;
+				before_prepare_attempted =
+					mz->window_expand_boundary_prepare_attempted;
+				before_prepare_success =
+					mz->window_expand_boundary_prepare_success;
+				before_drain_attempted =
+					mz->window_expand_boundary_drain_attempted;
+				before_drain_success =
+					mz->window_expand_boundary_drain_success;
+				before_pending_recorded =
+					mz->window_expand_boundary_pending_exact_recorded;
+				signal_id = mz->unmovable_pressure_last_signal_id;
+				source_class = mz->unmovable_pressure_last_source_class;
+				signal_order = mz->unmovable_pressure_last_order;
+				target = mz;
+				target_zone = zone;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+			if (target)
+				goto found;
+		}
+	}
+
+	return;
+
+found:
+	if (!madoki_unmovable_pressure_active() ||
+	    !READ_ONCE(madoki_unmovable_pressure_execute_enabled)) {
+		spin_lock_irqsave(target->lock, flags);
+		target->unmovable_pressure_inflight_signal = 0;
+		target->unmovable_pressure_worker_cycles_after_disable++;
+		spin_unlock_irqrestore(target->lock, flags);
+		return;
+	}
+
+	spin_lock_irqsave(target->lock, flags);
+	if (target->window_expand_boundary_pending_exact.valid) {
+		target->unmovable_pressure_inflight_signal = 0;
+		target->unmovable_pressure_worker_pending_live_refused++;
+		target->window_expand_boundary_pending_exact_refused_live++;
+		spin_unlock_irqrestore(target->lock, flags);
+		return;
+	}
+	target->unmovable_pressure_worker_cycle_attempted++;
+	madoki_unmovable_pressure_log_locked(target,
+		MADOKI_UPRESSURE_EVENT_WORKER_STARTED,
+		signal_id, source_class, signal_order,
+		U32_MAX, target->unmovable_pressure_epoch);
+	madoki_unmovable_pressure_log_locked(target,
+		MADOKI_UPRESSURE_EVENT_BOUNDARY_REVALIDATED,
+		signal_id, source_class, signal_order,
+		U32_MAX, target->rebuild_seq);
+	spin_unlock_irqrestore(target->lock, flags);
+
+	old_phase = READ_ONCE(madoki_window_expand_trigger_phase);
+	WRITE_ONCE(madoki_window_expand_trigger_phase,
+		   MADOKI_EXPAND_TRIGGER_PHASE_WORKLOAD);
+	WRITE_ONCE(madoki_unmovable_pressure_worker_task, current);
+	madoki_window_expand_boundary_prepare_once();
+	for (i = 0; i < MADOKI_UNMOVABLE_PRESSURE_MAX_DRAINS; i++) {
+		bool pending = false;
+
+		madoki_window_expand_boundary_drain_once();
+		spin_lock_irqsave(target->lock, flags);
+		pending = target->window_expand_boundary_pending_exact.valid &&
+			  target->window_expand_boundary_pending_exact_recorded >
+			  before_pending_recorded;
+		madoki_unmovable_pressure_log_locked(target,
+			MADOKI_UPRESSURE_EVENT_DRAIN_BATCH,
+			signal_id, source_class, signal_order,
+			pending ? target->window_expand_boundary_pending_exact.pb :
+				  U32_MAX, i + 1);
+		spin_unlock_irqrestore(target->lock, flags);
+		if (pending)
+			break;
+		cond_resched();
+	}
+	WRITE_ONCE(madoki_unmovable_pressure_worker_task, NULL);
+	WRITE_ONCE(madoki_window_expand_trigger_phase, old_phase);
+
+	marked = madoki_unmovable_pressure_mark_pending(target_zone, target,
+						       before_pending_recorded,
+						       signal_id, source_class,
+						       signal_order);
+
+	spin_lock_irqsave(target->lock, flags);
+	target->unmovable_pressure_inflight_signal = 0;
+	target->unmovable_pressure_worker_prepare_attempted +=
+		madoki_delta(target->window_expand_boundary_prepare_attempted,
+			     before_prepare_attempted);
+	target->unmovable_pressure_worker_prepare_success +=
+		madoki_delta(target->window_expand_boundary_prepare_success,
+			     before_prepare_success);
+	target->unmovable_pressure_worker_drain_attempted +=
+		madoki_delta(target->window_expand_boundary_drain_attempted,
+			     before_drain_attempted);
+	target->unmovable_pressure_worker_drain_success +=
+		madoki_delta(target->window_expand_boundary_drain_success,
+			     before_drain_success);
+	if (marked) {
+		target->unmovable_pressure_worker_cycle_success++;
+	} else {
+		target->unmovable_pressure_worker_cycle_no_candidate_expected++;
+		madoki_unmovable_pressure_log_locked(target,
+			MADOKI_UPRESSURE_EVENT_EXPECTED_ABORT,
+			signal_id, source_class, signal_order,
+			U32_MAX, 0);
+	}
+	spin_unlock_irqrestore(target->lock, flags);
+}
+
 int madoki_movable_scheduler_epoch_reset_once(void)
 {
 	bool has_failure = false;
@@ -24715,6 +25453,7 @@ int madoki_movable_pressure_quiesce_once(void)
 
 	WRITE_ONCE(madoki_movable_pressure_enabled, false);
 	WRITE_ONCE(madoki_movable_pressure_execute_enabled, false);
+	WRITE_ONCE(madoki_movable_pressure_observe_only, false);
 	for_each_online_pgdat(pgdat) {
 		struct zone *zone;
 
@@ -24783,6 +25522,209 @@ int madoki_movable_pressure_epoch_reset_once(void)
 				mz->pressure_epoch_reset_success++;
 			}
 			spin_unlock_irqrestore(mz->lock, flags);
+			ret = 0;
+		}
+	}
+	return has_failure ? -EUCLEAN : ret;
+}
+
+int madoki_unmovable_pressure_default_off_check_once(void)
+{
+	bool enabled = madoki_unmovable_pressure_active();
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (!enabled && !mz->unmovable_pressure_pending_signals &&
+			    !mz->unmovable_pressure_queued_work &&
+			    !mz->unmovable_pressure_inflight_signal &&
+			    !mz->unmovable_pressure_queue_attempted &&
+			    !mz->unmovable_pressure_worker_cycle_attempted) {
+				mz->unmovable_pressure_default_off_confirmed++;
+				mz->unmovable_pressure_default_off_suppressed++;
+				ret = 0;
+			} else {
+				mz->unmovable_pressure_default_off_violation++;
+				ret = -EBUSY;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	return ret;
+}
+
+int madoki_unmovable_pressure_observe_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	if (!madoki_unmovable_pressure_active())
+		return -EACCES;
+	if (!READ_ONCE(madoki_unmovable_pressure_observe_only))
+		return -EPERM;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			if (!mz->window_empty) {
+				madoki_unmovable_pressure_record_signal_locked(
+					mz, MADOKI_UNMOVABLE_PRESSURE_DIRECT, 0);
+				ret = 0;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+			if (!ret)
+				return 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_unmovable_pressure_no_mutation_check_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+			bool clean;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(mz->lock, flags);
+			clean = !mz->unmovable_pressure_observe_only_worker_queued &&
+				!mz->unmovable_pressure_observe_only_migration_attempted &&
+				!mz->unmovable_pressure_observe_only_pending_recorded &&
+				!mz->unmovable_pressure_observe_only_bounds_mutation;
+			if (clean) {
+				mz->unmovable_pressure_observe_only_no_mutation_confirmed++;
+				ret = 0;
+			} else {
+				mz->unmovable_pressure_internal_failure++;
+				ret = -EUCLEAN;
+			}
+			spin_unlock_irqrestore(mz->lock, flags);
+		}
+	}
+	return ret;
+}
+
+int madoki_unmovable_pressure_quiesce_once(void)
+{
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	WRITE_ONCE(madoki_unmovable_pressure_enabled, false);
+	WRITE_ONCE(madoki_unmovable_pressure_execute_enabled, false);
+	WRITE_ONCE(madoki_unmovable_pressure_observe_only, false);
+	cancel_work_sync(&madoki_unmovable_pressure_work);
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			mz->unmovable_pressure_quiesce_attempted++;
+			mz->unmovable_pressure_pending_signals = 0;
+			mz->unmovable_pressure_queued_work = 0;
+			mz->unmovable_pressure_inflight_signal = 0;
+			if (mz->window_expand_boundary_pending_exact.valid &&
+			    mz->window_expand_boundary_pending_exact.unmovable_pressure)
+				madoki_boundary_pending_exact_clear_locked(mz);
+			mz->unmovable_pressure_quiesce_success++;
+			if (!madoki_unmovable_pressure_active())
+				mz->unmovable_pressure_final_disabled_confirmed++;
+			if (!mz->unmovable_pressure_pending_signals &&
+			    !mz->unmovable_pressure_queued_work &&
+			    !mz->unmovable_pressure_inflight_signal)
+				mz->unmovable_pressure_final_no_pending_work++;
+			madoki_unmovable_pressure_log_locked(mz,
+				MADOKI_UPRESSURE_EVENT_QUIESCE_COMPLETE,
+				mz->unmovable_pressure_last_signal_id,
+				mz->unmovable_pressure_last_source_class,
+				mz->unmovable_pressure_last_order,
+				mz->unmovable_pressure_last_pending_pb,
+				mz->unmovable_pressure_final_no_pending_work);
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
+			ret = 0;
+		}
+	}
+	return ret;
+}
+
+int madoki_unmovable_pressure_epoch_reset_once(void)
+{
+	bool has_failure = false;
+	pg_data_t *pgdat;
+	int ret = -ENOENT;
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			struct madoki_zone *mz = &zone->immobile.madoki;
+			unsigned long flags;
+
+			if (!madoki_managed_zone(zone))
+				continue;
+			spin_lock_irqsave(&zone->lock, flags);
+			spin_lock(mz->lock);
+			mz->unmovable_pressure_epoch_reset_attempted++;
+			if (mz->unmovable_pressure_default_off_violation ||
+			    mz->unmovable_pressure_queue_failed_internal ||
+			    mz->unmovable_pressure_worker_cycle_failed_internal ||
+			    mz->unmovable_pressure_eventlog_events_dropped ||
+			    mz->unmovable_pressure_eventlog_overflow_seen ||
+			    mz->unmovable_pressure_eventlog_bad_sequence ||
+			    mz->unmovable_pressure_eventlog_missing_required_event ||
+			    mz->unmovable_pressure_eventlog_summary_mismatch ||
+			    mz->unmovable_pressure_internal_failure) {
+				mz->unmovable_pressure_epoch_reset_preserved_failures++;
+				has_failure = true;
+			} else {
+				mz->unmovable_pressure_pending_signals = 0;
+				mz->unmovable_pressure_queued_work = 0;
+				mz->unmovable_pressure_inflight_signal = 0;
+				if (mz->window_expand_boundary_pending_exact.valid &&
+				    mz->window_expand_boundary_pending_exact.unmovable_pressure)
+					madoki_boundary_pending_exact_clear_locked(mz);
+				madoki_unmovable_pressure_eventlog_reset_locked(mz);
+				mz->unmovable_pressure_epoch++;
+				mz->unmovable_pressure_epoch_reset_success++;
+			}
+			spin_unlock(mz->lock);
+			spin_unlock_irqrestore(&zone->lock, flags);
 			ret = 0;
 		}
 	}
@@ -29125,6 +30067,9 @@ struct page *rmqueue(struct zone *preferred_zone,
 #ifdef CONFIG_MADOKI
 	madoki_pre_fallback_signal =
 		madoki_prepare_pre_fallback_signal(zone, migratetype);
+	madoki_note_unmovable_pressure(zone, order, gfp_flags, alloc_flags,
+				       migratetype,
+				       MADOKI_UNMOVABLE_PRESSURE_DIRECT);
 #endif
 
 	page = rmqueue_buddy(preferred_zone, zone, order, gfp_flags,

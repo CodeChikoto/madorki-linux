@@ -79,6 +79,7 @@ extern bool madoki_dryrun_enabled;
 extern bool madoki_pre_fallback_evac_enabled;
 extern bool madoki_bulk_refill_enabled;
 extern bool madoki_window_expand_enabled;
+extern bool madoki_window_expand_direct_boundary_enabled;
 extern bool madoki_fallback_filter_enabled;
 extern bool madoki_fallback_filter_validate_first_enabled;
 extern bool madoki_window_bestfit_enabled;
@@ -98,6 +99,9 @@ extern bool madoki_movable_scheduler_enabled;
 extern bool madoki_movable_pressure_enabled;
 extern bool madoki_movable_pressure_observe_only;
 extern bool madoki_movable_pressure_execute_enabled;
+extern bool madoki_unmovable_pressure_enabled;
+extern bool madoki_unmovable_pressure_observe_only;
+extern bool madoki_unmovable_pressure_execute_enabled;
 extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
@@ -112,6 +116,10 @@ extern u32 madoki_movable_scheduler_retry_budget;
 extern u32 madoki_movable_pressure_max_signals_per_epoch;
 extern u32 madoki_movable_pressure_max_queue_depth;
 extern u32 madoki_movable_pressure_min_interval_ms;
+extern u32 madoki_unmovable_pressure_max_signals_per_epoch;
+extern u32 madoki_unmovable_pressure_max_queue_depth;
+extern u32 madoki_unmovable_pressure_min_interval_ms;
+extern u32 madoki_unmovable_pressure_pending_timeout_ms;
 int madoki_pageblock_state_locked(struct zone *zone, unsigned long pbindex,
 				  enum madoki_pageblock_state *state);
 int madoki_rebuild_intervals(struct zone *zone);
@@ -225,6 +233,11 @@ int madoki_movable_pressure_observe_once(void);
 int madoki_movable_pressure_no_mutation_check_once(void);
 int madoki_movable_pressure_quiesce_once(void);
 int madoki_movable_pressure_epoch_reset_once(void);
+int madoki_unmovable_pressure_default_off_check_once(void);
+int madoki_unmovable_pressure_observe_once(void);
+int madoki_unmovable_pressure_no_mutation_check_once(void);
+int madoki_unmovable_pressure_quiesce_once(void);
+int madoki_unmovable_pressure_epoch_reset_once(void);
 int madoki_freshstate_setup_once(void);
 int madoki_freshstate_expand_chain_once(void);
 int madoki_test_seed_expand_right_once(void);
@@ -783,6 +796,31 @@ static inline int madoki_movable_pressure_quiesce_once(void)
 }
 
 static inline int madoki_movable_pressure_epoch_reset_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_unmovable_pressure_default_off_check_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_unmovable_pressure_observe_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_unmovable_pressure_no_mutation_check_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_unmovable_pressure_quiesce_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_unmovable_pressure_epoch_reset_once(void)
 {
 	return -EOPNOTSUPP;
 }

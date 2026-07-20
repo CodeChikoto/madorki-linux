@@ -361,16 +361,61 @@ struct madoki_boundary_worker_cycle_summary {
 
 struct madoki_boundary_pending_exact {
 	bool valid;
+	bool unmovable_pressure;
 	u64 attempt;
+	u64 signal_id;
 	u32 side;
 	u32 pb;
 	u32 window_left_pb;
 	u32 window_right_pb;
+	u32 requested_order;
 	u32 buddy_order;
 	int migratetype;
+	unsigned long window_generation;
 	unsigned long start_pfn;
 	unsigned long end_pfn;
 	unsigned long recorded_jiffies;
+	unsigned long expires_jiffies;
+	u32 source_class;
+};
+
+#define MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS 512
+
+enum madoki_unmovable_pressure_event_type {
+	MADOKI_UPRESSURE_EVENT_NONE = 0,
+	MADOKI_UPRESSURE_EVENT_PRESSURE_OBSERVED,
+	MADOKI_UPRESSURE_EVENT_PRESSURE_QUEUED,
+	MADOKI_UPRESSURE_EVENT_WORKER_STARTED,
+	MADOKI_UPRESSURE_EVENT_BOUNDARY_REVALIDATED,
+	MADOKI_UPRESSURE_EVENT_DRAIN_BATCH,
+	MADOKI_UPRESSURE_EVENT_EXACT_BUDDY_READY,
+	MADOKI_UPRESSURE_EVENT_PENDING_EXACT_PUBLISHED,
+	MADOKI_UPRESSURE_EVENT_SELECTOR_CLAIMED,
+	MADOKI_UPRESSURE_EVENT_BOUNDS_COMMITTED,
+	MADOKI_UPRESSURE_EVENT_ALLOCATION_COMPLETED,
+	MADOKI_UPRESSURE_EVENT_METADATA_ATTACHED,
+	MADOKI_UPRESSURE_EVENT_WINDOW_REPROTECTED,
+	MADOKI_UPRESSURE_EVENT_CYCLE_COMPLETE,
+	MADOKI_UPRESSURE_EVENT_EXPECTED_ABORT,
+	MADOKI_UPRESSURE_EVENT_INTERNAL_FAILURE,
+	MADOKI_UPRESSURE_EVENT_QUIESCE_COMPLETE,
+};
+
+struct madoki_unmovable_pressure_event {
+	u64 run_id;
+	u64 seq;
+	u64 signal_id;
+	unsigned long stamp;
+	u32 type;
+	u32 source_class;
+	u32 order;
+	u32 pb;
+	u32 old_left;
+	u32 old_right;
+	u32 new_left;
+	u32 new_right;
+	unsigned long generation;
+	unsigned long value;
 };
 
 struct madoki_boundary_selector_trace {
@@ -1691,12 +1736,18 @@ struct madoki_zone {
 	/* #71C10: pending exact records replaced before consumption/loss. */
 	unsigned long window_expand_boundary_pending_exact_cleared;
 	/* #71C10: pending exact records cleared after selection or loss. */
+	unsigned long window_expand_boundary_pending_exact_refused_live;
+	/* #73AA: live pending exact records left intact instead of overwritten. */
 	unsigned long window_expand_boundary_handoff_checked;
 	/* #71C10: pending exact records revalidated before selection/handoff. */
 	unsigned long window_expand_boundary_handoff_still_adjacent;
 	/* #71C10: pending exact record remained an immediate boundary. */
 	unsigned long window_expand_boundary_handoff_lost_not_adjacent;
 	/* #71C10: pending exact record lost adjacency before selection. */
+	unsigned long window_expand_boundary_handoff_lost_expired;
+	/* #73AA: pending exact record expired before selection. */
+	unsigned long window_expand_boundary_handoff_lost_generation;
+	/* #73AA: pending exact record lost its source window generation. */
 	unsigned long window_expand_boundary_handoff_lost_not_buddy;
 	/* #71C10: pending exact record no longer PageBuddy. */
 	unsigned long window_expand_boundary_handoff_lost_wrong_order;
@@ -3529,6 +3580,89 @@ struct madoki_zone {
 	bool pressure_last_execute_mode;
 	bool pressure_last_would_schedule;
 	bool pressure_last_queued;
+	unsigned long unmovable_pressure_schema_version;
+	unsigned long unmovable_pressure_default_off_confirmed;
+	unsigned long unmovable_pressure_default_off_suppressed;
+	unsigned long unmovable_pressure_default_off_violation;
+	unsigned long unmovable_pressure_pending_signals;
+	unsigned long unmovable_pressure_queued_work;
+	unsigned long unmovable_pressure_inflight_signal;
+	unsigned long unmovable_pressure_final_disabled_confirmed;
+	unsigned long unmovable_pressure_final_no_pending_work;
+	unsigned long unmovable_pressure_epoch;
+	unsigned long unmovable_pressure_epoch_reset_attempted;
+	unsigned long unmovable_pressure_epoch_reset_success;
+	unsigned long unmovable_pressure_epoch_reset_preserved_failures;
+	unsigned long unmovable_pressure_quiesce_attempted;
+	unsigned long unmovable_pressure_quiesce_success;
+	unsigned long unmovable_pressure_signal_observed_total;
+	unsigned long unmovable_pressure_observe_only_signals;
+	unsigned long unmovable_pressure_observe_only_would_schedule;
+	unsigned long unmovable_pressure_observe_only_no_mutation_confirmed;
+	unsigned long unmovable_pressure_observe_only_worker_queued;
+	unsigned long unmovable_pressure_observe_only_migration_attempted;
+	unsigned long unmovable_pressure_observe_only_pending_recorded;
+	unsigned long unmovable_pressure_observe_only_bounds_mutation;
+	unsigned long unmovable_pressure_execute_disabled_suppressed;
+	unsigned long unmovable_pressure_queue_attempted;
+	unsigned long unmovable_pressure_queue_success;
+	unsigned long unmovable_pressure_queue_coalesced;
+	unsigned long unmovable_pressure_queue_deduped;
+	unsigned long unmovable_pressure_queue_rate_limited_expected;
+	unsigned long unmovable_pressure_queue_depth_max;
+	unsigned long unmovable_pressure_queue_overflow;
+	unsigned long unmovable_pressure_queue_failed_internal;
+	unsigned long unmovable_pressure_skip_order;
+	unsigned long unmovable_pressure_skip_context;
+	unsigned long unmovable_pressure_skip_no_window;
+	unsigned long unmovable_pressure_worker_cycle_attempted;
+	unsigned long unmovable_pressure_worker_cycle_success;
+	unsigned long unmovable_pressure_worker_cycle_no_candidate_expected;
+	unsigned long unmovable_pressure_worker_cycle_failed_internal;
+	unsigned long unmovable_pressure_worker_cycles_after_disable;
+	unsigned long unmovable_pressure_worker_prepare_attempted;
+	unsigned long unmovable_pressure_worker_prepare_success;
+	unsigned long unmovable_pressure_worker_drain_attempted;
+	unsigned long unmovable_pressure_worker_drain_success;
+	unsigned long unmovable_pressure_worker_pending_recorded;
+	unsigned long unmovable_pressure_worker_pending_live_refused;
+	unsigned long unmovable_pressure_pending_cleared;
+	unsigned long unmovable_pressure_claim_seen;
+	unsigned long unmovable_pressure_claim_matched;
+	unsigned long unmovable_pressure_claim_selected;
+	unsigned long unmovable_pressure_claim_success;
+	unsigned long unmovable_pressure_claim_lost;
+	unsigned long unmovable_pressure_claim_order_mismatch;
+	unsigned long unmovable_pressure_claim_expired;
+	unsigned long unmovable_pressure_claim_generation_lost;
+	unsigned long unmovable_pressure_claim_reprotect_attempted;
+	unsigned long unmovable_pressure_claim_reprotect_success;
+	unsigned long unmovable_pressure_internal_failure;
+	unsigned long unmovable_pressure_eventlog_schema_version;
+	unsigned long unmovable_pressure_eventlog_events_written;
+	unsigned long unmovable_pressure_eventlog_events_dropped;
+	unsigned long unmovable_pressure_eventlog_overflow_seen;
+	unsigned long unmovable_pressure_eventlog_bad_sequence;
+	unsigned long unmovable_pressure_eventlog_missing_required_event;
+	unsigned long unmovable_pressure_eventlog_summary_mismatch;
+	struct madoki_unmovable_pressure_event
+		unmovable_pressure_eventlog[MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS];
+	u64 unmovable_pressure_eventlog_next_seq;
+	u32 unmovable_pressure_eventlog_count;
+	u64 unmovable_pressure_next_signal_id;
+	u64 unmovable_pressure_last_signal_id;
+	unsigned long unmovable_pressure_last_stamp;
+	unsigned long unmovable_pressure_last_queue_jiffies;
+	unsigned long unmovable_pressure_last_window_generation;
+	u32 unmovable_pressure_last_source_class;
+	u32 unmovable_pressure_last_order;
+	u32 unmovable_pressure_last_old_left;
+	u32 unmovable_pressure_last_old_right;
+	u32 unmovable_pressure_last_pending_pb;
+	bool unmovable_pressure_last_observe_only;
+	bool unmovable_pressure_last_execute_mode;
+	bool unmovable_pressure_last_would_schedule;
+	bool unmovable_pressure_last_queued;
 	unsigned long window_movable_scan_cursor_pfn;
 	/* #70B-r2: next manual source-scan PFN cursor, observability only. */
 	unsigned long window_pageblock_type_seen_movable;
