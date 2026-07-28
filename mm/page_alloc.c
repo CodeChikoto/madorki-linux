@@ -6435,7 +6435,13 @@ madoki_unmovable_pressure_selector_note_pending_locked(struct zone *zone,
 	}
 
 	requested_order = pending.requested_order;
-	if (order != requested_order || order > pending.buddy_order) {
+	/*
+	 * The pressure request records the largest order that justified the
+	 * worker handoff. A later real unmovable request may be smaller and
+	 * safely split the prepared buddy, but it must not exceed the original
+	 * request or the selected buddy.
+	 */
+	if (order > requested_order || order > pending.buddy_order) {
 		trace->pending_order_mismatch = true;
 		mz->window_expand_boundary_selector_pending_order_mismatch++;
 		mz->unmovable_pressure_claim_order_mismatch++;
@@ -9570,10 +9576,13 @@ scan_done:
 		unsigned long selected_end_pfn =
 			selected_start_pfn + (1UL << expand_order);
 		unsigned long blocks_before = 0, extents_before = 0;
+		unsigned long before_reprotect_success =
+			mz->window_pageblock_guard_reprotect_success;
 		u32 old_left_pb = mz->window_empty ? U32_MAX :
 				   mz->window_left_pb;
 		u32 old_right_pb = mz->window_empty ? U32_MAX :
 				    mz->window_right_pb;
+		bool pressure_reprotect_logged = false;
 
 		madoki_count_window_metadata_locked(zone, mz, &blocks_before,
 						    &extents_before);
@@ -9618,6 +9627,8 @@ scan_done:
 		if (expand_from_prepare)
 			mz->window_expand_success_after_prepare++;
 		madoki_clear_active_evac_region_locked(mz);
+		if (expand_from_unmovable_pressure)
+			mz->unmovable_pressure_claim_reprotect_attempted++;
 		if (!madoki_set_window_bounds_for_path_locked(zone, mz,
 							      expand_left,
 							      expand_right,
@@ -9641,6 +9652,17 @@ scan_done:
 				expand_unmovable_pressure_signal_id,
 				expand_unmovable_pressure_source_class,
 				expand_order, expand_start_pb, expand_added);
+		if (expand_from_unmovable_pressure &&
+		    mz->window_pageblock_guard_reprotect_success !=
+		    before_reprotect_success) {
+			mz->unmovable_pressure_claim_reprotect_success++;
+			madoki_unmovable_pressure_log_locked(mz,
+				MADOKI_UPRESSURE_EVENT_WINDOW_REPROTECTED,
+				expand_unmovable_pressure_signal_id,
+				expand_unmovable_pressure_source_class,
+				expand_order, expand_start_pb, expand_added);
+			pressure_reprotect_logged = true;
+		}
 		if (!madoki_pageblock_range_in_window_locked(mz, expand_start_pb,
 							     expand_end_pb)) {
 			mz->window_expand_failed++;
@@ -9654,33 +9676,34 @@ scan_done:
 			spin_unlock(mz->lock);
 			return NULL;
 		}
-			if (expand_boundary_candidate) {
-				u32 actual_start_pb = U32_MAX;
-				u32 actual_end_pb = U32_MAX;
-				int current_mt;
+		if (expand_boundary_candidate) {
+			u32 actual_start_pb = U32_MAX;
+			u32 actual_end_pb = U32_MAX;
+			int current_mt;
 
-				if (expand_from_unmovable_pressure) {
-					unsigned long before_reprotect =
-						mz->window_pageblock_guard_reprotect_success;
+			if (expand_from_unmovable_pressure &&
+			    !pressure_reprotect_logged) {
+				unsigned long before_reprotect =
+					mz->window_pageblock_guard_reprotect_success;
 
-					mz->unmovable_pressure_claim_reprotect_attempted++;
-					madoki_pageblock_guard_reprotect_one_locked(zone, mz,
-										    expand_start_pb,
-										    true);
-					if (mz->window_pageblock_guard_reprotect_success !=
-					    before_reprotect) {
-						mz->unmovable_pressure_claim_reprotect_success++;
-						madoki_unmovable_pressure_log_locked(mz,
-							MADOKI_UPRESSURE_EVENT_WINDOW_REPROTECTED,
-							expand_unmovable_pressure_signal_id,
-							expand_unmovable_pressure_source_class,
-							expand_order, expand_start_pb, 1);
-					}
+				mz->unmovable_pressure_claim_reprotect_attempted++;
+				madoki_pageblock_guard_reprotect_one_locked(zone, mz,
+									    expand_start_pb,
+									    true);
+				if (mz->window_pageblock_guard_reprotect_success !=
+				    before_reprotect) {
+					mz->unmovable_pressure_claim_reprotect_success++;
+					madoki_unmovable_pressure_log_locked(mz,
+						MADOKI_UPRESSURE_EVENT_WINDOW_REPROTECTED,
+						expand_unmovable_pressure_signal_id,
+						expand_unmovable_pressure_source_class,
+						expand_order, expand_start_pb, 1);
 				}
+			}
 
-				if (!PageBuddy(expand_page) ||
-				    !madoki_page_order_pb_range(mz, expand_page,
-								expand_order,
+			if (!PageBuddy(expand_page) ||
+			    !madoki_page_order_pb_range(mz, expand_page,
+							expand_order,
 							&actual_start_pb,
 							&actual_end_pb) ||
 			    actual_start_pb != expand_start_pb ||
@@ -9715,8 +9738,12 @@ scan_done:
 		}
 		mz->window_expand_success++;
 		mz->window_expand_event_seq++;
-		mz->window_expand_last_trigger_phase =
-			READ_ONCE(madoki_window_expand_trigger_phase);
+		if (expand_from_unmovable_pressure)
+			mz->window_expand_last_trigger_phase =
+				MADOKI_EXPAND_TRIGGER_PHASE_WORKLOAD;
+		else
+			mz->window_expand_last_trigger_phase =
+				READ_ONCE(madoki_window_expand_trigger_phase);
 		switch (mz->window_expand_last_trigger_phase) {
 		case MADOKI_EXPAND_TRIGGER_PHASE_SEED:
 			mz->window_expand_success_seed_phase++;
@@ -29053,7 +29080,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
  */
 static int rmqueue_bulk(struct zone *zone, unsigned int order,
 			unsigned long count, struct list_head *list,
-			int migratetype, unsigned int alloc_flags)
+			int migratetype, gfp_t gfp_flags,
+			unsigned int alloc_flags)
 {
 	enum rmqueue_mode rmqm = RMQUEUE_NORMAL;
 	enum madoki_alloc_source madoki_bulk_source = MADOKI_SRC_UNKNOWN;
@@ -29078,12 +29106,16 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 	else
 		madoki_note_bulk_madoki_refill_skipped_non_unmovable(zone);
 
-	if (migratetype == MIGRATE_UNMOVABLE)
+	if (migratetype == MIGRATE_UNMOVABLE) {
+		madoki_note_unmovable_pressure(zone, order, gfp_flags,
+					       alloc_flags, migratetype,
+					       MADOKI_UNMOVABLE_PRESSURE_BULK);
 		madoki_bulk_source = madoki_bulk_refill_allowed ?
 				     MADOKI_SRC_BULK :
 				     MADOKI_SRC_BULK_NO_REFILL;
-	else if (migratetype == MIGRATE_MOVABLE)
+	} else if (migratetype == MIGRATE_MOVABLE) {
 		madoki_bulk_source = MADOKI_SRC_BULK_NO_REFILL;
+	}
 #endif
 
 	spin_lock_irqsave(&zone->lock, flags);
@@ -29903,6 +29935,7 @@ static int nr_pcp_alloc(struct per_cpu_pages *pcp, struct zone *zone, int order)
 static inline
 struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 			int migratetype,
+			gfp_t gfp_flags,
 			unsigned int alloc_flags,
 			struct per_cpu_pages *pcp,
 			struct list_head *list)
@@ -29921,7 +29954,7 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 
 			alloced = rmqueue_bulk(zone, order,
 					batch, list,
-					migratetype, alloc_flags);
+					migratetype, gfp_flags, alloc_flags);
 
 			pcp->count += alloced << order;
 #ifdef CONFIG_MADOKI
@@ -29984,7 +30017,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 /* Lock and remove page from the per-cpu list */
 static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 			struct zone *zone, unsigned int order,
-			int migratetype, unsigned int alloc_flags)
+			gfp_t gfp_flags, int migratetype,
+			unsigned int alloc_flags)
 {
 	struct per_cpu_pages *pcp;
 	struct list_head *list;
@@ -30012,7 +30046,8 @@ static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 	pcp->free_count >>= 1;
 	list = &pcp->lists[order_to_pindex(migratetype, order)];
 	madoki_pcp_empty = list_empty(list);
-	page = __rmqueue_pcplist(zone, order, migratetype, alloc_flags, pcp, list);
+	page = __rmqueue_pcplist(zone, order, migratetype, gfp_flags,
+				 alloc_flags, pcp, list);
 	pcp_spin_unlock(pcp);
 	pcp_trylock_finish(UP_flags);
 #ifdef CONFIG_MADOKI
@@ -30061,7 +30096,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 #endif
 	if (likely(pcp_allowed_order(order))) {
 		page = rmqueue_pcplist(preferred_zone, zone, order,
-				       migratetype, alloc_flags);
+				       gfp_flags, migratetype, alloc_flags);
 		if (likely(page)) {
 #ifdef CONFIG_MADOKI
 			madoki_attr_path = MADOKI_ATTR_PATH_PCP;
@@ -31702,8 +31737,8 @@ retry_this_zone:
 			continue;
 		}
 
-		page = __rmqueue_pcplist(zone, 0, ac.migratetype, alloc_flags,
-								pcp, pcp_list);
+		page = __rmqueue_pcplist(zone, 0, ac.migratetype, gfp,
+					 alloc_flags, pcp, pcp_list);
 		if (unlikely(!page)) {
 			/* Try and allocate at least one page */
 			if (!nr_account) {
