@@ -568,6 +568,17 @@ static inline bool madoki_unmovable_pressure_active(void)
 	return READ_ONCE(madoki_unmovable_pressure_enabled);
 }
 
+static inline bool madoki_unmovable_pressure_execute_active(void)
+{
+	/*
+	 * Execute mode keeps the allocator selector handoff-only for the full
+	 * armed interval. Pressure enablement controls signal accounting and
+	 * worker scheduling, but selector-side direct expansion/adoption must
+	 * stay blocked even while validation arms the controls.
+	 */
+	return READ_ONCE(madoki_unmovable_pressure_execute_enabled);
+}
+
 static inline bool madoki_window_is_empty(struct madoki_zone *mz)
 {
 	return mz->window_empty;
@@ -6442,9 +6453,8 @@ madoki_unmovable_pressure_selector_note_pending_locked(struct zone *zone,
 	 * request or the selected buddy.
 	 */
 	if (order > requested_order || order > pending.buddy_order) {
+		/* Higher-order probes are workload noise, not failed claims. */
 		trace->pending_order_mismatch = true;
-		mz->window_expand_boundary_selector_pending_order_mismatch++;
-		mz->unmovable_pressure_claim_order_mismatch++;
 		return false;
 	}
 
@@ -9412,6 +9422,13 @@ __get_page_from_free_area_prefer_madoki(struct zone *zone,
 		}
 	}
 
+	if (madoki_unmovable_pressure_execute_active()) {
+		if (pick)
+			pick->madoki_preferred_failed = true;
+		spin_unlock(mz->lock);
+		return NULL;
+	}
+
 	if (allow_internal_adopt && migratetype == MIGRATE_MOVABLE) {
 		page = madoki_window_internal_adopt_locked(zone, mz, order, pick);
 		if (page) {
@@ -9607,7 +9624,6 @@ scan_done:
 		mz->window_expand_new_left_pb_after = U32_MAX;
 		mz->window_expand_new_right_pb_after = U32_MAX;
 		mz->window_expand_old_metadata_preserved = 0;
-		mz->window_expand_new_target_metadata_attached = 0;
 		mz->window_expand_last_right_pb_before = old_right_pb;
 		mz->window_expand_last_right_pb_after = (u32)expand_right;
 		mz->window_expand_last_alloc_pfn = 0;
@@ -27018,6 +27034,9 @@ madoki_freshstate_setup_zone_locked(struct zone *zone, struct madoki_zone *mz)
 
 		if (!madoki_test_seed_left_ok_locked(zone, mz, anchor_pb,
 						     false))
+			continue;
+		if (!madoki_pageblock_suitable_for_unmovable_locked(zone,
+								    anchor_pb))
 			continue;
 		if (!madoki_freshstate_setup_target_locked(zone, mz,
 							  target_pb,
