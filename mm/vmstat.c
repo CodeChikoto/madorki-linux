@@ -1783,6 +1783,33 @@ static const char * const madoki_boundary_state_machine_names[] = {
 	[MADOKI_BOUNDARY_STATE_FAILED_INTERNAL] = "FAILED_INTERNAL",
 };
 
+static const char * const madoki_bounds_reason_names[] = {
+	[MADOKI_BOUNDS_REASON_NONE] = "none",
+	[MADOKI_BOUNDS_REASON_INIT_ADOPTION] = "initialization_adoption",
+	[MADOKI_BOUNDS_REASON_ANCHOR_REBASE] = "anchor_refresh_rebase",
+	[MADOKI_BOUNDS_REASON_EXACT_EXPAND] = "exact_expansion",
+	[MADOKI_BOUNDS_REASON_NORMAL_SHRINK] = "normal_shrink",
+	[MADOKI_BOUNDS_REASON_RESET_DISABLE] = "reset_disable",
+	[MADOKI_BOUNDS_REASON_MANUAL_DEBUG] = "manual_debug",
+	[MADOKI_BOUNDS_REASON_ROLLBACK] = "rollback",
+};
+
+static const char * const madoki_bounds_outcome_names[] = {
+	[MADOKI_BOUNDS_OUTCOME_COMMITTED] = "committed",
+	[MADOKI_BOUNDS_OUTCOME_REFUSED] = "refused",
+	[MADOKI_BOUNDS_OUTCOME_ROLLED_BACK] = "rolled_back",
+	[MADOKI_BOUNDS_OUTCOME_NO_CHANGE] = "no_change",
+};
+
+static const char * const madoki_bounds_direction_names[] = {
+	[MADOKI_BOUNDS_DIR_NONE] = "none",
+	[MADOKI_BOUNDS_DIR_ENLARGE] = "enlarge",
+	[MADOKI_BOUNDS_DIR_SHRINK] = "shrink",
+	[MADOKI_BOUNDS_DIR_RELOCATE] = "relocate",
+	[MADOKI_BOUNDS_DIR_RESET] = "reset",
+	[MADOKI_BOUNDS_DIR_MIXED] = "mixed",
+};
+
 static const char * const madoki_boundary_worker_event_names[] = {
 	[MADOKI_BOUNDARY_WORKER_EVENT_NONE] = "NONE",
 	[MADOKI_BOUNDARY_WORKER_EVENT_WORK_QUEUED] = "WORK_QUEUED",
@@ -1926,6 +1953,33 @@ static const char *madoki_boundary_state_machine_name(unsigned int state)
 	if (state < ARRAY_SIZE(madoki_boundary_state_machine_names) &&
 	    madoki_boundary_state_machine_names[state])
 		return madoki_boundary_state_machine_names[state];
+
+	return "UNKNOWN";
+}
+
+static const char *madoki_bounds_reason_name(unsigned int reason)
+{
+	if (reason < ARRAY_SIZE(madoki_bounds_reason_names) &&
+	    madoki_bounds_reason_names[reason])
+		return madoki_bounds_reason_names[reason];
+
+	return "UNKNOWN";
+}
+
+static const char *madoki_bounds_outcome_name(unsigned int outcome)
+{
+	if (outcome < ARRAY_SIZE(madoki_bounds_outcome_names) &&
+	    madoki_bounds_outcome_names[outcome])
+		return madoki_bounds_outcome_names[outcome];
+
+	return "UNKNOWN";
+}
+
+static const char *madoki_bounds_direction_name(unsigned int direction)
+{
+	if (direction < ARRAY_SIZE(madoki_bounds_direction_names) &&
+	    madoki_bounds_direction_names[direction])
+		return madoki_bounds_direction_names[direction];
 
 	return "UNKNOWN";
 }
@@ -2837,6 +2891,56 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   selector_trace->pending_order,
 		   selector_trace->pending_migratetype);
 	seq_printf(m,
+		   "  bounds_73ab: transactions=%lu committed=%lu refused=%lu rolled_back=%lu no_change=%lu commits=%lu event_dropped=%lu unattributed=%lu invalid_generation=%lu invalid_zone=%lu invalid_interval=%lu summary_mismatch=%lu provisional_before_commit=%lu next_transaction=%llu event_count=%u event_next_seq=%llu\n",
+		   mz->bounds_transaction_total,
+		   mz->bounds_outcome_committed,
+		   mz->bounds_outcome_refused,
+		   mz->bounds_outcome_rolled_back,
+		   mz->bounds_outcome_no_change,
+		   mz->bounds_commit_total,
+		   mz->bounds_change_event_dropped,
+		   mz->bounds_change_unattributed,
+		   mz->bounds_change_invalid_generation,
+		   mz->bounds_change_invalid_zone,
+		   mz->bounds_change_invalid_interval,
+		   mz->bounds_change_summary_mismatch,
+		   mz->provisional_bounds_published_before_transaction_commit,
+		   (unsigned long long)mz->bounds_transaction_next_id,
+		   mz->bounds_eventlog_count,
+		   (unsigned long long)mz->bounds_eventlog_next_seq);
+	seq_printf(m,
+		   "  purity_audit_73ab: enabled=%d attempted=%lu success=%lu skipped_disabled=%lu no_window=%lu invalid_interval=%lu budget_exhausted=%lu epoch=%lu interval=[%u,%u] window=[%u,%u] scanned_pageblocks=%u free_pages=%lu eligible_migratable_pages=%lu migrated_pages=%lu isolated_pages=%lu unevictable_pages=%lu busy_or_refused_pages=%lu other_non_migratable_pages=%lu unknown_pages=%lu pinned_confirmed_pages=%lu possibly_pinned_pages=%lu thp_pages=%lu compound_pages=%lu unsafe_pageblocks=%lu movable_clean_pageblocks=%lu hybrid_pageblocks=%lu unmovable_pageblocks=%lu other_pageblocks=%lu\n",
+		   READ_ONCE(madoki_window_purity_audit_enabled),
+		   mz->window_purity_audit_attempted,
+		   mz->window_purity_audit_success,
+		   mz->window_purity_audit_skipped_disabled,
+		   mz->window_purity_audit_no_window,
+		   mz->window_purity_audit_invalid_interval,
+		   mz->window_purity_audit_budget_exhausted,
+		   mz->window_purity_audit_epoch,
+		   mz->window_purity_audit_last_start_pb,
+		   mz->window_purity_audit_last_end_pb,
+		   mz->window_purity_audit_last_window_left_pb,
+		   mz->window_purity_audit_last_window_right_pb,
+		   mz->window_purity_audit_last_scanned_pageblocks,
+		   mz->window_purity_audit_last_free_pages,
+		   mz->window_purity_audit_last_eligible_migratable_pages,
+		   mz->window_purity_audit_last_migrated_pages,
+		   mz->window_purity_audit_last_isolated_pages,
+		   mz->window_purity_audit_last_unevictable_pages,
+		   mz->window_purity_audit_last_busy_or_refused_pages,
+		   mz->window_purity_audit_last_other_non_migratable_pages,
+		   mz->window_purity_audit_last_unknown_pages,
+		   mz->window_purity_audit_last_pinned_confirmed_pages,
+		   mz->window_purity_audit_last_possibly_pinned_pages,
+		   mz->window_purity_audit_last_thp_pages,
+		   mz->window_purity_audit_last_compound_pages,
+		   mz->window_purity_audit_last_unsafe_pageblocks,
+		   mz->window_purity_audit_last_movable_clean_pageblocks,
+		   mz->window_purity_audit_last_hybrid_pageblocks,
+		   mz->window_purity_audit_last_unmovable_pageblocks,
+		   mz->window_purity_audit_last_other_pageblocks);
+	seq_printf(m,
 		   "  test_seed_expand_right: attempted=%lu success=%lu failed=%lu target_pb=%u target_pfn=[%lu,%lu) buddy_order=%u buddy_pb=[%u,%u] right_before=%u\n",
 		   mz->test_seed_expand_right_attempted,
 		   mz->test_seed_expand_right_success,
@@ -3241,6 +3345,12 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks));
 	seq_printf(m, " window_internal_refresh_adopt_budget_pageblocks=%u",
 		   READ_ONCE(madoki_window_internal_refresh_adopt_budget_pageblocks));
+	seq_printf(m, " window_purity_audit_enabled=%d",
+		   READ_ONCE(madoki_window_purity_audit_enabled));
+	seq_printf(m, " window_purity_audit_start_pb=%u",
+		   READ_ONCE(madoki_window_purity_audit_start_pb));
+	seq_printf(m, " window_purity_audit_pageblocks=%u",
+		   READ_ONCE(madoki_window_purity_audit_pageblocks));
 	seq_printf(m, " movable_scheduler_enabled=%d",
 		   READ_ONCE(madoki_movable_scheduler_enabled));
 	seq_printf(m, " movable_scheduler_max_cycles=%u",
@@ -6499,6 +6609,120 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->cache_stale_generation_seen);
 	seq_printf(m, "    cache_stale_generation_refused: %lu\n",
 		   mz->cache_stale_generation_refused);
+	seq_puts(m, "  bounds_73ab:\n");
+	seq_printf(m, "    bounds_transaction_total: %lu\n",
+		   mz->bounds_transaction_total);
+	seq_printf(m, "    bounds_outcome_committed: %lu\n",
+		   mz->bounds_outcome_committed);
+	seq_printf(m, "    bounds_outcome_refused: %lu\n",
+		   mz->bounds_outcome_refused);
+	seq_printf(m, "    bounds_outcome_rolled_back: %lu\n",
+		   mz->bounds_outcome_rolled_back);
+	seq_printf(m, "    bounds_outcome_no_change: %lu\n",
+		   mz->bounds_outcome_no_change);
+	seq_printf(m, "    bounds_commit_total: %lu\n",
+		   mz->bounds_commit_total);
+	seq_printf(m, "    bounds_commit_reason_init_adoption: %lu\n",
+		   mz->bounds_commit_reason_init_adoption);
+	seq_printf(m, "    bounds_commit_reason_anchor_rebase: %lu\n",
+		   mz->bounds_commit_reason_anchor_rebase);
+	seq_printf(m, "    bounds_commit_reason_exact_expand: %lu\n",
+		   mz->bounds_commit_reason_exact_expand);
+	seq_printf(m, "    bounds_commit_reason_normal_shrink: %lu\n",
+		   mz->bounds_commit_reason_normal_shrink);
+	seq_printf(m, "    bounds_commit_reason_reset_disable: %lu\n",
+		   mz->bounds_commit_reason_reset_disable);
+	seq_printf(m, "    bounds_commit_reason_manual_debug: %lu\n",
+		   mz->bounds_commit_reason_manual_debug);
+	seq_printf(m, "    bounds_commit_reason_rollback: %lu\n",
+		   mz->bounds_commit_reason_rollback);
+	seq_printf(m, "    bounds_change_unattributed: %lu\n",
+		   mz->bounds_change_unattributed);
+	seq_printf(m, "    bounds_change_duplicate_reason: %lu\n",
+		   mz->bounds_change_duplicate_reason);
+	seq_printf(m, "    bounds_change_invalid_generation: %lu\n",
+		   mz->bounds_change_invalid_generation);
+	seq_printf(m, "    bounds_change_invalid_zone: %lu\n",
+		   mz->bounds_change_invalid_zone);
+	seq_printf(m, "    bounds_change_invalid_interval: %lu\n",
+		   mz->bounds_change_invalid_interval);
+	seq_printf(m, "    bounds_change_event_dropped: %lu\n",
+		   mz->bounds_change_event_dropped);
+	seq_printf(m, "    bounds_change_summary_mismatch: %lu\n",
+		   mz->bounds_change_summary_mismatch);
+	seq_printf(m, "    provisional_bounds_published_before_transaction_commit: %lu\n",
+		   mz->provisional_bounds_published_before_transaction_commit);
+	seq_printf(m, "    bounds_transaction_next_id: %llu\n",
+		   (unsigned long long)mz->bounds_transaction_next_id);
+	seq_printf(m, "    bounds_eventlog_next_seq: %llu\n",
+		   (unsigned long long)mz->bounds_eventlog_next_seq);
+	seq_printf(m, "    bounds_eventlog_count: %u\n",
+		   mz->bounds_eventlog_count);
+	seq_puts(m, "  purity_audit_73ab:\n");
+	seq_printf(m, "    window_purity_audit_enabled: %d\n",
+		   READ_ONCE(madoki_window_purity_audit_enabled));
+	seq_printf(m, "    window_purity_audit_start_pb: %u\n",
+		   READ_ONCE(madoki_window_purity_audit_start_pb));
+	seq_printf(m, "    window_purity_audit_pageblocks: %u\n",
+		   READ_ONCE(madoki_window_purity_audit_pageblocks));
+	seq_printf(m, "    window_purity_audit_attempted: %lu\n",
+		   mz->window_purity_audit_attempted);
+	seq_printf(m, "    window_purity_audit_success: %lu\n",
+		   mz->window_purity_audit_success);
+	seq_printf(m, "    window_purity_audit_skipped_disabled: %lu\n",
+		   mz->window_purity_audit_skipped_disabled);
+	seq_printf(m, "    window_purity_audit_no_window: %lu\n",
+		   mz->window_purity_audit_no_window);
+	seq_printf(m, "    window_purity_audit_invalid_interval: %lu\n",
+		   mz->window_purity_audit_invalid_interval);
+	seq_printf(m, "    window_purity_audit_budget_exhausted: %lu\n",
+		   mz->window_purity_audit_budget_exhausted);
+	seq_printf(m, "    window_purity_audit_epoch: %lu\n",
+		   mz->window_purity_audit_epoch);
+	seq_printf(m, "    window_purity_audit_last_start_pb: %u\n",
+		   mz->window_purity_audit_last_start_pb);
+	seq_printf(m, "    window_purity_audit_last_end_pb: %u\n",
+		   mz->window_purity_audit_last_end_pb);
+	seq_printf(m, "    window_purity_audit_last_scanned_pageblocks: %u\n",
+		   mz->window_purity_audit_last_scanned_pageblocks);
+	seq_printf(m, "    window_purity_audit_last_window_left_pb: %u\n",
+		   mz->window_purity_audit_last_window_left_pb);
+	seq_printf(m, "    window_purity_audit_last_window_right_pb: %u\n",
+		   mz->window_purity_audit_last_window_right_pb);
+	seq_printf(m, "    window_purity_audit_last_free_pages: %lu\n",
+		   mz->window_purity_audit_last_free_pages);
+	seq_printf(m, "    window_purity_audit_last_eligible_migratable_pages: %lu\n",
+		   mz->window_purity_audit_last_eligible_migratable_pages);
+	seq_printf(m, "    window_purity_audit_last_migrated_pages: %lu\n",
+		   mz->window_purity_audit_last_migrated_pages);
+	seq_printf(m, "    window_purity_audit_last_isolated_pages: %lu\n",
+		   mz->window_purity_audit_last_isolated_pages);
+	seq_printf(m, "    window_purity_audit_last_unevictable_pages: %lu\n",
+		   mz->window_purity_audit_last_unevictable_pages);
+	seq_printf(m, "    window_purity_audit_last_busy_or_refused_pages: %lu\n",
+		   mz->window_purity_audit_last_busy_or_refused_pages);
+	seq_printf(m, "    window_purity_audit_last_other_non_migratable_pages: %lu\n",
+		   mz->window_purity_audit_last_other_non_migratable_pages);
+	seq_printf(m, "    window_purity_audit_last_unknown_pages: %lu\n",
+		   mz->window_purity_audit_last_unknown_pages);
+	seq_printf(m, "    window_purity_audit_last_pinned_confirmed_pages: %lu\n",
+		   mz->window_purity_audit_last_pinned_confirmed_pages);
+	seq_printf(m, "    window_purity_audit_last_possibly_pinned_pages: %lu\n",
+		   mz->window_purity_audit_last_possibly_pinned_pages);
+	seq_printf(m, "    window_purity_audit_last_thp_pages: %lu\n",
+		   mz->window_purity_audit_last_thp_pages);
+	seq_printf(m, "    window_purity_audit_last_compound_pages: %lu\n",
+		   mz->window_purity_audit_last_compound_pages);
+	seq_printf(m, "    window_purity_audit_last_unsafe_pageblocks: %lu\n",
+		   mz->window_purity_audit_last_unsafe_pageblocks);
+	seq_printf(m, "    window_purity_audit_last_movable_clean_pageblocks: %lu\n",
+		   mz->window_purity_audit_last_movable_clean_pageblocks);
+	seq_printf(m, "    window_purity_audit_last_hybrid_pageblocks: %lu\n",
+		   mz->window_purity_audit_last_hybrid_pageblocks);
+	seq_printf(m, "    window_purity_audit_last_unmovable_pageblocks: %lu\n",
+		   mz->window_purity_audit_last_unmovable_pageblocks);
+	seq_printf(m, "    window_purity_audit_last_other_pageblocks: %lu\n",
+		   mz->window_purity_audit_last_other_pageblocks);
 	seq_puts(m, "  evac:\n");
 	seq_printf(m, "    boundary_evac_attempt: %lu\n",
 		   mz->boundary_evac_attempt);
@@ -7225,6 +7449,12 @@ static int madoki_counters_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks));
 	seq_printf(m, " window_internal_refresh_adopt_budget_pageblocks=%u",
 		   READ_ONCE(madoki_window_internal_refresh_adopt_budget_pageblocks));
+	seq_printf(m, " window_purity_audit_enabled=%d",
+		   READ_ONCE(madoki_window_purity_audit_enabled));
+	seq_printf(m, " window_purity_audit_start_pb=%u",
+		   READ_ONCE(madoki_window_purity_audit_start_pb));
+	seq_printf(m, " window_purity_audit_pageblocks=%u",
+		   READ_ONCE(madoki_window_purity_audit_pageblocks));
 	seq_printf(m, " movable_scheduler_enabled=%d",
 		   READ_ONCE(madoki_movable_scheduler_enabled));
 	seq_printf(m, " movable_scheduler_max_cycles=%u",
@@ -7344,6 +7574,66 @@ static int madoki_boundary_worker_events_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_boundary_worker_events);
+
+static void madoki_bounds_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
+					   struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	unsigned int i, start;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	seq_printf(m, "Node %d, zone %s bounds_events count=%u capacity=%u next_seq=%llu dropped=%lu\n",
+		   pgdat->node_id, zone->name, mz->bounds_eventlog_count,
+		   MADOKI_BOUNDS_EVENT_SLOTS,
+		   (unsigned long long)mz->bounds_eventlog_next_seq,
+		   mz->bounds_change_event_dropped);
+	if (mz->bounds_eventlog_count == MADOKI_BOUNDS_EVENT_SLOTS)
+		start = mz->bounds_eventlog_head;
+	else
+		start = 0;
+	for (i = 0; i < mz->bounds_eventlog_count; i++) {
+		unsigned int idx = (start + i) % MADOKI_BOUNDS_EVENT_SLOTS;
+		const struct madoki_bounds_event *e =
+			&mz->bounds_eventlog[idx];
+
+		seq_printf(m,
+			   "  transaction_id=%llu seq=%llu stamp=%lu nid=%u zone_idx=%u reason=%s outcome=%s direction=%s old=[%u,%u] new=[%u,%u] gained=[%u,%u] gained2=[%u,%u] lost=[%u,%u] lost2=[%u,%u] pageblock_delta=%d anchor_before=[%u,%u] anchor_after=[%u,%u] generation=%lu->%lu cache_epoch=%lu->%lu cause_id=%llu cause_class=%u changed_unmovable=%u changed_hybrid=%u changed_movable_clean=%u changed_other=%u changed_summary_pageblocks=%u changed_summary_truncated=%u\n",
+			   (unsigned long long)e->transaction_id,
+			   (unsigned long long)e->seq,
+			   e->stamp, e->nid, e->zone_idx,
+			   madoki_bounds_reason_name(e->reason),
+			   madoki_bounds_outcome_name(e->outcome),
+			   madoki_bounds_direction_name(e->direction),
+			   e->old_left, e->old_right, e->new_left, e->new_right,
+			   e->gained_start, e->gained_end,
+			   e->gained2_start, e->gained2_end,
+			   e->lost_start, e->lost_end,
+			   e->lost2_start, e->lost2_end,
+			   e->pageblock_delta,
+			   e->anchor_before_min, e->anchor_before_max,
+			   e->anchor_after_min, e->anchor_after_max,
+			   e->generation_before, e->generation_after,
+			   e->cache_epoch_before, e->cache_epoch_after,
+			   (unsigned long long)e->cause_id, e->cause_class,
+			   e->changed_unmovable, e->changed_hybrid,
+			   e->changed_movable_clean, e->changed_other,
+			   e->changed_summary_pageblocks,
+			   e->changed_summary_truncated);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_bounds_events_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_bounds_events_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_bounds_events);
 
 static void
 madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
@@ -8470,6 +8760,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 					 madoki_movable_scheduler_concurrent_stress_start);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_concurrent_stress_finish_success,
 					 madoki_movable_scheduler_concurrent_stress_finish_success);
+	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_window_purity_audit_once,
+					 madoki_window_purity_audit_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_default_off_check_once,
 					 madoki_movable_pressure_default_off_check_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_pressure_observe_once,
@@ -8755,6 +9047,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("unmovable_pressure_execute_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_unmovable_pressure_execute_enabled);
+	debugfs_create_bool("window_purity_audit_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_window_purity_audit_enabled);
 	debugfs_create_bool("window_movable_evict_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_movable_evict_enabled);
@@ -8782,6 +9077,12 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_u32("window_internal_refresh_adopt_budget_pageblocks", 0644,
 			   madoki_debug_root,
 			   &madoki_window_internal_refresh_adopt_budget_pageblocks);
+	debugfs_create_u32("window_purity_audit_start_pb", 0644,
+			   madoki_debug_root,
+			   &madoki_window_purity_audit_start_pb);
+	debugfs_create_u32("window_purity_audit_pageblocks", 0644,
+			   madoki_debug_root,
+			   &madoki_window_purity_audit_pageblocks);
 	debugfs_create_u32("hygiene_max_cycles", 0644, madoki_debug_root,
 			   &madoki_hygiene_max_cycles);
 	debugfs_create_u32("movable_scheduler_max_cycles", 0644,
@@ -8856,6 +9157,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_file("window_shrink_right_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_window_shrink_right_once_fops);
+	debugfs_create_file("window_purity_audit_once", 0200,
+			    madoki_debug_root, NULL,
+			    &madoki_window_purity_audit_once_fops);
 	debugfs_create_file("movable_exclusion_scan_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_movable_exclusion_scan_once_fops);
@@ -8929,6 +9233,8 @@ static int __init madoki_debugfs_init(void)
 			    NULL, &madoki_boundary_worker_events_fops);
 	debugfs_create_file("boundary_worker_cycles", 0444, madoki_debug_root,
 			    NULL, &madoki_boundary_worker_cycles_fops);
+	debugfs_create_file("bounds_events", 0444, madoki_debug_root,
+			    NULL, &madoki_bounds_events_fops);
 	debugfs_create_file("policy_candidate_discovery_once", 0200,
 			    madoki_debug_root, NULL,
 			    &madoki_policy_candidate_discovery_once_fops);

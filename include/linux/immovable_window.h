@@ -11,6 +11,8 @@
 #define MADOKI_BOUNDARY_PREPARE_ORDER_SLOTS 11
 #define MADOKI_BOUNDARY_DRAIN_TRACE_SLOTS 8
 #define MADOKI_BOUNDARY_RESIDUAL_CLASSES 16
+#define MADOKI_BOUNDS_EVENT_SLOTS 64
+#define MADOKI_BOUNDS_EVENT_SUMMARY_MAX_PAGEBLOCKS 64
 
 /*
  * Forward declarations to avoid heavy include dependencies.
@@ -120,6 +122,33 @@ enum madoki_boundary_side {
 	MADOKI_BOUNDARY_SIDE_NONE = 0,
 	MADOKI_BOUNDARY_SIDE_LEFT,
 	MADOKI_BOUNDARY_SIDE_RIGHT,
+};
+
+enum madoki_bounds_change_reason {
+	MADOKI_BOUNDS_REASON_NONE = 0,
+	MADOKI_BOUNDS_REASON_INIT_ADOPTION,
+	MADOKI_BOUNDS_REASON_ANCHOR_REBASE,
+	MADOKI_BOUNDS_REASON_EXACT_EXPAND,
+	MADOKI_BOUNDS_REASON_NORMAL_SHRINK,
+	MADOKI_BOUNDS_REASON_RESET_DISABLE,
+	MADOKI_BOUNDS_REASON_MANUAL_DEBUG,
+	MADOKI_BOUNDS_REASON_ROLLBACK,
+};
+
+enum madoki_bounds_change_outcome {
+	MADOKI_BOUNDS_OUTCOME_COMMITTED = 0,
+	MADOKI_BOUNDS_OUTCOME_REFUSED,
+	MADOKI_BOUNDS_OUTCOME_ROLLED_BACK,
+	MADOKI_BOUNDS_OUTCOME_NO_CHANGE,
+};
+
+enum madoki_bounds_change_direction {
+	MADOKI_BOUNDS_DIR_NONE = 0,
+	MADOKI_BOUNDS_DIR_ENLARGE,
+	MADOKI_BOUNDS_DIR_SHRINK,
+	MADOKI_BOUNDS_DIR_RELOCATE,
+	MADOKI_BOUNDS_DIR_RESET,
+	MADOKI_BOUNDS_DIR_MIXED,
 };
 
 enum madoki_boundary_thp_action {
@@ -377,6 +406,46 @@ struct madoki_boundary_pending_exact {
 	unsigned long recorded_jiffies;
 	unsigned long expires_jiffies;
 	u32 source_class;
+};
+
+struct madoki_bounds_event {
+	u64 transaction_id;
+	u64 seq;
+	unsigned long stamp;
+	u32 nid;
+	u32 zone_idx;
+	u32 reason;
+	u32 outcome;
+	u32 direction;
+	u32 old_left;
+	u32 old_right;
+	u32 new_left;
+	u32 new_right;
+	u32 gained_start;
+	u32 gained_end;
+	u32 gained2_start;
+	u32 gained2_end;
+	u32 lost_start;
+	u32 lost_end;
+	u32 lost2_start;
+	u32 lost2_end;
+	s32 pageblock_delta;
+	u32 anchor_before_min;
+	u32 anchor_before_max;
+	u32 anchor_after_min;
+	u32 anchor_after_max;
+	unsigned long generation_before;
+	unsigned long generation_after;
+	unsigned long cache_epoch_before;
+	unsigned long cache_epoch_after;
+	u64 cause_id;
+	u32 cause_class;
+	u32 changed_unmovable;
+	u32 changed_hybrid;
+	u32 changed_movable_clean;
+	u32 changed_other;
+	u32 changed_summary_pageblocks;
+	u32 changed_summary_truncated;
 };
 
 #define MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS 512
@@ -1468,6 +1537,58 @@ struct madoki_zone {
 	/* Number of debug rb-tree consistency checks that failed. */
 	unsigned long window_resize_events;
 	/* Number of effective window boundary changes observed by metadata. */
+	u64 bounds_transaction_next_id;
+	/* #73AB: next unique bounds transaction identity. */
+	u64 bounds_eventlog_next_seq;
+	/* #73AB: next bounded bounds-event sequence. */
+	u32 bounds_eventlog_head;
+	/* #73AB: insertion cursor for the bounded bounds-event ring. */
+	u32 bounds_eventlog_count;
+	/* #73AB: populated entries in the bounded bounds-event ring. */
+	struct madoki_bounds_event bounds_eventlog[MADOKI_BOUNDS_EVENT_SLOTS];
+	/* #73AB: bounded ring of window-bounds transaction outcomes. */
+	unsigned long bounds_transaction_total;
+	/* #73AB: all attributed bounds transaction outcomes. */
+	unsigned long bounds_outcome_committed;
+	/* #73AB: transactions that committed public bounds. */
+	unsigned long bounds_outcome_refused;
+	/* #73AB: attributed refusals before public publication. */
+	unsigned long bounds_outcome_rolled_back;
+	/* #73AB: attributed rollback-restore outcomes. */
+	unsigned long bounds_outcome_no_change;
+	/* #73AB: attributed transactions leaving public bounds unchanged. */
+	unsigned long bounds_commit_total;
+	/* #73AB: committed public bounds mutations. */
+	unsigned long bounds_commit_reason_init_adoption;
+	/* #73AB: committed initialization/adoption bounds mutations. */
+	unsigned long bounds_commit_reason_anchor_rebase;
+	/* #73AB: committed anchor-refresh/rebase bounds mutations. */
+	unsigned long bounds_commit_reason_exact_expand;
+	/* #73AB: committed exact expansion bounds mutations. */
+	unsigned long bounds_commit_reason_normal_shrink;
+	/* #73AB: committed normal shrink bounds mutations. */
+	unsigned long bounds_commit_reason_reset_disable;
+	/* #73AB: committed reset/disable bounds mutations. */
+	unsigned long bounds_commit_reason_manual_debug;
+	/* #73AB: committed deterministic/manual/debug bounds mutations. */
+	unsigned long bounds_commit_reason_rollback;
+	/* #73AB: committed rollback-restore bounds mutations. */
+	unsigned long bounds_change_unattributed;
+	/* #73AB: bounds outcomes without a recognized reason. */
+	unsigned long bounds_change_duplicate_reason;
+	/* #73AB: impossible multi-reason transaction attribution. */
+	unsigned long bounds_change_invalid_generation;
+	/* #73AB: non-monotonic bounds generation or cache epoch. */
+	unsigned long bounds_change_invalid_zone;
+	/* #73AB: transactions for unmanaged or invalid zones. */
+	unsigned long bounds_change_invalid_interval;
+	/* #73AB: transactions with malformed public intervals. */
+	unsigned long bounds_change_event_dropped;
+	/* #73AB: bounded bounds-event ring overwrites. */
+	unsigned long bounds_change_summary_mismatch;
+	/* #73AB: transaction/outcome/commit reconciliation failures. */
+	unsigned long provisional_bounds_published_before_transaction_commit;
+	/* #73AB: public bounds changed without an attributed commit event. */
 	unsigned long window_expand_attempted;
 	/* #47: conservative boundary expansion attempts before safe fallback. */
 	unsigned long window_expand_attempts;
@@ -3859,6 +3980,64 @@ struct madoki_zone {
 	/* #73Y: stale cache generation observed at validation handoff. */
 	unsigned long cache_stale_generation_refused;
 	/* #73Y: stale cache generation rejected/retried. */
+	unsigned long window_purity_audit_attempted;
+	/* #73AB: explicit bounded fixed-interval purity audits requested. */
+	unsigned long window_purity_audit_success;
+	/* #73AB: bounded purity audits with a cached snapshot. */
+	unsigned long window_purity_audit_skipped_disabled;
+	/* #73AB: purity audit triggers ignored while disabled/default-off. */
+	unsigned long window_purity_audit_no_window;
+	/* #73AB: purity audit triggers with no usable current window. */
+	unsigned long window_purity_audit_invalid_interval;
+	/* #73AB: purity audit triggers outside the current window. */
+	unsigned long window_purity_audit_budget_exhausted;
+	/* #73AB: purity audit interval clipped by the configured budget. */
+	unsigned long window_purity_audit_epoch;
+	/* #73AB: successful cached purity snapshot generation. */
+	u32 window_purity_audit_last_start_pb;
+	/* #73AB: first pageblock included in the last purity snapshot. */
+	u32 window_purity_audit_last_end_pb;
+	/* #73AB: last pageblock included in the last purity snapshot. */
+	u32 window_purity_audit_last_scanned_pageblocks;
+	/* #73AB: pageblocks scanned by the last purity snapshot. */
+	u32 window_purity_audit_last_window_left_pb;
+	/* #73AB: window left bound observed by the last purity snapshot. */
+	u32 window_purity_audit_last_window_right_pb;
+	/* #73AB: window right bound observed by the last purity snapshot. */
+	unsigned long window_purity_audit_last_free_pages;
+	/* #73AB: free pages in the audited interval. */
+	unsigned long window_purity_audit_last_eligible_migratable_pages;
+	/* #73AB: base LRU/movable pages eligible for bounded evacuation. */
+	unsigned long window_purity_audit_last_migrated_pages;
+	/* #73AB: pages migrated by this snapshot trigger; zero by design. */
+	unsigned long window_purity_audit_last_isolated_pages;
+	/* #73AB: pages isolated by this snapshot trigger; zero by design. */
+	unsigned long window_purity_audit_last_unevictable_pages;
+	/* #73AB: unevictable pages in the audited interval. */
+	unsigned long window_purity_audit_last_busy_or_refused_pages;
+	/* #73AB: temporarily unsafe dirty/writeback or isolated pages. */
+	unsigned long window_purity_audit_last_other_non_migratable_pages;
+	/* #73AB: source-audited non-migratable pages in the interval. */
+	unsigned long window_purity_audit_last_unknown_pages;
+	/* #73AB: unknown, offline, hwpoison, or zone-device pages. */
+	unsigned long window_purity_audit_last_pinned_confirmed_pages;
+	/* #73AB: confirmed pinned pages; stays zero without reliable proof. */
+	unsigned long window_purity_audit_last_possibly_pinned_pages;
+	/* #73AB: folio_maybe_dma_pinned pages, not counted as confirmed pins. */
+	unsigned long window_purity_audit_last_thp_pages;
+	/* #73AB: PMD-mappable THP pages observed by the bounded snapshot. */
+	unsigned long window_purity_audit_last_compound_pages;
+	/* #73AB: non-THP compound pages observed by the bounded snapshot. */
+	unsigned long window_purity_audit_last_unsafe_pageblocks;
+	/* #73AB: audited pageblocks containing unsafe/unvalidated pages. */
+	unsigned long window_purity_audit_last_movable_clean_pageblocks;
+	/* #73AB: audited pageblocks classified movable-clean by metadata. */
+	unsigned long window_purity_audit_last_hybrid_pageblocks;
+	/* #73AB: audited pageblocks classified hybrid by metadata. */
+	unsigned long window_purity_audit_last_unmovable_pageblocks;
+	/* #73AB: audited pageblocks classified unmovable by metadata. */
+	unsigned long window_purity_audit_last_other_pageblocks;
+	/* #73AB: audited pageblocks with other/unavailable metadata class. */
 	bool window_expand_boundary_reprotect_pending;
 	/* #71C6: transient marker for boundary expansion re-protect reach. */
 	u32 last_expand_pageblocks;
