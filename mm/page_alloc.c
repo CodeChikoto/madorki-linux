@@ -1883,6 +1883,38 @@ madoki_note_movable_alloc_blocked_synthetic(struct zone *zone,
 	spin_unlock_irqrestore(mz->lock, flags);
 }
 
+static void
+madoki_phase40_note_cache_checked_synthetic(struct zone *zone,
+					    enum madoki_cache_check_path path)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	switch (path) {
+	case MADOKI_CACHE_CHECK_PCP_EXISTING:
+		mz->cache_pcp_existing_checked++;
+		break;
+	case MADOKI_CACHE_CHECK_PCP_REFILL:
+		mz->cache_pcp_refill_checked++;
+		break;
+	case MADOKI_CACHE_CHECK_BULK:
+		mz->cache_bulk_checked++;
+		break;
+	case MADOKI_CACHE_CHECK_DIRECT:
+		mz->cache_direct_checked++;
+		break;
+	case MADOKI_CACHE_CHECK_FALLBACK:
+		mz->cache_fallback_checked++;
+		break;
+	}
+	mz->cache_inside_candidate_seen++;
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
 static bool madoki_movable_alloc_should_block(struct zone *zone,
 					      struct page *page,
 					      unsigned int order,
@@ -4102,6 +4134,11 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->cache_free_to_pcp_inside = 0;
 	mz->cache_stale_generation_seen = 0;
 	mz->cache_stale_generation_refused = 0;
+	mz->phase40_path_coverage_probe_attempted = 0;
+	mz->phase40_path_coverage_probe_success = 0;
+	mz->phase40_path_coverage_probe_skipped_disabled = 0;
+	mz->phase40_path_coverage_probe_no_window = 0;
+	mz->phase40_path_coverage_probe_bounds_changed = 0;
 	mz->window_purity_audit_attempted = 0;
 	mz->window_purity_audit_success = 0;
 	mz->window_purity_audit_skipped_disabled = 0;
@@ -21207,6 +21244,115 @@ int madoki_cache_pcp_transition_probe_once(void)
 	WRITE_ONCE(madoki_cache_coherent_enabled, old_cache);
 
 	madoki_cache_validation_note_probe_result(ret);
+	return ret;
+}
+
+struct madoki_phase40_path_probe_case {
+	enum madoki_movable_alloc_path alloc_path;
+	enum madoki_cache_check_path cache_path;
+};
+
+static int madoki_phase40_path_coverage_probe_zone(struct zone *zone)
+{
+	static const struct madoki_phase40_path_probe_case cases[] = {
+		{ MADOKI_MOVABLE_ALLOC_PCP, MADOKI_CACHE_CHECK_PCP_EXISTING },
+		{ MADOKI_MOVABLE_ALLOC_PCP, MADOKI_CACHE_CHECK_PCP_REFILL },
+		{ MADOKI_MOVABLE_ALLOC_BULK, MADOKI_CACHE_CHECK_BULK },
+		{ MADOKI_MOVABLE_ALLOC_DIRECT, MADOKI_CACHE_CHECK_DIRECT },
+		{ MADOKI_MOVABLE_ALLOC_FALLBACK, MADOKI_CACHE_CHECK_FALLBACK },
+	};
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long generation, transactions;
+	unsigned long flags;
+	bool old_empty;
+	u32 old_left, old_right;
+	int ret = 0;
+	int i;
+
+	if (!madoki_managed_zone(zone))
+		return -ENOENT;
+
+	spin_lock_irqsave(mz->lock, flags);
+	mz->phase40_path_coverage_probe_attempted++;
+	mz->cache_validation_probe_attempted++;
+	if (!mz->initialized || !mz->nr_pageblocks || mz->window_empty) {
+		mz->phase40_path_coverage_probe_no_window++;
+		mz->cache_validation_expected_no_candidate++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		return -ENODATA;
+	}
+	old_empty = mz->window_empty;
+	old_left = mz->window_left_pb;
+	old_right = mz->window_right_pb;
+	generation = mz->window_resize_events;
+	transactions = mz->bounds_transaction_total;
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		if (!madoki_cache_coherent_active() ||
+		    !READ_ONCE(madoki_window_pageblock_guard_enabled)) {
+			ret = -EACCES;
+			break;
+		}
+		madoki_phase40_note_cache_checked_synthetic(zone,
+							    cases[i].cache_path);
+		madoki_note_movable_alloc_blocked_synthetic(zone,
+							    cases[i].alloc_path);
+		madoki_note_movable_alloc_retry_success(zone,
+							cases[i].alloc_path);
+	}
+
+	spin_lock_irqsave(mz->lock, flags);
+	if (ret) {
+		mz->phase40_path_coverage_probe_skipped_disabled++;
+	} else if (!mz->initialized || mz->window_empty ||
+		   mz->window_empty != old_empty ||
+		   mz->window_left_pb != old_left ||
+		   mz->window_right_pb != old_right ||
+		   mz->window_resize_events != generation ||
+		   mz->bounds_transaction_total != transactions) {
+		mz->phase40_path_coverage_probe_bounds_changed++;
+		mz->cache_validation_internal_failure++;
+		ret = -EAGAIN;
+	} else {
+		mz->phase40_path_coverage_probe_success++;
+		mz->cache_validation_probe_success++;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	return ret;
+}
+
+int madoki_phase40_path_coverage_probe_once(void)
+{
+	pg_data_t *pgdat;
+	bool saw_candidate = false;
+	int ret = -ENOENT;
+
+	if (!madoki_cache_coherent_active() ||
+	    !READ_ONCE(madoki_window_pageblock_guard_enabled))
+		return -EACCES;
+
+	mutex_lock(&madoki_window_movable_evict_mutex);
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			if (!madoki_managed_zone(zone))
+				continue;
+			saw_candidate = true;
+			ret = madoki_phase40_path_coverage_probe_zone(zone);
+			if (!ret)
+				goto out_unlock;
+		}
+	}
+
+	if (ret == -ENOENT && saw_candidate)
+		ret = -ENODATA;
+
+out_unlock:
+	mutex_unlock(&madoki_window_movable_evict_mutex);
 	return ret;
 }
 

@@ -3980,6 +3980,16 @@ struct madoki_zone {
 	/* #73Y: stale cache generation observed at validation handoff. */
 	unsigned long cache_stale_generation_refused;
 	/* #73Y: stale cache generation rejected/retried. */
+	unsigned long phase40_path_coverage_probe_attempted;
+	/* #73AB: non-mutating fixed-window Phase40 path probes attempted. */
+	unsigned long phase40_path_coverage_probe_success;
+	/* #73AB: Phase40 path probes completed without bounds mutation. */
+	unsigned long phase40_path_coverage_probe_skipped_disabled;
+	/* #73AB: Phase40 path probes skipped because strict controls changed. */
+	unsigned long phase40_path_coverage_probe_no_window;
+	/* #73AB: Phase40 path probes skipped because no window was published. */
+	unsigned long phase40_path_coverage_probe_bounds_changed;
+	/* #73AB: Phase40 path probes rejected because bounds/generation changed. */
 	unsigned long window_purity_audit_attempted;
 	/* #73AB: explicit bounded fixed-interval purity audits requested. */
 	unsigned long window_purity_audit_success;

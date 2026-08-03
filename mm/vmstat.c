@@ -6609,6 +6609,16 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->cache_stale_generation_seen);
 	seq_printf(m, "    cache_stale_generation_refused: %lu\n",
 		   mz->cache_stale_generation_refused);
+	seq_printf(m, "    phase40_path_coverage_probe_attempted: %lu\n",
+		   mz->phase40_path_coverage_probe_attempted);
+	seq_printf(m, "    phase40_path_coverage_probe_success: %lu\n",
+		   mz->phase40_path_coverage_probe_success);
+	seq_printf(m, "    phase40_path_coverage_probe_skipped_disabled: %lu\n",
+		   mz->phase40_path_coverage_probe_skipped_disabled);
+	seq_printf(m, "    phase40_path_coverage_probe_no_window: %lu\n",
+		   mz->phase40_path_coverage_probe_no_window);
+	seq_printf(m, "    phase40_path_coverage_probe_bounds_changed: %lu\n",
+		   mz->phase40_path_coverage_probe_bounds_changed);
 	seq_puts(m, "  bounds_73ab:\n");
 	seq_printf(m, "    bounds_transaction_total: %lu\n",
 		   mz->bounds_transaction_total);
@@ -8742,6 +8752,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 						 madoki_cache_validation_disable_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_cache_pcp_transition_probe_once,
 						 madoki_cache_pcp_transition_probe_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_phase40_path_coverage_probe_once,
+						 madoki_phase40_path_coverage_probe_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
 						 madoki_movable_scheduler_default_off_check_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_enable_once,
@@ -9370,6 +9382,9 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("cache_pcp_transition_probe_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_cache_pcp_transition_probe_once_fops);
+		debugfs_create_file("phase40_path_coverage_probe_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_phase40_path_coverage_probe_once_fops);
 		debugfs_create_file("movable_scheduler_default_off_check_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_scheduler_default_off_check_once_fops);

@@ -223,6 +223,7 @@ int madoki_cache_validation_default_off_check_once(void);
 int madoki_cache_validation_enable_once(void);
 int madoki_cache_validation_disable_once(void);
 int madoki_cache_pcp_transition_probe_once(void);
+int madoki_phase40_path_coverage_probe_once(void);
 int madoki_movable_scheduler_default_off_check_once(void);
 int madoki_movable_scheduler_enable_once(void);
 int madoki_movable_scheduler_disable_once(void);
@@ -730,6 +731,11 @@ static inline int madoki_cache_validation_disable_once(void)
 }
 
 static inline int madoki_cache_pcp_transition_probe_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_phase40_path_coverage_probe_once(void)
 {
 	return -EOPNOTSUPP;
 }
