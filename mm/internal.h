@@ -22,6 +22,7 @@
 #include "vma.h"
 
 struct folio_batch;
+struct seq_file;
 
 /*
  * The set of flags that only affect watermark checking and reclaim
@@ -228,6 +229,9 @@ int madoki_73ac_observability_reset_once(void);
 int madoki_73ac_drain_pages_once(void);
 int madoki_73ac_direct_seed_once(void);
 int madoki_73ac_fallback_seed_once(void);
+bool madoki_73ac_bestfit_matrix_synthetic_show(struct seq_file *m);
+bool madoki_73ac_bestfit_matrix_zone_scan_show(struct seq_file *m, int nid,
+					       struct zone *zone);
 int madoki_movable_scheduler_default_off_check_once(void);
 int madoki_movable_scheduler_enable_once(void);
 int madoki_movable_scheduler_disable_once(void);
@@ -252,7 +256,6 @@ int madoki_freshstate_expand_chain_once(void);
 int madoki_test_seed_expand_right_once(void);
 int madoki_test_seed_append_right_once(void);
 int madoki_window_expand_counters_reset_after_seed_once(void);
-struct seq_file;
 int madoki_window_expand_target_inventory_show(struct seq_file *m);
 #else
 static inline int madoki_pageblock_state_locked(struct zone *zone,
@@ -762,6 +765,18 @@ static inline int madoki_73ac_direct_seed_once(void)
 static inline int madoki_73ac_fallback_seed_once(void)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline bool madoki_73ac_bestfit_matrix_synthetic_show(struct seq_file *m)
+{
+	return false;
+}
+
+static inline bool
+madoki_73ac_bestfit_matrix_zone_scan_show(struct seq_file *m, int nid,
+					  struct zone *zone)
+{
+	return false;
 }
 
 static inline int madoki_movable_scheduler_default_off_check_once(void)

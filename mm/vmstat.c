@@ -9133,7 +9133,7 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 		   mz->madoki_73ac_request_event_summary_mismatch);
 	for (i = 0; i < MADOKI_73AC_PATH_COUNT; i++) {
 		seq_printf(m,
-			   "  path=%s real_inside=%lu real_blocked=%lu requests_with_inside=%lu final_outside_success=%lu final_inside=%lu failed_cleanly=%lu synthetic_inside=%lu synthetic_blocked=%lu\n",
+			   "  path=%s real_inside=%lu real_blocked=%lu requests_with_inside=%lu final_outside_success=%lu final_inside=%lu failed_cleanly=%lu caller_final_outside_success=%lu caller_final_inside=%lu caller_failed_cleanly=%lu synthetic_inside=%lu synthetic_blocked=%lu\n",
 			   madoki_73ac_real_path_name(i),
 			   mz->madoki_73ac_real_inside_candidate_events[i],
 			   mz->madoki_73ac_real_blocked_candidate_events[i],
@@ -9141,6 +9141,9 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 			   mz->madoki_73ac_real_requests_final_outside_success[i],
 			   mz->madoki_73ac_real_requests_final_inside[i],
 			   mz->madoki_73ac_real_requests_failed_cleanly[i],
+			   mz->madoki_73ac_real_caller_final_outside_success[i],
+			   mz->madoki_73ac_real_caller_final_inside[i],
+			   mz->madoki_73ac_real_caller_failed_cleanly[i],
 			   mz->madoki_73ac_synthetic_inside_candidate_events[i],
 			   mz->madoki_73ac_synthetic_blocked_candidate_events[i]);
 	}
@@ -9156,7 +9159,7 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 
 		e = &mz->madoki_73ac_real_events[slot];
 		seq_printf(m,
-			   "  seq=%llu cookie=%llu origin=%s generator=%s path=%s cpu=%u nid=%u zone=%u order=%u mt=%u gfp=0x%x alloc_flags=0x%x candidate_pfn=%lu candidate_pb=[%u,%u] inside_candidate=%u blocked=%u final_pfn=%lu final_pb=[%u,%u] final_inside=%u final_success=%u failed_cleanly=%u window=[%u,%u] window_gen=%lu anchor_gen=%lu cache_epoch=%lu extent_gen=%lu synthetic=%u setup_active=%u debug_override=%u\n",
+			   "  seq=%llu cookie=%llu origin=%s generator=%s path=%s cpu=%u nid=%u zone=%u order=%u mt=%u gfp=0x%x alloc_flags=0x%x candidate_pfn=%lu candidate_pb=[%u,%u] inside_candidate=%u blocked=%u final_pfn=%lu final_pb=[%u,%u] final_inside=%u final_success=%u failed_cleanly=%u caller_handoff=%u window=[%u,%u] window_gen=%lu anchor_gen=%lu cache_epoch=%lu extent_gen=%lu synthetic=%u setup_active=%u debug_override=%u\n",
 			   (unsigned long long)e->seq,
 			   (unsigned long long)e->request_cookie,
 			   madoki_73ac_origin_name(e->decision_origin),
@@ -9169,6 +9172,7 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 			   e->blocked, e->final_pfn, e->final_start_pb,
 			   e->final_end_pb, e->final_inside,
 			   e->final_success, e->failed_cleanly,
+			   e->caller_handoff,
 			   e->window_left_pb, e->window_right_pb,
 			   e->window_generation, e->anchor_generation,
 			   e->cache_epoch, e->extent_index_generation,
@@ -9277,6 +9281,71 @@ static int madoki_73ac_bestfit_events_show(struct seq_file *m, void *unused)
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_73ac_bestfit_events);
+
+static bool madoki_73ac_bestfit_matrix_tree_show_zone(struct seq_file *m,
+						      pg_data_t *pgdat,
+						      struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct madoki_debug_tree_check check;
+	unsigned long flags;
+	bool pass;
+	int rebuild_ret;
+
+	rebuild_ret = madoki_rebuild_intervals_if_dirty(mz);
+
+	spin_lock_irqsave(mz->lock, flags);
+	madoki_debug_check_tree_locked(zone, mz, &check);
+	pass = !rebuild_ret && madoki_debug_check_passed(&check);
+	seq_printf(m,
+		   "phase45_tree nid=%d zone=%s rebuild_ret=%d nodes=%u selectable=%u bulk_unusable=%u blocks_covered=%u largest_extent=%u rb_ok=%u overlap_errors=%u out_of_window_errors=%u stale_state_errors=%u order_errors=%u length_errors=%u zone_boundary_errors=%u counter_errors=%u window_bounds_ok=%u window_alignment_ok=%u result=%s\n",
+		   pgdat->node_id, zone->name, rebuild_ret, check.nodes,
+		   check.selectable_nodes, check.bulk_unusable_nodes,
+		   check.blocks_covered, check.largest_extent,
+		   check.rb_ok ? 1 : 0, check.overlap_errors,
+		   check.out_of_window_errors, check.stale_state_errors,
+		   check.order_errors, check.length_errors,
+		   check.zone_boundary_errors, check.counter_errors,
+		   check.window_bounds_ok ? 1 : 0,
+		   check.window_alignment_ok ? 1 : 0,
+		   pass ? "PASS" : "FAIL");
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	return pass;
+}
+
+static int madoki_73ac_bestfit_matrix_show(struct seq_file *m, void *unused)
+{
+	pg_data_t *pgdat;
+	unsigned int managed_zones = 0;
+	bool all_pass;
+
+	all_pass = madoki_73ac_bestfit_matrix_synthetic_show(m);
+
+	for_each_online_pgdat(pgdat) {
+		struct zone *zone;
+
+		for (zone = pgdat->node_zones;
+		     zone - pgdat->node_zones < MAX_NR_ZONES; zone++) {
+			if (!madoki_managed_zone(zone))
+				continue;
+			managed_zones++;
+			all_pass &= madoki_73ac_bestfit_matrix_tree_show_zone(m,
+									      pgdat,
+									      zone);
+			all_pass &= madoki_73ac_bestfit_matrix_zone_scan_show(m,
+									     pgdat->node_id,
+									     zone);
+		}
+	}
+
+	seq_printf(m,
+		   "phase45_summary managed_zones=%u accepted_phase50_positive=0 result=%s\n",
+		   managed_zones, managed_zones && all_pass ? "PASS" : "FAIL");
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_73ac_bestfit_matrix);
 
 static int __init madoki_debugfs_init(void)
 {
@@ -9762,6 +9831,8 @@ static int __init madoki_debugfs_init(void)
 			    NULL, &madoki_73ac_real_path_events_fops);
 	debugfs_create_file("73ac_bestfit_events", 0444, madoki_debug_root,
 			    NULL, &madoki_73ac_bestfit_events_fops);
+	debugfs_create_file("73ac_bestfit_matrix", 0444, madoki_debug_root,
+			    NULL, &madoki_73ac_bestfit_matrix_fops);
 	debugfs_create_file("movable_scheduler_state", 0444,
 			    madoki_debug_root, NULL, &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

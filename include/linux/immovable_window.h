@@ -131,6 +131,7 @@ struct madoki_73ac_real_path_event {
 	bool final_inside;
 	bool final_success;
 	bool failed_cleanly;
+	bool caller_handoff;
 	bool synthetic;
 	bool setup_active;
 	bool debug_override_active;
@@ -4177,6 +4178,9 @@ struct madoki_zone {
 	unsigned long madoki_73ac_real_requests_final_outside_success[MADOKI_73AC_PATH_COUNT];
 	unsigned long madoki_73ac_real_requests_final_inside[MADOKI_73AC_PATH_COUNT];
 	unsigned long madoki_73ac_real_requests_failed_cleanly[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_caller_final_outside_success[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_caller_final_inside[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_caller_failed_cleanly[MADOKI_73AC_PATH_COUNT];
 	unsigned long madoki_73ac_synthetic_inside_candidate_events[MADOKI_73AC_PATH_COUNT];
 	unsigned long madoki_73ac_synthetic_blocked_candidate_events[MADOKI_73AC_PATH_COUNT];
 	struct madoki_73ac_real_path_event
