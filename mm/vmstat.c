@@ -2953,6 +2953,36 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->test_seed_expand_right_buddy_end_pb,
 		   mz->test_seed_expand_right_right_before);
 	seq_printf(m,
+		   "  73ac_direct_seed: attempted=%lu success=%lu failed=%lu order=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] window=[%u,%u]\n",
+		   mz->madoki_73ac_direct_seed_attempted,
+		   mz->madoki_73ac_direct_seed_success,
+		   mz->madoki_73ac_direct_seed_failed,
+		   mz->madoki_73ac_direct_seed_order,
+		   mz->madoki_73ac_direct_seed_candidate_pfn,
+		   mz->madoki_73ac_direct_seed_candidate_start_pb,
+		   mz->madoki_73ac_direct_seed_candidate_end_pb,
+		   mz->madoki_73ac_direct_seed_replacement_pfn,
+		   mz->madoki_73ac_direct_seed_replacement_start_pb,
+		   mz->madoki_73ac_direct_seed_replacement_end_pb,
+		   mz->madoki_73ac_direct_seed_window_left_pb,
+		   mz->madoki_73ac_direct_seed_window_right_pb);
+	seq_printf(m,
+		   "  73ac_fallback_seed: attempted=%lu success=%lu failed=%lu order=%u current_order=%u fallback_mt=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] window=[%u,%u]\n",
+		   mz->madoki_73ac_fallback_seed_attempted,
+		   mz->madoki_73ac_fallback_seed_success,
+		   mz->madoki_73ac_fallback_seed_failed,
+		   mz->madoki_73ac_fallback_seed_order,
+		   mz->madoki_73ac_fallback_seed_current_order,
+		   mz->madoki_73ac_fallback_seed_fallback_mt,
+		   mz->madoki_73ac_fallback_seed_candidate_pfn,
+		   mz->madoki_73ac_fallback_seed_candidate_start_pb,
+		   mz->madoki_73ac_fallback_seed_candidate_end_pb,
+		   mz->madoki_73ac_fallback_seed_replacement_pfn,
+		   mz->madoki_73ac_fallback_seed_replacement_start_pb,
+		   mz->madoki_73ac_fallback_seed_replacement_end_pb,
+		   mz->madoki_73ac_fallback_seed_window_left_pb,
+		   mz->madoki_73ac_fallback_seed_window_right_pb);
+	seq_printf(m,
 		   "  test_seed_append_right: attempted=%lu success=%lu failed=%lu existing_window=[%u,%u] target_pb=%u target_pfn=[%lu,%lu) buddy_order=%u buddy_pb=[%u,%u] second_target_pb=%u second_target_pfn=[%lu,%lu) second_buddy_order=%u second_buddy_pb=[%u,%u] blocks_before=%lu extents_before=%lu target_clean_movable=%lu has_contained_buddy=%lu second_target_clean_movable=%lu second_has_contained_buddy=%lu two_targets=%lu\n",
 		   mz->test_seed_append_right_attempted,
 		   mz->test_seed_append_right_success,
@@ -6619,6 +6649,18 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->phase40_path_coverage_probe_no_window);
 	seq_printf(m, "    phase40_path_coverage_probe_bounds_changed: %lu\n",
 		   mz->phase40_path_coverage_probe_bounds_changed);
+	seq_printf(m, "    madoki_73ac_direct_seed_attempted: %lu\n",
+		   mz->madoki_73ac_direct_seed_attempted);
+	seq_printf(m, "    madoki_73ac_direct_seed_success: %lu\n",
+		   mz->madoki_73ac_direct_seed_success);
+	seq_printf(m, "    madoki_73ac_direct_seed_failed: %lu\n",
+		   mz->madoki_73ac_direct_seed_failed);
+	seq_printf(m, "    madoki_73ac_fallback_seed_attempted: %lu\n",
+		   mz->madoki_73ac_fallback_seed_attempted);
+	seq_printf(m, "    madoki_73ac_fallback_seed_success: %lu\n",
+		   mz->madoki_73ac_fallback_seed_success);
+	seq_printf(m, "    madoki_73ac_fallback_seed_failed: %lu\n",
+		   mz->madoki_73ac_fallback_seed_failed);
 	seq_puts(m, "  bounds_73ab:\n");
 	seq_printf(m, "    bounds_transaction_total: %lu\n",
 		   mz->bounds_transaction_total);
@@ -8754,6 +8796,14 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 						 madoki_cache_pcp_transition_probe_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_phase40_path_coverage_probe_once,
 						 madoki_phase40_path_coverage_probe_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_observability_reset,
+						 madoki_73ac_observability_reset_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_drain_pages_once,
+						 madoki_73ac_drain_pages_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_direct_seed_once,
+						 madoki_73ac_direct_seed_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_fallback_seed_once,
+						 madoki_73ac_fallback_seed_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
 						 madoki_movable_scheduler_default_off_check_once);
 	MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_enable_once,
@@ -8995,6 +9045,238 @@ static int madoki_unmovable_pressure_events_show(struct seq_file *m,
 }
 
 DEFINE_SHOW_ATTRIBUTE(madoki_unmovable_pressure_events);
+
+static const char *madoki_73ac_real_path_name(u32 path)
+{
+	switch ((enum madoki_73ac_real_path_class)path) {
+	case MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN:
+		return "PCP_EXISTING_FINAL_RETURN";
+	case MADOKI_73AC_PATH_PCP_REFILL:
+		return "PCP_REFILL";
+	case MADOKI_73AC_PATH_BULK:
+		return "BULK";
+	case MADOKI_73AC_PATH_DIRECT_BUDDY:
+		return "DIRECT_BUDDY";
+	case MADOKI_73AC_PATH_FALLBACK_STEAL_RETRY:
+		return "FALLBACK_STEAL_RETRY";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+static const char *madoki_73ac_origin_name(u32 origin)
+{
+	switch ((enum madoki_73ac_decision_origin)origin) {
+	case MADOKI_73AC_ORIGIN_NORMAL_ALLOCATOR:
+		return "NORMAL_ALLOCATOR";
+	case MADOKI_73AC_ORIGIN_SYNTHETIC_HELPER:
+		return "SYNTHETIC_HELPER";
+	default:
+		return "NONE";
+	}
+}
+
+static const char *madoki_73ac_generator_name(u32 generator)
+{
+	switch ((enum madoki_73ac_request_generator)generator) {
+	case MADOKI_73AC_GENERATOR_USER_WORKLOAD:
+		return "USER_WORKLOAD";
+	case MADOKI_73AC_GENERATOR_TEST_MODULE:
+		return "TEST_MODULE";
+	case MADOKI_73AC_GENERATOR_DEBUG_SETUP:
+		return "DEBUG_SETUP";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+static const char *madoki_73ac_bestfit_path_name(u32 path)
+{
+	switch ((enum madoki_73ac_bestfit_path)path) {
+	case MADOKI_73AC_BESTFIT_DIRECT_PRE:
+		return "DIRECT_PRE";
+	case MADOKI_73AC_BESTFIT_PCP_REFILL:
+		return "PCP_REFILL";
+	case MADOKI_73AC_BESTFIT_FALLBACK:
+		return "FALLBACK";
+	default:
+		return "UNKNOWN";
+	}
+}
+
+static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
+						   pg_data_t *pgdat,
+						   struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	u32 count, i;
+	u64 first_seq;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	count = min_t(u32, mz->madoki_73ac_real_event_count,
+		      MADOKI_73AC_REAL_PATH_EVENT_SLOTS);
+	seq_printf(m,
+		   "Node %d, zone %s 73AC_real_path_events count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu bad_sequence=%lu bad_request_cookie=%lu bad_origin=%lu primary_path_double_count=%lu request_event_summary_mismatch=%lu\n",
+		   pgdat->node_id, zone->name, count,
+		   MADOKI_73AC_REAL_PATH_EVENT_SLOTS,
+		   (unsigned long long)mz->madoki_73ac_real_next_seq,
+		   mz->madoki_73ac_real_events_written,
+		   mz->madoki_73ac_real_events_dropped,
+		   mz->madoki_73ac_bad_sequence,
+		   mz->madoki_73ac_bad_request_cookie,
+		   mz->madoki_73ac_bad_origin,
+		   mz->madoki_73ac_primary_path_double_count,
+		   mz->madoki_73ac_request_event_summary_mismatch);
+	for (i = 0; i < MADOKI_73AC_PATH_COUNT; i++) {
+		seq_printf(m,
+			   "  path=%s real_inside=%lu real_blocked=%lu requests_with_inside=%lu final_outside_success=%lu final_inside=%lu failed_cleanly=%lu synthetic_inside=%lu synthetic_blocked=%lu\n",
+			   madoki_73ac_real_path_name(i),
+			   mz->madoki_73ac_real_inside_candidate_events[i],
+			   mz->madoki_73ac_real_blocked_candidate_events[i],
+			   mz->madoki_73ac_real_requests_with_inside_candidate[i],
+			   mz->madoki_73ac_real_requests_final_outside_success[i],
+			   mz->madoki_73ac_real_requests_final_inside[i],
+			   mz->madoki_73ac_real_requests_failed_cleanly[i],
+			   mz->madoki_73ac_synthetic_inside_candidate_events[i],
+			   mz->madoki_73ac_synthetic_blocked_candidate_events[i]);
+	}
+	if (!count) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+	first_seq = mz->madoki_73ac_real_next_seq - count + 1;
+	for (i = 0; i < count; i++) {
+		const struct madoki_73ac_real_path_event *e;
+		u32 slot = (u32)(first_seq + i - 1) %
+			   MADOKI_73AC_REAL_PATH_EVENT_SLOTS;
+
+		e = &mz->madoki_73ac_real_events[slot];
+		seq_printf(m,
+			   "  seq=%llu cookie=%llu origin=%s generator=%s path=%s cpu=%u nid=%u zone=%u order=%u mt=%u gfp=0x%x alloc_flags=0x%x candidate_pfn=%lu candidate_pb=[%u,%u] inside_candidate=%u blocked=%u final_pfn=%lu final_pb=[%u,%u] final_inside=%u final_success=%u failed_cleanly=%u window=[%u,%u] window_gen=%lu anchor_gen=%lu cache_epoch=%lu extent_gen=%lu synthetic=%u setup_active=%u debug_override=%u\n",
+			   (unsigned long long)e->seq,
+			   (unsigned long long)e->request_cookie,
+			   madoki_73ac_origin_name(e->decision_origin),
+			   madoki_73ac_generator_name(e->request_generator),
+			   madoki_73ac_real_path_name(e->path),
+			   e->cpu, e->nid, e->zone_idx, e->order,
+			   e->migratetype, e->gfp_mask, e->alloc_flags,
+			   e->candidate_pfn, e->candidate_start_pb,
+			   e->candidate_end_pb, e->inside_candidate,
+			   e->blocked, e->final_pfn, e->final_start_pb,
+			   e->final_end_pb, e->final_inside,
+			   e->final_success, e->failed_cleanly,
+			   e->window_left_pb, e->window_right_pb,
+			   e->window_generation, e->anchor_generation,
+			   e->cache_epoch, e->extent_index_generation,
+			   e->synthetic, e->setup_active,
+			   e->debug_override_active);
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_73ac_real_path_events_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_73ac_real_path_events_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_73ac_real_path_events);
+
+static void madoki_73ac_bestfit_events_show_zone(struct seq_file *m,
+						 pg_data_t *pgdat,
+						 struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	u32 count, i, j;
+	u64 first_seq;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	count = min_t(u32, mz->madoki_73ac_bestfit_event_count,
+		      MADOKI_73AC_BESTFIT_EVENT_SLOTS);
+	seq_printf(m,
+		   "Node %d, zone %s 73AC_bestfit_events count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu truncated=%lu bad_generation=%lu summary_mismatch=%lu nonminimal=%lu outside_with_fit=%lu movable_request_used_bestfit=%lu\n",
+		   pgdat->node_id, zone->name, count,
+		   MADOKI_73AC_BESTFIT_EVENT_SLOTS,
+		   (unsigned long long)mz->madoki_73ac_bestfit_next_seq,
+		   mz->madoki_73ac_bestfit_events_written,
+		   mz->madoki_73ac_bestfit_events_dropped,
+		   mz->madoki_73ac_bestfit_candidate_snapshot_truncated,
+		   mz->madoki_73ac_bestfit_candidate_snapshot_bad_generation,
+		   mz->madoki_73ac_bestfit_candidate_snapshot_summary_mismatch,
+		   mz->madoki_73ac_bestfit_nonminimal_selection,
+		   mz->madoki_73ac_bestfit_outside_return_while_valid_fit_existed,
+		   mz->madoki_73ac_bestfit_movable_request_used_bestfit);
+	if (!count) {
+		spin_unlock_irqrestore(mz->lock, flags);
+		return;
+	}
+	first_seq = mz->madoki_73ac_bestfit_next_seq - count + 1;
+	for (i = 0; i < count; i++) {
+		const struct madoki_73ac_bestfit_event *e;
+		u32 recorded;
+		u32 slot = (u32)(first_seq + i - 1) %
+			   MADOKI_73AC_BESTFIT_EVENT_SLOTS;
+
+		e = &mz->madoki_73ac_bestfit_events[slot];
+		recorded = min_t(u32, e->recorded_candidate_count,
+				 MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS);
+		seq_printf(m,
+			   "  seq=%llu cookie=%llu path=%s generator=%s cpu=%u nid=%u zone=%u order=%u mt=%u alloc_flags=0x%x selection_source=%u winner_index=%u eligible=%u recorded=%u truncated=%u bad_generation=%u summary_mismatch=%u selected_pfn=%lu selected_pb=[%u,%u] returned_pfn=%lu returned_pb=[%u,%u] returned_in_window=%u success=%u fallback_used=%u window=[%u,%u] window_gen=%lu anchor_gen=%lu cache_epoch=%lu extent_gen=%lu pre_gen_unchanged=%u post_gen_expected=%u post_gen_attributed=%u split_state_coherent=%u\n",
+			   (unsigned long long)e->seq,
+			   (unsigned long long)e->request_cookie,
+			   madoki_73ac_bestfit_path_name(e->path),
+			   madoki_73ac_generator_name(e->request_generator),
+			   e->cpu, e->nid, e->zone_idx, e->order,
+			   e->migratetype, e->alloc_flags,
+			   e->selection_source, e->winner_index,
+			   e->eligible_candidate_count,
+			   e->recorded_candidate_count,
+			   e->candidate_snapshot_truncated,
+			   e->candidate_snapshot_bad_generation,
+			   e->candidate_snapshot_summary_mismatch,
+			   e->selected_pfn, e->selected_start_pb,
+			   e->selected_end_pb, e->returned_pfn,
+			   e->returned_start_pb, e->returned_end_pb,
+			   e->returned_in_window, e->success,
+			   e->normal_fallback_used, e->window_left_pb,
+			   e->window_right_pb, e->window_generation,
+			   e->anchor_generation, e->cache_epoch,
+			   e->extent_index_generation,
+			   e->pre_request_generation_unchanged,
+			   e->post_selection_generation_advance_expected,
+			   e->post_selection_generation_advance_attributed,
+			   e->post_selection_split_state_coherent);
+		for (j = 0; j < recorded; j++) {
+			const struct madoki_73ac_bestfit_candidate *c =
+				&e->candidates[j];
+
+			seq_printf(m,
+				   "    candidate[%u] pfn=%lu pb=[%u,%u] order=%u class=%u candidate_pages=%lu requested_pages=%lu waste_pages=%lu tie_pfn=%lu risk=%lu eligible=%u selected=%u\n",
+				   j, c->pfn, c->start_pb, c->end_pb,
+				   c->current_order, c->class,
+				   c->candidate_pages, c->requested_pages,
+				   c->waste_pages, c->tie_pfn, c->risk,
+				   c->eligible, c->selected);
+		}
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static int madoki_73ac_bestfit_events_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_73ac_bestfit_events_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_73ac_bestfit_events);
 
 static int __init madoki_debugfs_init(void)
 {
@@ -9385,6 +9667,18 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("phase40_path_coverage_probe_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_phase40_path_coverage_probe_once_fops);
+		debugfs_create_file("73ac_observability_reset", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_73ac_observability_reset_fops);
+		debugfs_create_file("73ac_drain_pages_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_73ac_drain_pages_once_fops);
+		debugfs_create_file("73ac_direct_seed_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_73ac_direct_seed_once_fops);
+		debugfs_create_file("73ac_fallback_seed_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_73ac_fallback_seed_once_fops);
 		debugfs_create_file("movable_scheduler_default_off_check_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_movable_scheduler_default_off_check_once_fops);
@@ -9464,6 +9758,10 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_window_expand_counters_reset_after_seed_fops);
 	debugfs_create_file("state", 0444, madoki_debug_root, NULL,
 			    &madoki_state_fops);
+	debugfs_create_file("73ac_real_path_events", 0444, madoki_debug_root,
+			    NULL, &madoki_73ac_real_path_events_fops);
+	debugfs_create_file("73ac_bestfit_events", 0444, madoki_debug_root,
+			    NULL, &madoki_73ac_bestfit_events_fops);
 	debugfs_create_file("movable_scheduler_state", 0444,
 			    madoki_debug_root, NULL, &madoki_state_fops);
 	debugfs_create_file("counters", 0444, madoki_debug_root, NULL,

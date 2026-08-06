@@ -13,6 +13,9 @@
 #define MADOKI_BOUNDARY_RESIDUAL_CLASSES 16
 #define MADOKI_BOUNDS_EVENT_SLOTS 64
 #define MADOKI_BOUNDS_EVENT_SUMMARY_MAX_PAGEBLOCKS 64
+#define MADOKI_73AC_REAL_PATH_EVENT_SLOTS 4096
+#define MADOKI_73AC_BESTFIT_EVENT_SLOTS 256
+#define MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS 8
 
 /*
  * Forward declarations to avoid heavy include dependencies.
@@ -54,6 +57,139 @@ struct immobile_span {
 enum madoki_lookup_policy {
 	MADOKI_LOOKUP_FIRST_FIT = 0,
 	MADOKI_LOOKUP_BEST_FIT,
+};
+
+enum madoki_73ac_real_path_class {
+	MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN = 0,
+	MADOKI_73AC_PATH_PCP_REFILL,
+	MADOKI_73AC_PATH_BULK,
+	MADOKI_73AC_PATH_DIRECT_BUDDY,
+	MADOKI_73AC_PATH_FALLBACK_STEAL_RETRY,
+	MADOKI_73AC_PATH_COUNT,
+};
+
+enum madoki_73ac_decision_origin {
+	MADOKI_73AC_ORIGIN_NONE = 0,
+	MADOKI_73AC_ORIGIN_NORMAL_ALLOCATOR,
+	MADOKI_73AC_ORIGIN_SYNTHETIC_HELPER,
+};
+
+enum madoki_73ac_request_generator {
+	MADOKI_73AC_GENERATOR_UNKNOWN = 0,
+	MADOKI_73AC_GENERATOR_USER_WORKLOAD,
+	MADOKI_73AC_GENERATOR_TEST_MODULE,
+	MADOKI_73AC_GENERATOR_DEBUG_SETUP,
+};
+
+enum madoki_73ac_completion_status {
+	MADOKI_73AC_COMPLETE_NONE = 0,
+	MADOKI_73AC_COMPLETE_OUTSIDE_SUCCESS,
+	MADOKI_73AC_COMPLETE_INSIDE_ERROR,
+	MADOKI_73AC_COMPLETE_FAILED_CLEANLY,
+};
+
+enum madoki_73ac_bestfit_path {
+	MADOKI_73AC_BESTFIT_DIRECT_PRE = 0,
+	MADOKI_73AC_BESTFIT_PCP_REFILL,
+	MADOKI_73AC_BESTFIT_FALLBACK,
+};
+
+struct madoki_73ac_real_path_event {
+	u64 seq;
+	u64 request_cookie;
+	u32 cpu;
+	u32 nid;
+	u32 zone_idx;
+	u32 path;
+	u32 decision_origin;
+	u32 request_generator;
+	u32 order;
+	u32 migratetype;
+	u32 gfp_mask;
+	u32 alloc_flags;
+	u32 candidate_source_path;
+	u32 retry_path;
+	u32 final_handoff_path;
+	u32 candidate_start_pb;
+	u32 candidate_end_pb;
+	u32 candidate_pageblock;
+	u32 final_start_pb;
+	u32 final_end_pb;
+	u32 final_pageblock;
+	u32 window_left_pb;
+	u32 window_right_pb;
+	u32 anchor_left_pb;
+	u32 anchor_right_pb;
+	unsigned long candidate_pfn;
+	unsigned long final_pfn;
+	unsigned long window_generation;
+	unsigned long anchor_generation;
+	unsigned long cache_epoch;
+	unsigned long extent_index_generation;
+	bool inside_candidate;
+	bool blocked;
+	bool final_inside;
+	bool final_success;
+	bool failed_cleanly;
+	bool synthetic;
+	bool setup_active;
+	bool debug_override_active;
+};
+
+struct madoki_73ac_bestfit_candidate {
+	unsigned long pfn;
+	u32 start_pb;
+	u32 end_pb;
+	u32 current_order;
+	u32 class;
+	unsigned long candidate_pages;
+	unsigned long requested_pages;
+	unsigned long waste_pages;
+	unsigned long tie_pfn;
+	unsigned long risk;
+	bool eligible;
+	bool selected;
+};
+
+struct madoki_73ac_bestfit_event {
+	u64 seq;
+	u64 request_cookie;
+	u32 cpu;
+	u32 nid;
+	u32 zone_idx;
+	u32 path;
+	u32 request_generator;
+	u32 order;
+	u32 migratetype;
+	u32 gfp_mask;
+	u32 alloc_flags;
+	u32 selection_source;
+	u32 winner_index;
+	u32 eligible_candidate_count;
+	u32 recorded_candidate_count;
+	u32 selected_start_pb;
+	u32 selected_end_pb;
+	u32 returned_start_pb;
+	u32 returned_end_pb;
+	u32 window_left_pb;
+	u32 window_right_pb;
+	unsigned long selected_pfn;
+	unsigned long returned_pfn;
+	unsigned long window_generation;
+	unsigned long anchor_generation;
+	unsigned long cache_epoch;
+	unsigned long extent_index_generation;
+	bool candidate_snapshot_truncated;
+	bool candidate_snapshot_bad_generation;
+	bool candidate_snapshot_summary_mismatch;
+	bool pre_request_generation_unchanged;
+	bool post_selection_generation_advance_expected;
+	bool post_selection_generation_advance_attributed;
+	bool post_selection_split_state_coherent;
+	bool normal_fallback_used;
+	bool returned_in_window;
+	bool success;
+	struct madoki_73ac_bestfit_candidate candidates[MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS];
 };
 
 enum madoki_boundary_evac_direction {
@@ -3990,6 +4126,77 @@ struct madoki_zone {
 	/* #73AB: Phase40 path probes skipped because no window was published. */
 	unsigned long phase40_path_coverage_probe_bounds_changed;
 	/* #73AB: Phase40 path probes rejected because bounds/generation changed. */
+	unsigned long madoki_73ac_direct_seed_attempted;
+	/* #73AC: setup-only direct-buddy movable free-list seeds attempted. */
+	unsigned long madoki_73ac_direct_seed_success;
+	/* #73AC: setup-only direct-buddy movable free-list seeds installed. */
+	unsigned long madoki_73ac_direct_seed_failed;
+	/* #73AC: setup-only direct-buddy movable free-list seeds unavailable. */
+	unsigned long madoki_73ac_direct_seed_candidate_pfn;
+	unsigned long madoki_73ac_direct_seed_replacement_pfn;
+	u32 madoki_73ac_direct_seed_order;
+	u32 madoki_73ac_direct_seed_candidate_start_pb;
+	u32 madoki_73ac_direct_seed_candidate_end_pb;
+	u32 madoki_73ac_direct_seed_replacement_start_pb;
+	u32 madoki_73ac_direct_seed_replacement_end_pb;
+	u32 madoki_73ac_direct_seed_window_left_pb;
+	u32 madoki_73ac_direct_seed_window_right_pb;
+	unsigned long madoki_73ac_fallback_seed_attempted;
+	/* #73AC: setup-only fallback/steal movable-path seeds attempted. */
+	unsigned long madoki_73ac_fallback_seed_success;
+	/* #73AC: setup-only fallback/steal movable-path seeds installed. */
+	unsigned long madoki_73ac_fallback_seed_failed;
+	/* #73AC: setup-only fallback/steal movable-path seeds unavailable. */
+	unsigned long madoki_73ac_fallback_seed_candidate_pfn;
+	unsigned long madoki_73ac_fallback_seed_replacement_pfn;
+	u32 madoki_73ac_fallback_seed_order;
+	u32 madoki_73ac_fallback_seed_current_order;
+	u32 madoki_73ac_fallback_seed_fallback_mt;
+	u32 madoki_73ac_fallback_seed_candidate_start_pb;
+	u32 madoki_73ac_fallback_seed_candidate_end_pb;
+	u32 madoki_73ac_fallback_seed_replacement_start_pb;
+	u32 madoki_73ac_fallback_seed_replacement_end_pb;
+	u32 madoki_73ac_fallback_seed_window_left_pb;
+	u32 madoki_73ac_fallback_seed_window_right_pb;
+	u64 madoki_73ac_real_next_seq;
+	/* #73AC: next sequence for real/synthetic movable path event ring. */
+	u64 madoki_73ac_real_next_cookie;
+	/* #73AC: next request cookie for movable path correlation. */
+	u32 madoki_73ac_real_event_count;
+	/* #73AC: valid entries retained in the movable path event ring. */
+	unsigned long madoki_73ac_real_events_written;
+	unsigned long madoki_73ac_real_events_dropped;
+	unsigned long madoki_73ac_bad_sequence;
+	unsigned long madoki_73ac_bad_request_cookie;
+	unsigned long madoki_73ac_bad_origin;
+	unsigned long madoki_73ac_primary_path_double_count;
+	unsigned long madoki_73ac_request_event_summary_mismatch;
+	unsigned long madoki_73ac_real_inside_candidate_events[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_blocked_candidate_events[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_requests_with_inside_candidate[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_requests_final_outside_success[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_requests_final_inside[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_real_requests_failed_cleanly[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_synthetic_inside_candidate_events[MADOKI_73AC_PATH_COUNT];
+	unsigned long madoki_73ac_synthetic_blocked_candidate_events[MADOKI_73AC_PATH_COUNT];
+	struct madoki_73ac_real_path_event
+		madoki_73ac_real_events[MADOKI_73AC_REAL_PATH_EVENT_SLOTS];
+	u64 madoki_73ac_bestfit_next_seq;
+	/* #73AC: next sequence for best-fit candidate-set proof ring. */
+	u64 madoki_73ac_bestfit_next_cookie;
+	/* #73AC: next request cookie for best-fit proof correlation. */
+	u32 madoki_73ac_bestfit_event_count;
+	/* #73AC: valid entries retained in the best-fit proof ring. */
+	unsigned long madoki_73ac_bestfit_events_written;
+	unsigned long madoki_73ac_bestfit_events_dropped;
+	unsigned long madoki_73ac_bestfit_candidate_snapshot_truncated;
+	unsigned long madoki_73ac_bestfit_candidate_snapshot_bad_generation;
+	unsigned long madoki_73ac_bestfit_candidate_snapshot_summary_mismatch;
+	unsigned long madoki_73ac_bestfit_nonminimal_selection;
+	unsigned long madoki_73ac_bestfit_outside_return_while_valid_fit_existed;
+	unsigned long madoki_73ac_bestfit_movable_request_used_bestfit;
+	struct madoki_73ac_bestfit_event
+		madoki_73ac_bestfit_events[MADOKI_73AC_BESTFIT_EVENT_SLOTS];
 	unsigned long window_purity_audit_attempted;
 	/* #73AB: explicit bounded fixed-interval purity audits requested. */
 	unsigned long window_purity_audit_success;
