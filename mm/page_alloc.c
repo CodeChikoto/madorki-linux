@@ -32242,7 +32242,8 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 			int migratetype, gfp_t gfp_flags,
 			unsigned int alloc_flags,
 			u64 *madoki_73ac_refill_cookiep,
-			bool *madoki_73ac_refill_blockedp)
+			bool *madoki_73ac_refill_blockedp,
+			bool madoki_bulk_api)
 {
 	enum rmqueue_mode rmqm = RMQUEUE_NORMAL;
 	enum madoki_alloc_source madoki_bulk_source = MADOKI_SRC_UNKNOWN;
@@ -32277,11 +32278,14 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 				     MADOKI_SRC_BULK :
 				     MADOKI_SRC_BULK_NO_REFILL;
 	} else if (migratetype == MIGRATE_MOVABLE) {
-		madoki_bulk_source = MADOKI_SRC_PCP_REFILL;
+		madoki_bulk_source = madoki_bulk_api ?
+				     MADOKI_SRC_BULK_NO_REFILL :
+				     MADOKI_SRC_PCP_REFILL;
 	}
 #else
 	(void)madoki_73ac_refill_cookiep;
 	(void)madoki_73ac_refill_blockedp;
+	(void)madoki_bulk_api;
 #endif
 
 	spin_lock_irqsave(&zone->lock, flags);
@@ -33117,7 +33121,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 			gfp_t gfp_flags,
 			unsigned int alloc_flags,
 			struct per_cpu_pages *pcp,
-			struct list_head *list)
+			struct list_head *list,
+			bool madoki_bulk_api)
 {
 	struct page *page;
 	bool madoki_refill_blocked = false;
@@ -33127,6 +33132,26 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 	unsigned int madoki_skipped = 0;
 	bool madoki_refilled = false;
 	u64 madoki_73ac_cookie = 0;
+	enum madoki_cache_check_path madoki_existing_cache =
+		madoki_bulk_api ? MADOKI_CACHE_CHECK_BULK :
+				  MADOKI_CACHE_CHECK_PCP_EXISTING;
+	enum madoki_cache_check_path madoki_refill_cache =
+		madoki_bulk_api ? MADOKI_CACHE_CHECK_BULK :
+				  MADOKI_CACHE_CHECK_PCP_REFILL;
+	enum madoki_movable_alloc_path madoki_existing_path =
+		madoki_bulk_api ? MADOKI_MOVABLE_ALLOC_BULK :
+				  MADOKI_MOVABLE_ALLOC_PCP;
+	enum madoki_movable_alloc_path madoki_refill_path =
+		madoki_bulk_api ? MADOKI_MOVABLE_ALLOC_BULK :
+				  MADOKI_MOVABLE_ALLOC_PCP_REFILL;
+	enum madoki_73ac_real_path_class madoki_existing_real_path =
+		madoki_bulk_api ? MADOKI_73AC_PATH_BULK :
+				  MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN;
+	enum madoki_73ac_real_path_class madoki_refill_real_path =
+		madoki_bulk_api ? MADOKI_73AC_PATH_BULK :
+				  MADOKI_73AC_PATH_PCP_REFILL;
+#else
+	(void)madoki_bulk_api;
 #endif
 
 	for (;;) {
@@ -33138,7 +33163,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 					batch, list,
 					migratetype, gfp_flags, alloc_flags,
 					&madoki_refill_cookie,
-					&madoki_refill_blocked);
+					&madoki_refill_blocked,
+					madoki_bulk_api);
 
 			pcp->count += alloced << order;
 #ifdef CONFIG_MADOKI
@@ -33152,8 +33178,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 						zone, NULL, order, migratetype,
 						gfp_flags, alloc_flags,
 						madoki_refill_blocked ?
-						MADOKI_73AC_PATH_PCP_REFILL :
-						MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN,
+						madoki_refill_real_path :
+						madoki_existing_real_path,
 						madoki_refill_blocked ?
 						madoki_refill_cookie :
 						madoki_73ac_cookie,
@@ -33172,19 +33198,21 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 #ifdef CONFIG_MADOKI
 		madoki_cache_check_movable_handoff(zone, page, order,
 			migratetype,
-			madoki_refilled ? MADOKI_CACHE_CHECK_PCP_REFILL :
-					  MADOKI_CACHE_CHECK_PCP_EXISTING,
+			madoki_refilled ? madoki_refill_cache :
+					  madoki_existing_cache,
 			false);
 		if (madoki_movable_alloc_should_block(zone, page, order,
 						      migratetype)) {
 			madoki_73ac_note_real_candidate(zone, page, order,
 				migratetype, gfp_flags, alloc_flags,
 				madoki_refilled ?
-				MADOKI_73AC_PATH_PCP_REFILL :
-				MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN,
+				madoki_refill_real_path :
+				madoki_existing_real_path,
 				&madoki_73ac_cookie, true);
 			madoki_note_movable_alloc_blocked(zone, page, order,
-							  MADOKI_MOVABLE_ALLOC_PCP);
+							  madoki_refilled ?
+							  madoki_refill_path :
+							  madoki_existing_path);
 			list_add_tail(&page->pcp_list, list);
 			pcp->count += 1 << order;
 			madoki_blocked = true;
@@ -33195,8 +33223,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 					zone, NULL, order, migratetype,
 					gfp_flags, alloc_flags,
 					madoki_refilled ?
-					MADOKI_73AC_PATH_PCP_REFILL :
-					MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN,
+					madoki_refill_real_path :
+					madoki_existing_real_path,
 					madoki_73ac_cookie,
 					MADOKI_73AC_COMPLETE_FAILED_CLEANLY,
 					true);
@@ -33219,11 +33247,11 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 			u64 real_cookie;
 
 			path = madoki_refill_blocked ?
-				MADOKI_MOVABLE_ALLOC_PCP_REFILL :
-				MADOKI_MOVABLE_ALLOC_PCP;
+				madoki_refill_path :
+				madoki_existing_path;
 			real_path = madoki_refill_blocked ?
-				MADOKI_73AC_PATH_PCP_REFILL :
-				MADOKI_73AC_PATH_PCP_EXISTING_FINAL_RETURN;
+				madoki_refill_real_path :
+				madoki_existing_real_path;
 			real_cookie = madoki_refill_blocked ?
 				madoki_refill_cookie : madoki_73ac_cookie;
 			madoki_note_movable_alloc_retry_success(zone, path);
@@ -33272,7 +33300,7 @@ static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 	list = &pcp->lists[order_to_pindex(migratetype, order)];
 	madoki_pcp_empty = list_empty(list);
 	page = __rmqueue_pcplist(zone, order, migratetype, gfp_flags,
-				 alloc_flags, pcp, list);
+				 alloc_flags, pcp, list, false);
 	pcp_spin_unlock(pcp);
 	pcp_trylock_finish(UP_flags);
 #ifdef CONFIG_MADOKI
@@ -34963,7 +34991,7 @@ retry_this_zone:
 		}
 
 		page = __rmqueue_pcplist(zone, 0, ac.migratetype, gfp,
-					 alloc_flags, pcp, pcp_list);
+					 alloc_flags, pcp, pcp_list, true);
 		if (unlikely(!page)) {
 			/* Try and allocate at least one page */
 			if (!nr_account) {
