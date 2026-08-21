@@ -4148,6 +4148,19 @@ struct madoki_zone {
 	/* #73AC: setup-only fallback/steal movable-path seeds installed. */
 	unsigned long madoki_73ac_fallback_seed_failed;
 	/* #73AC: setup-only fallback/steal movable-path seeds unavailable. */
+	unsigned long madoki_73ac_fallback_seed_prepare_attempted;
+	/* #73AC: setup-only bounded fallback free-list preparation attempted. */
+	unsigned long madoki_73ac_fallback_seed_prepare_converted;
+	/* #73AC: setup-only bounded fallback free-list blocks converted. */
+	unsigned long madoki_73ac_fallback_seed_prepare_limit_hit;
+	/* #73AC: setup-only fallback preparation skipped by conversion cap. */
+	unsigned long madoki_73ac_fallback_seed_prepare_no_pair;
+	/* #73AC: setup-only fallback preparation skipped without an exact pair. */
+	unsigned long madoki_73ac_fallback_seed_prepare_existing_fallback;
+	/* #73AC: setup-only fallback preparation skipped for existing fallback list. */
+	u32 madoki_73ac_fallback_seed_prepare_target_order;
+	u32 madoki_73ac_fallback_seed_prepare_from_mt;
+	u32 madoki_73ac_fallback_seed_prepare_to_mt;
 	unsigned long madoki_73ac_fallback_seed_candidate_pfn;
 	unsigned long madoki_73ac_fallback_seed_replacement_pfn;
 	u32 madoki_73ac_fallback_seed_order;
@@ -4159,6 +4172,23 @@ struct madoki_zone {
 	u32 madoki_73ac_fallback_seed_replacement_end_pb;
 	u32 madoki_73ac_fallback_seed_window_left_pb;
 	u32 madoki_73ac_fallback_seed_window_right_pb;
+	u32 madoki_73ac_fallback_seed_diag_reason;
+	u32 madoki_73ac_fallback_seed_diag_order;
+	u32 madoki_73ac_fallback_seed_diag_mt;
+	unsigned long madoki_73ac_fallback_seed_diag_candidate_pfn;
+	unsigned long madoki_73ac_fallback_seed_diag_replacement_pfn;
+	u32 madoki_73ac_fallback_seed_diag_candidate_start_pb;
+	u32 madoki_73ac_fallback_seed_diag_candidate_end_pb;
+	u32 madoki_73ac_fallback_seed_diag_replacement_start_pb;
+	u32 madoki_73ac_fallback_seed_diag_replacement_end_pb;
+	unsigned long madoki_73ac_fallback_seed_diag_skip_pcp;
+	unsigned long madoki_73ac_fallback_seed_diag_movable_available;
+	unsigned long madoki_73ac_fallback_seed_diag_cannot_steal;
+	unsigned long madoki_73ac_fallback_seed_diag_no_fallback_list;
+	unsigned long madoki_73ac_fallback_seed_diag_invalid_candidate;
+	unsigned long madoki_73ac_fallback_seed_diag_no_replacement;
+	unsigned long madoki_73ac_fallback_seed_diag_setup_failed;
+	unsigned long madoki_73ac_fallback_seed_diag_range_failed;
 	u64 madoki_73ac_real_next_seq;
 	/* #73AC: next sequence for real/synthetic movable path event ring. */
 	u64 madoki_73ac_real_next_cookie;

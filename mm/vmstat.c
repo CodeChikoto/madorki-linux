@@ -2967,10 +2967,18 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->madoki_73ac_direct_seed_window_left_pb,
 		   mz->madoki_73ac_direct_seed_window_right_pb);
 	seq_printf(m,
-		   "  73ac_fallback_seed: attempted=%lu success=%lu failed=%lu order=%u current_order=%u fallback_mt=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] window=[%u,%u]\n",
+		   "  73ac_fallback_seed: attempted=%lu success=%lu failed=%lu prepare_attempted=%lu prepare_converted=%lu prepare_limit_hit=%lu prepare_no_pair=%lu prepare_existing_fallback=%lu prepare_target_order=%u prepare_from_mt=%u prepare_to_mt=%u order=%u current_order=%u fallback_mt=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] window=[%u,%u]\n",
 		   mz->madoki_73ac_fallback_seed_attempted,
 		   mz->madoki_73ac_fallback_seed_success,
 		   mz->madoki_73ac_fallback_seed_failed,
+		   mz->madoki_73ac_fallback_seed_prepare_attempted,
+		   mz->madoki_73ac_fallback_seed_prepare_converted,
+		   mz->madoki_73ac_fallback_seed_prepare_limit_hit,
+		   mz->madoki_73ac_fallback_seed_prepare_no_pair,
+		   mz->madoki_73ac_fallback_seed_prepare_existing_fallback,
+		   mz->madoki_73ac_fallback_seed_prepare_target_order,
+		   mz->madoki_73ac_fallback_seed_prepare_from_mt,
+		   mz->madoki_73ac_fallback_seed_prepare_to_mt,
 		   mz->madoki_73ac_fallback_seed_order,
 		   mz->madoki_73ac_fallback_seed_current_order,
 		   mz->madoki_73ac_fallback_seed_fallback_mt,
@@ -2982,6 +2990,25 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->madoki_73ac_fallback_seed_replacement_end_pb,
 		   mz->madoki_73ac_fallback_seed_window_left_pb,
 		   mz->madoki_73ac_fallback_seed_window_right_pb);
+	seq_printf(m,
+		   "  73ac_fallback_seed_diag: reason=%u order=%u mt=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] skip_pcp=%lu movable_available=%lu cannot_steal=%lu no_fallback_list=%lu invalid_candidate=%lu no_replacement=%lu setup_failed=%lu range_failed=%lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_reason,
+		   mz->madoki_73ac_fallback_seed_diag_order,
+		   mz->madoki_73ac_fallback_seed_diag_mt,
+		   mz->madoki_73ac_fallback_seed_diag_candidate_pfn,
+		   mz->madoki_73ac_fallback_seed_diag_candidate_start_pb,
+		   mz->madoki_73ac_fallback_seed_diag_candidate_end_pb,
+		   mz->madoki_73ac_fallback_seed_diag_replacement_pfn,
+		   mz->madoki_73ac_fallback_seed_diag_replacement_start_pb,
+		   mz->madoki_73ac_fallback_seed_diag_replacement_end_pb,
+		   mz->madoki_73ac_fallback_seed_diag_skip_pcp,
+		   mz->madoki_73ac_fallback_seed_diag_movable_available,
+		   mz->madoki_73ac_fallback_seed_diag_cannot_steal,
+		   mz->madoki_73ac_fallback_seed_diag_no_fallback_list,
+		   mz->madoki_73ac_fallback_seed_diag_invalid_candidate,
+		   mz->madoki_73ac_fallback_seed_diag_no_replacement,
+		   mz->madoki_73ac_fallback_seed_diag_setup_failed,
+		   mz->madoki_73ac_fallback_seed_diag_range_failed);
 	seq_printf(m,
 		   "  test_seed_append_right: attempted=%lu success=%lu failed=%lu existing_window=[%u,%u] target_pb=%u target_pfn=[%lu,%lu) buddy_order=%u buddy_pb=[%u,%u] second_target_pb=%u second_target_pfn=[%lu,%lu) second_buddy_order=%u second_buddy_pb=[%u,%u] blocks_before=%lu extents_before=%lu target_clean_movable=%lu has_contained_buddy=%lu second_target_clean_movable=%lu second_has_contained_buddy=%lu two_targets=%lu\n",
 		   mz->test_seed_append_right_attempted,
@@ -6661,6 +6688,32 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->madoki_73ac_fallback_seed_success);
 	seq_printf(m, "    madoki_73ac_fallback_seed_failed: %lu\n",
 		   mz->madoki_73ac_fallback_seed_failed);
+	seq_printf(m, "    madoki_73ac_fallback_seed_prepare_attempted: %lu\n",
+		   mz->madoki_73ac_fallback_seed_prepare_attempted);
+	seq_printf(m, "    madoki_73ac_fallback_seed_prepare_converted: %lu\n",
+		   mz->madoki_73ac_fallback_seed_prepare_converted);
+	seq_printf(m, "    madoki_73ac_fallback_seed_prepare_limit_hit: %lu\n",
+		   mz->madoki_73ac_fallback_seed_prepare_limit_hit);
+	seq_printf(m, "    madoki_73ac_fallback_seed_prepare_no_pair: %lu\n",
+		   mz->madoki_73ac_fallback_seed_prepare_no_pair);
+	seq_printf(m, "    madoki_73ac_fallback_seed_prepare_existing_fallback: %lu\n",
+		   mz->madoki_73ac_fallback_seed_prepare_existing_fallback);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_skip_pcp: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_skip_pcp);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_movable_available: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_movable_available);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_cannot_steal: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_cannot_steal);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_no_fallback_list: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_no_fallback_list);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_invalid_candidate: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_invalid_candidate);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_no_replacement: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_no_replacement);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_setup_failed: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_setup_failed);
+	seq_printf(m, "    madoki_73ac_fallback_seed_diag_range_failed: %lu\n",
+		   mz->madoki_73ac_fallback_seed_diag_range_failed);
 	seq_puts(m, "  bounds_73ab:\n");
 	seq_printf(m, "    bounds_transaction_total: %lu\n",
 		   mz->bounds_transaction_total);
