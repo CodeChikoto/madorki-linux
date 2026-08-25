@@ -2443,6 +2443,7 @@ static struct page *madoki_get_movable_outside_mt(struct zone *zone,
 						  enum madoki_73ac_real_path_class real_path,
 						  u64 *cookiep,
 						  bool *blocked,
+						  bool complete_success,
 						  bool complete_failed)
 {
 	struct page *page;
@@ -2459,11 +2460,10 @@ static struct page *madoki_get_movable_outside_mt(struct zone *zone,
 			if (*blocked) {
 				madoki_note_movable_alloc_retry_success(zone,
 									path);
-				if (cookiep && *cookiep)
+				if (complete_success && cookiep && *cookiep)
 					madoki_73ac_note_real_completion(
-						zone, page, order,
-						MIGRATE_MOVABLE, gfp_flags,
-						alloc_flags, real_path,
+						zone, page, order, MIGRATE_MOVABLE,
+						gfp_flags, alloc_flags, real_path,
 						*cookiep,
 						MADOKI_73AC_COMPLETE_OUTSIDE_SUCCESS,
 						false);
@@ -2507,8 +2507,10 @@ static struct page *madoki_get_movable_outside(struct zone *zone,
 					       bool *blocked)
 {
 	return madoki_get_movable_outside_mt(zone, area, MIGRATE_MOVABLE, order,
-					     path, gfp_flags, alloc_flags,
-					     real_path, cookiep, blocked, true);
+						     path, gfp_flags, alloc_flags,
+						     real_path, cookiep, blocked,
+						     real_path != MADOKI_73AC_PATH_PCP_REFILL,
+						     real_path != MADOKI_73AC_PATH_PCP_REFILL);
 }
 
 static bool madoki_try_movable_fallback_outside(struct zone *zone,
@@ -2549,7 +2551,7 @@ static bool madoki_try_movable_fallback_outside(struct zone *zone,
 						0, alloc_flags,
 						MADOKI_73AC_PATH_FALLBACK_STEAL_RETRY,
 						&cookie, &fallback_blocked,
-						false);
+						true, false);
 	if (outside) {
 		*fallback_mtp = original_mt;
 		*pagep = outside;
@@ -2567,9 +2569,8 @@ static bool madoki_try_movable_fallback_outside(struct zone *zone,
 							MADOKI_MOVABLE_ALLOC_FALLBACK,
 							0, alloc_flags,
 							MADOKI_73AC_PATH_FALLBACK_STEAL_RETRY,
-							&cookie,
-							&fallback_blocked,
-							false);
+							&cookie, &fallback_blocked,
+							true, false);
 		if (outside) {
 			*fallback_mtp = retry_mt;
 			*pagep = outside;
@@ -14790,6 +14791,7 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 	enum madoki_73ac_real_path_class madoki_73ac_path =
 		madoki_73ac_path_from_movable_path(madoki_movable_path);
 	u64 madoki_73ac_cookie = 0;
+	u64 *madoki_73ac_cookiep = &madoki_73ac_cookie;
 	bool madoki_blocked = false;
 #else
 	(void)madoki_allow_pre_fallback_evac;
@@ -14798,6 +14800,15 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 	(void)madoki_source;
 	(void)madoki_73ac_refill_cookiep;
 	(void)madoki_73ac_refill_blockedp;
+#endif
+
+#ifdef CONFIG_MADOKI
+	/*
+	 * A PCP refill batch has one caller-visible terminal handoff, so all
+	 * blocked refill candidates must share the batch cookie.
+	 */
+	if (madoki_source == MADOKI_SRC_PCP_REFILL && madoki_73ac_refill_cookiep)
+		madoki_73ac_cookiep = madoki_73ac_refill_cookiep;
 #endif
 
 	/* Find a page of the appropriate size in the preferred list */
@@ -14836,7 +14847,7 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 							  madoki_movable_path,
 							  0, 0,
 							  madoki_73ac_path,
-							  &madoki_73ac_cookie,
+							  madoki_73ac_cookiep,
 							  &madoki_blocked);
 		}
 #endif
@@ -14855,13 +14866,13 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 
 #ifdef CONFIG_MADOKI
 		if (madoki_source == MADOKI_SRC_PCP_REFILL &&
-		    madoki_blocked && madoki_73ac_cookie) {
+		    madoki_blocked && *madoki_73ac_cookiep) {
 			if (madoki_73ac_refill_blockedp)
 				*madoki_73ac_refill_blockedp = true;
 			if (madoki_73ac_refill_cookiep &&
 			    !*madoki_73ac_refill_cookiep)
 				*madoki_73ac_refill_cookiep =
-					madoki_73ac_cookie;
+					*madoki_73ac_cookiep;
 		}
 		if (pick.madoki_preferred_failed)
 			madoki_note_final_fallback(zone,
@@ -14890,12 +14901,12 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 
 #ifdef CONFIG_MADOKI
 	if (madoki_source == MADOKI_SRC_PCP_REFILL &&
-	    madoki_blocked && madoki_73ac_cookie) {
+	    madoki_blocked && *madoki_73ac_cookiep) {
 		if (madoki_73ac_refill_blockedp)
 			*madoki_73ac_refill_blockedp = true;
 		if (madoki_73ac_refill_cookiep &&
 		    !*madoki_73ac_refill_cookiep)
-			*madoki_73ac_refill_cookiep = madoki_73ac_cookie;
+			*madoki_73ac_refill_cookiep = *madoki_73ac_cookiep;
 	}
 #endif
 	return NULL;
