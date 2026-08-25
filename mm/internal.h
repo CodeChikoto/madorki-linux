@@ -228,6 +228,7 @@ int madoki_phase40_path_coverage_probe_once(void);
 int madoki_73ac_observability_reset_once(void);
 int madoki_73ac_drain_pages_once(void);
 int madoki_73ac_direct_seed_once(void);
+int madoki_73ac_bestfit_seed_once(void);
 int madoki_73ac_fallback_seed_once(void);
 bool madoki_73ac_bestfit_matrix_synthetic_show(struct seq_file *m);
 bool madoki_73ac_bestfit_matrix_zone_scan_show(struct seq_file *m, int nid,
@@ -758,6 +759,11 @@ static inline int madoki_73ac_drain_pages_once(void)
 }
 
 static inline int madoki_73ac_direct_seed_once(void)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int madoki_73ac_bestfit_seed_once(void)
 {
 	return -EOPNOTSUPP;
 }

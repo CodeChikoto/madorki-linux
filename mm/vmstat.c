@@ -2967,6 +2967,20 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->madoki_73ac_direct_seed_window_left_pb,
 		   mz->madoki_73ac_direct_seed_window_right_pb);
 	seq_printf(m,
+		   "  73ac_bestfit_seed: attempted=%lu success=%lu failed=%lu order=%u mt=%u class=%u risk=%lu candidate_pfn=%lu candidate_pb=[%u,%u] window=[%u,%u]\n",
+		   mz->madoki_73ac_bestfit_seed_attempted,
+		   mz->madoki_73ac_bestfit_seed_success,
+		   mz->madoki_73ac_bestfit_seed_failed,
+		   mz->madoki_73ac_bestfit_seed_order,
+		   mz->madoki_73ac_bestfit_seed_migratetype,
+		   mz->madoki_73ac_bestfit_seed_class,
+		   mz->madoki_73ac_bestfit_seed_risk,
+		   mz->madoki_73ac_bestfit_seed_candidate_pfn,
+		   mz->madoki_73ac_bestfit_seed_candidate_start_pb,
+		   mz->madoki_73ac_bestfit_seed_candidate_end_pb,
+		   mz->madoki_73ac_bestfit_seed_window_left_pb,
+		   mz->madoki_73ac_bestfit_seed_window_right_pb);
+	seq_printf(m,
 		   "  73ac_fallback_seed: attempted=%lu success=%lu failed=%lu prepare_attempted=%lu prepare_converted=%lu prepare_limit_hit=%lu prepare_no_pair=%lu prepare_existing_fallback=%lu prepare_target_order=%u prepare_from_mt=%u prepare_to_mt=%u order=%u current_order=%u fallback_mt=%u candidate_pfn=%lu candidate_pb=[%u,%u] replacement_pfn=%lu replacement_pb=[%u,%u] window=[%u,%u]\n",
 		   mz->madoki_73ac_fallback_seed_attempted,
 		   mz->madoki_73ac_fallback_seed_success,
@@ -6682,6 +6696,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->madoki_73ac_direct_seed_success);
 	seq_printf(m, "    madoki_73ac_direct_seed_failed: %lu\n",
 		   mz->madoki_73ac_direct_seed_failed);
+	seq_printf(m, "    madoki_73ac_bestfit_seed_attempted: %lu\n",
+		   mz->madoki_73ac_bestfit_seed_attempted);
+	seq_printf(m, "    madoki_73ac_bestfit_seed_success: %lu\n",
+		   mz->madoki_73ac_bestfit_seed_success);
+	seq_printf(m, "    madoki_73ac_bestfit_seed_failed: %lu\n",
+		   mz->madoki_73ac_bestfit_seed_failed);
 	seq_printf(m, "    madoki_73ac_fallback_seed_attempted: %lu\n",
 		   mz->madoki_73ac_fallback_seed_attempted);
 	seq_printf(m, "    madoki_73ac_fallback_seed_success: %lu\n",
@@ -8855,6 +8875,8 @@ MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_policy_worker_concurrent_stress_finish_s
 						 madoki_73ac_drain_pages_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_direct_seed_once,
 						 madoki_73ac_direct_seed_once);
+		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_bestfit_seed_once,
+						 madoki_73ac_bestfit_seed_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_73ac_fallback_seed_once,
 						 madoki_73ac_fallback_seed_once);
 		MADOKI_DEFINE_BOOL_TRIGGER_WRITE(madoki_movable_scheduler_default_off_check_once,
@@ -9801,6 +9823,9 @@ static int __init madoki_debugfs_init(void)
 		debugfs_create_file("73ac_direct_seed_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_73ac_direct_seed_once_fops);
+		debugfs_create_file("73ac_bestfit_seed_once", 0200,
+				    madoki_debug_root, NULL,
+				    &madoki_73ac_bestfit_seed_once_fops);
 		debugfs_create_file("73ac_fallback_seed_once", 0200,
 				    madoki_debug_root, NULL,
 				    &madoki_73ac_fallback_seed_once_fops);

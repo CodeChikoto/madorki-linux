@@ -4142,6 +4142,21 @@ struct madoki_zone {
 	u32 madoki_73ac_direct_seed_replacement_end_pb;
 	u32 madoki_73ac_direct_seed_window_left_pb;
 	u32 madoki_73ac_direct_seed_window_right_pb;
+	unsigned long madoki_73ac_bestfit_seed_attempted;
+	/* #73AC: setup-only unmovable best-fit free-list seeds attempted. */
+	unsigned long madoki_73ac_bestfit_seed_success;
+	/* #73AC: setup-only unmovable best-fit free-list seeds installed. */
+	unsigned long madoki_73ac_bestfit_seed_failed;
+	/* #73AC: setup-only unmovable best-fit free-list seeds unavailable. */
+	unsigned long madoki_73ac_bestfit_seed_candidate_pfn;
+	unsigned long madoki_73ac_bestfit_seed_risk;
+	u32 madoki_73ac_bestfit_seed_order;
+	u32 madoki_73ac_bestfit_seed_migratetype;
+	u32 madoki_73ac_bestfit_seed_class;
+	u32 madoki_73ac_bestfit_seed_candidate_start_pb;
+	u32 madoki_73ac_bestfit_seed_candidate_end_pb;
+	u32 madoki_73ac_bestfit_seed_window_left_pb;
+	u32 madoki_73ac_bestfit_seed_window_right_pb;
 	unsigned long madoki_73ac_fallback_seed_attempted;
 	/* #73AC: setup-only fallback/steal movable-path seeds attempted. */
 	unsigned long madoki_73ac_fallback_seed_success;
