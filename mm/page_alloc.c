@@ -29178,6 +29178,81 @@ int madoki_movable_pressure_quiesce_once(void)
 	return ret;
 }
 
+static void
+madoki_movable_pressure_reset_clean_epoch_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->pressure_pending_signals = 0;
+	mz->pressure_queued_work = 0;
+	mz->pressure_inflight_signal = 0;
+	mz->pressure_signal_observed_total = 0;
+	mz->pressure_observe_only_signals = 0;
+	mz->pressure_observe_only_would_schedule = 0;
+	mz->pressure_observe_only_scheduler_queued = 0;
+	mz->pressure_observe_only_migration_attempted = 0;
+	mz->pressure_observe_only_evac_attempted = 0;
+	mz->pressure_observe_only_reclassification_attempted = 0;
+	mz->pressure_observe_only_normal_shrink_attempted = 0;
+	mz->pressure_observe_only_extent_mutation = 0;
+	mz->pressure_observe_only_no_mutation_confirmed = 0;
+	mz->pressure_execute_disabled_suppressed = 0;
+	mz->pressure_scheduler_queue_attempted = 0;
+	mz->pressure_scheduler_queue_success = 0;
+	mz->pressure_scheduler_queue_coalesced = 0;
+	mz->pressure_scheduler_queue_deduped = 0;
+	mz->pressure_scheduler_queue_rate_limited_expected = 0;
+	mz->pressure_scheduler_queue_depth_max = 0;
+	mz->pressure_scheduler_queue_overflow = 0;
+	mz->pressure_scheduler_queue_failed_internal = 0;
+	mz->pressure_scheduler_cycle_attempted = 0;
+	mz->pressure_scheduler_cycle_success = 0;
+	mz->pressure_scheduler_cycle_expected_refusal = 0;
+	mz->pressure_scheduler_cycle_no_candidate_expected = 0;
+	mz->pressure_scheduler_cycle_failed_internal = 0;
+	mz->pressure_scheduler_cycles_after_disable = 0;
+	mz->pressure_boundary_evac_attempt = 0;
+	mz->pressure_boundary_evac_success = 0;
+	mz->pressure_boundary_evac_pages_migrated = 0;
+	mz->pressure_migration_cycle_success = 0;
+	mz->pressure_migration_pages_succeeded = 0;
+	mz->pressure_migration_pages_failed_internal = 0;
+	mz->pressure_migration_left_isolated_pages = 0;
+	mz->pressure_destlog_complete = 0;
+	mz->pressure_destlog_bad_inside_window = 0;
+	mz->pressure_destlog_bad_source_pb = 0;
+	mz->pressure_destlog_bad_metadata = 0;
+	mz->pressure_destlog_bad_selected_metadata = 0;
+	mz->pressure_destlog_bad_consumed_supply = 0;
+	mz->pressure_reclassification_success = 0;
+	mz->pressure_normal_shrink_success = 0;
+	mz->pressure_normal_shrink_path_used = 0;
+	mz->pressure_normal_shrink_wrong_boundary = 0;
+	mz->pressure_normal_shrink_repolluted_boundary = 0;
+	mz->pressure_normal_shrink_stale_after_shrink = 0;
+	mz->pressure_eventlog_events_written = 0;
+	mz->pressure_eventlog_events_dropped = 0;
+	mz->pressure_eventlog_overflow_seen = 0;
+	mz->pressure_eventlog_bad_run_id = 0;
+	mz->pressure_eventlog_bad_sequence = 0;
+	mz->pressure_eventlog_missing_required_event = 0;
+	mz->pressure_eventlog_summary_mismatch = 0;
+	mz->pressure_eventlog_signal_complete = 0;
+	mz->pressure_signal_incomplete = 0;
+	mz->pressure_next_signal_id = 0;
+	mz->pressure_last_signal_id = 0;
+	mz->pressure_last_stamp = 0;
+	mz->pressure_last_queue_jiffies = 0;
+	mz->pressure_last_window_generation = 0;
+	mz->pressure_last_source_class = 0;
+	mz->pressure_last_old_right = U32_MAX;
+	mz->pressure_last_new_right = U32_MAX;
+	mz->pressure_last_observe_only = false;
+	mz->pressure_last_execute_mode = false;
+	mz->pressure_last_would_schedule = false;
+	mz->pressure_last_queued = false;
+}
+
 int madoki_movable_pressure_epoch_reset_once(void)
 {
 	bool has_failure = false;
@@ -29210,9 +29285,7 @@ int madoki_movable_pressure_epoch_reset_once(void)
 				mz->pressure_epoch_reset_preserved_failures++;
 				has_failure = true;
 			} else {
-				mz->pressure_pending_signals = 0;
-				mz->pressure_queued_work = 0;
-				mz->pressure_inflight_signal = 0;
+				madoki_movable_pressure_reset_clean_epoch_locked(mz);
 				mz->pressure_epoch++;
 				mz->pressure_epoch_reset_success++;
 			}
@@ -29377,6 +29450,74 @@ int madoki_unmovable_pressure_quiesce_once(void)
 	return ret;
 }
 
+static void
+madoki_unmovable_pressure_reset_clean_epoch_locked(struct madoki_zone *mz)
+{
+	lockdep_assert_held(mz->lock);
+
+	mz->unmovable_pressure_pending_signals = 0;
+	mz->unmovable_pressure_queued_work = 0;
+	mz->unmovable_pressure_inflight_signal = 0;
+	mz->unmovable_pressure_signal_observed_total = 0;
+	mz->unmovable_pressure_observe_only_signals = 0;
+	mz->unmovable_pressure_observe_only_would_schedule = 0;
+	mz->unmovable_pressure_observe_only_no_mutation_confirmed = 0;
+	mz->unmovable_pressure_observe_only_worker_queued = 0;
+	mz->unmovable_pressure_observe_only_migration_attempted = 0;
+	mz->unmovable_pressure_observe_only_pending_recorded = 0;
+	mz->unmovable_pressure_observe_only_bounds_mutation = 0;
+	mz->unmovable_pressure_execute_disabled_suppressed = 0;
+	mz->unmovable_pressure_queue_attempted = 0;
+	mz->unmovable_pressure_queue_success = 0;
+	mz->unmovable_pressure_queue_coalesced = 0;
+	mz->unmovable_pressure_queue_deduped = 0;
+	mz->unmovable_pressure_queue_rate_limited_expected = 0;
+	mz->unmovable_pressure_queue_depth_max = 0;
+	mz->unmovable_pressure_queue_overflow = 0;
+	mz->unmovable_pressure_queue_failed_internal = 0;
+	mz->unmovable_pressure_skip_order = 0;
+	mz->unmovable_pressure_skip_context = 0;
+	mz->unmovable_pressure_skip_no_window = 0;
+	mz->unmovable_pressure_worker_cycle_attempted = 0;
+	mz->unmovable_pressure_worker_cycle_success = 0;
+	mz->unmovable_pressure_worker_cycle_no_candidate_expected = 0;
+	mz->unmovable_pressure_worker_cycle_failed_internal = 0;
+	mz->unmovable_pressure_worker_cycles_after_disable = 0;
+	mz->unmovable_pressure_worker_prepare_attempted = 0;
+	mz->unmovable_pressure_worker_prepare_success = 0;
+	mz->unmovable_pressure_worker_drain_attempted = 0;
+	mz->unmovable_pressure_worker_drain_success = 0;
+	mz->unmovable_pressure_worker_pending_recorded = 0;
+	mz->unmovable_pressure_worker_pending_live_refused = 0;
+	madoki_unmovable_pressure_eventlog_reset_locked(mz);
+	mz->unmovable_pressure_pending_cleared = 0;
+	mz->unmovable_pressure_claim_seen = 0;
+	mz->unmovable_pressure_claim_matched = 0;
+	mz->unmovable_pressure_claim_selected = 0;
+	mz->unmovable_pressure_claim_success = 0;
+	mz->unmovable_pressure_claim_lost = 0;
+	mz->unmovable_pressure_claim_order_mismatch = 0;
+	mz->unmovable_pressure_claim_expired = 0;
+	mz->unmovable_pressure_claim_generation_lost = 0;
+	mz->unmovable_pressure_claim_reprotect_attempted = 0;
+	mz->unmovable_pressure_claim_reprotect_success = 0;
+	mz->unmovable_pressure_internal_failure = 0;
+	mz->unmovable_pressure_next_signal_id = 0;
+	mz->unmovable_pressure_last_signal_id = 0;
+	mz->unmovable_pressure_last_stamp = 0;
+	mz->unmovable_pressure_last_queue_jiffies = 0;
+	mz->unmovable_pressure_last_window_generation = 0;
+	mz->unmovable_pressure_last_source_class = 0;
+	mz->unmovable_pressure_last_order = 0;
+	mz->unmovable_pressure_last_old_left = U32_MAX;
+	mz->unmovable_pressure_last_old_right = U32_MAX;
+	mz->unmovable_pressure_last_pending_pb = U32_MAX;
+	mz->unmovable_pressure_last_observe_only = false;
+	mz->unmovable_pressure_last_execute_mode = false;
+	mz->unmovable_pressure_last_would_schedule = false;
+	mz->unmovable_pressure_last_queued = false;
+}
+
 int madoki_unmovable_pressure_epoch_reset_once(void)
 {
 	bool has_failure = false;
@@ -29408,13 +29549,10 @@ int madoki_unmovable_pressure_epoch_reset_once(void)
 				mz->unmovable_pressure_epoch_reset_preserved_failures++;
 				has_failure = true;
 			} else {
-				mz->unmovable_pressure_pending_signals = 0;
-				mz->unmovable_pressure_queued_work = 0;
-				mz->unmovable_pressure_inflight_signal = 0;
 				if (mz->window_expand_boundary_pending_exact.valid &&
 				    mz->window_expand_boundary_pending_exact.unmovable_pressure)
 					madoki_boundary_pending_exact_clear_locked(mz);
-				madoki_unmovable_pressure_eventlog_reset_locked(mz);
+				madoki_unmovable_pressure_reset_clean_epoch_locked(mz);
 				mz->unmovable_pressure_epoch++;
 				mz->unmovable_pressure_epoch_reset_success++;
 			}
