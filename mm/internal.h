@@ -86,6 +86,7 @@ extern bool madoki_fallback_filter_validate_first_enabled;
 extern bool madoki_window_bestfit_enabled;
 extern bool madoki_window_bestfit_pcp_refill_enabled;
 extern bool madoki_window_unmovable_prefer_enabled;
+extern bool madoki_window_bounds_freeze_enabled;
 extern bool madoki_source_attribution_enabled;
 extern bool madoki_window_movable_evict_enabled;
 extern bool madoki_window_movable_evict_dryrun;

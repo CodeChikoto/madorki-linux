@@ -470,6 +470,7 @@ bool madoki_fallback_filter_validate_first_enabled __read_mostly;
 bool madoki_window_bestfit_enabled __read_mostly;
 bool madoki_window_bestfit_pcp_refill_enabled __read_mostly;
 bool madoki_window_unmovable_prefer_enabled __read_mostly;
+bool madoki_window_bounds_freeze_enabled __read_mostly;
 bool madoki_source_attribution_enabled __read_mostly;
 bool madoki_window_movable_evict_enabled __read_mostly;
 bool madoki_window_movable_evict_dryrun __read_mostly = true;
@@ -9608,6 +9609,13 @@ static bool madoki_shrink_window_locked(struct zone *zone,
 
 	mz->window_shrink_attempts++;
 
+	if (READ_ONCE(madoki_window_bounds_freeze_enabled)) {
+		mz->window_shrink_failed++;
+		mz->window_shrink_fail_busy++;
+		mz->last_shrink_pageblocks = 0;
+		return false;
+	}
+
 	if (!mz->initialized || madoki_window_is_empty(mz)) {
 		mz->window_shrink_failed++;
 		mz->window_shrink_skip_not_boundary++;
@@ -16776,23 +16784,23 @@ madoki_wbf_pcp_refill_candidate(struct zone *zone, struct madoki_zone *mz,
 	mz->window_bestfit_pcp_refill_candidate_seen++;
 
 	if (!page || page_zone(page) != zone)
-		goto invalid;
+		return false;
 
 	if (current_order < alloc_order || current_order >= NR_PAGE_ORDERS)
-		goto invalid;
+		return false;
 
 	if (!PageBuddy(page) || buddy_order(page) != current_order)
-		goto invalid;
+		return false;
 
 	if (get_pageblock_migratetype(page) != MIGRATE_UNMOVABLE)
-		goto invalid;
+		return false;
 
 	if (!madoki_page_order_pb_range(mz, page, current_order,
 					&start_pb, &end_pb))
-		goto invalid;
+		return false;
 
 	if (!madoki_pageblock_range_in_window_locked(mz, start_pb, end_pb))
-		goto invalid;
+		return false;
 
 	interval_reuse = !mz->intervals_dirty &&
 			 madoki_interval_find_covering_locked(mz, start_pb,
@@ -21875,6 +21883,14 @@ madoki_window_shrink_right_once_locked(struct zone *zone,
 	mz->window_shrink_attempted++;
 	mz->window_shrink_right_attempted++;
 	mz->window_shrink_attempts++;
+
+	if (READ_ONCE(madoki_window_bounds_freeze_enabled)) {
+		mz->window_shrink_failed++;
+		mz->window_shrink_fail_busy++;
+		mz->window_shrink_refused_uncertain++;
+		mz->last_shrink_pageblocks = 0;
+		return false;
+	}
 
 	if (!mz->initialized || mz->window_empty ||
 	    mz->window_left_pb >= mz->window_right_pb) {

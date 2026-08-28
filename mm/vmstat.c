@@ -9454,6 +9454,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_bool("window_unmovable_prefer_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_window_unmovable_prefer_enabled);
+	debugfs_create_bool("window_bounds_freeze_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_window_bounds_freeze_enabled);
 	debugfs_create_bool("source_attribution_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_source_attribution_enabled);
