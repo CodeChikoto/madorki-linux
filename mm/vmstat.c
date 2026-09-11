@@ -2138,25 +2138,6 @@ static const char *madoki_debug_migratetype_name(int mt)
 	return "invalid";
 }
 
-static const char *madoki_debug_pageblock_migratetype_name(struct zone *zone,
-							   struct madoki_zone *mz,
-							   u32 pb,
-							   unsigned long *start_pfn,
-							   unsigned long *end_pfn)
-{
-	struct page *page;
-
-	madoki_debug_pageblock_pfn_range(mz, pb, start_pfn, end_pfn);
-	if (*start_pfn >= *end_pfn)
-		return "invalid";
-
-	page = pfn_to_online_page(*start_pfn);
-	if (!page || page_zone(page) != zone)
-		return "invalid";
-
-	return madoki_debug_migratetype_name(get_pageblock_migratetype(page));
-}
-
 static const char *
 madoki_debug_pageblock_state_name(enum madoki_pageblock_state state)
 {
@@ -2186,26 +2167,42 @@ struct madoki_debug_boundary_detail {
 	enum madoki_pageblock_state state;
 };
 
+struct madoki_debug_expand_boundary_detail {
+	bool valid;
+	u32 pb;
+	unsigned long start_pfn;
+	unsigned long end_pfn;
+	int migratetype;
+};
+
+struct madoki_debug_boundaries_snapshot {
+	bool window_valid;
+	struct madoki_debug_boundary_detail shrink_left;
+	struct madoki_debug_boundary_detail shrink_right;
+	struct madoki_debug_expand_boundary_detail expand_left;
+	struct madoki_debug_expand_boundary_detail expand_right;
+};
+
 static void madoki_debug_collect_boundary_detail(struct zone *zone,
 						 struct madoki_zone *mz,
 						 u32 pb,
 						 struct madoki_debug_boundary_detail *d)
 {
 	unsigned long pfn;
+	unsigned long flags;
 	struct page *page;
-
-	lockdep_assert_held(mz->lock);
 
 	memset(d, 0, sizeof(*d));
 	d->pb = pb;
 	d->migratetype = -1;
 	d->state = MADOKI_PAGEBLOCK_UNCLASSIFIED;
+	spin_lock_irqsave(mz->lock, flags);
 	if (!mz->initialized || pb >= mz->nr_pageblocks)
-		return;
+		goto unlock;
 
 	madoki_debug_pageblock_pfn_range(mz, pb, &d->start_pfn, &d->end_pfn);
 	if (d->start_pfn >= d->end_pfn)
-		return;
+		goto unlock;
 
 	if (madoki_pageblock_state_locked(zone, pb, &d->state))
 		d->state = MADOKI_PAGEBLOCK_UNCLASSIFIED;
@@ -2213,6 +2210,7 @@ static void madoki_debug_collect_boundary_detail(struct zone *zone,
 	page = pfn_to_online_page(d->start_pfn);
 	if (page && page_zone(page) == zone)
 		d->migratetype = get_pageblock_migratetype(page);
+	spin_unlock_irqrestore(mz->lock, flags);
 
 	for (pfn = d->start_pfn; pfn < d->end_pfn;) {
 		struct folio *folio;
@@ -2252,6 +2250,10 @@ static void madoki_debug_collect_boundary_detail(struct zone *zone,
 	}
 
 	d->valid = true;
+	return;
+
+unlock:
+	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static void
@@ -2272,89 +2274,129 @@ madoki_debug_print_boundary_detail(struct seq_file *m, const char *label,
 		   label, d->unmovable_pages, label, d->largest_order);
 }
 
-static void madoki_debug_print_shrink_boundary(struct seq_file *m,
-					       struct zone *zone,
-					       struct madoki_zone *mz)
+static void madoki_debug_collect_boundaries(
+					struct zone *zone,
+					struct madoki_zone *mz,
+					struct madoki_debug_boundaries_snapshot *s)
 {
-	struct madoki_debug_boundary_detail left, right;
+	struct page *page;
+	unsigned long flags;
+	u32 left_pb, right_pb;
 
-	lockdep_assert_held(mz->lock);
+	memset(s, 0, sizeof(*s));
+	spin_lock_irqsave(mz->lock, flags);
+	if (!mz->initialized || mz->window_empty)
+		goto unlock;
+
+	s->window_valid = true;
+	left_pb = mz->window_left_pb;
+	right_pb = mz->window_right_pb;
+	if (mz->window_left_pb > 0) {
+		s->expand_left.valid = true;
+		s->expand_left.pb = mz->window_left_pb - 1;
+		madoki_debug_pageblock_pfn_range(mz, s->expand_left.pb,
+						 &s->expand_left.start_pfn,
+						 &s->expand_left.end_pfn);
+		page = pfn_to_online_page(s->expand_left.start_pfn);
+		s->expand_left.migratetype = page && page_zone(page) == zone ?
+			get_pageblock_migratetype(page) : -1;
+	}
+	if (mz->window_right_pb + 1 < mz->nr_pageblocks) {
+		s->expand_right.valid = true;
+		s->expand_right.pb = mz->window_right_pb + 1;
+		madoki_debug_pageblock_pfn_range(mz, s->expand_right.pb,
+						 &s->expand_right.start_pfn,
+						 &s->expand_right.end_pfn);
+		page = pfn_to_online_page(s->expand_right.start_pfn);
+		s->expand_right.migratetype = page && page_zone(page) == zone ?
+			get_pageblock_migratetype(page) : -1;
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
+	madoki_debug_collect_boundary_detail(zone, mz, left_pb,
+					     &s->shrink_left);
+	madoki_debug_collect_boundary_detail(zone, mz, right_pb,
+					     &s->shrink_right);
+	return;
+
+unlock:
+	spin_unlock_irqrestore(mz->lock, flags);
+}
+
+static void madoki_debug_print_shrink_boundary(
+				struct seq_file *m,
+				const struct madoki_debug_boundaries_snapshot *s)
+{
 
 	seq_puts(m, "  shrink_boundary:");
-	if (!mz->initialized || mz->window_empty) {
+	if (!s->window_valid) {
 		seq_puts(m, " none\n");
 		return;
 	}
 
-	madoki_debug_collect_boundary_detail(zone, mz, mz->window_left_pb,
-					     &left);
-	madoki_debug_collect_boundary_detail(zone, mz, mz->window_right_pb,
-					     &right);
-	madoki_debug_print_boundary_detail(m, "left", &left);
-	madoki_debug_print_boundary_detail(m, "right", &right);
+	madoki_debug_print_boundary_detail(m, "left", &s->shrink_left);
+	madoki_debug_print_boundary_detail(m, "right", &s->shrink_right);
 	seq_putc(m, '\n');
 }
 
-static void madoki_debug_print_next_expand_boundary(struct seq_file *m,
-						    struct zone *zone,
-						    struct madoki_zone *mz)
+static void madoki_debug_print_next_expand_boundary(
+				struct seq_file *m,
+				const struct madoki_debug_boundaries_snapshot *s)
 {
-	lockdep_assert_held(mz->lock);
-
 	seq_puts(m, "  next_expand_boundary:");
-	if (!mz->initialized || mz->window_empty) {
+	if (!s->window_valid) {
 		seq_puts(m, " none\n");
 		return;
 	}
 
-	if (mz->window_left_pb > 0) {
-		unsigned long start_pfn, end_pfn;
-		u32 pb = mz->window_left_pb - 1;
-		const char *mt;
-
-		mt = madoki_debug_pageblock_migratetype_name(zone, mz, pb,
-							     &start_pfn,
-							     &end_pfn);
+	if (s->expand_left.valid) {
 		seq_printf(m, " left_pb=%u left_pfn=[%lu,%lu) left_mt=%s",
-			   pb, start_pfn, end_pfn, mt);
+			   s->expand_left.pb, s->expand_left.start_pfn,
+			   s->expand_left.end_pfn,
+			   madoki_debug_migratetype_name(
+				   s->expand_left.migratetype));
 	} else {
 		seq_puts(m, " left=none");
 	}
 
-	if (mz->window_right_pb + 1 < mz->nr_pageblocks) {
-		unsigned long start_pfn, end_pfn;
-		u32 pb = mz->window_right_pb + 1;
-		const char *mt;
-
-		mt = madoki_debug_pageblock_migratetype_name(zone, mz, pb,
-							     &start_pfn,
-							     &end_pfn);
+	if (s->expand_right.valid) {
 		seq_printf(m, " right_pb=%u right_pfn=[%lu,%lu) right_mt=%s",
-			   pb, start_pfn, end_pfn, mt);
+			   s->expand_right.pb, s->expand_right.start_pfn,
+			   s->expand_right.end_pfn,
+			   madoki_debug_migratetype_name(
+				   s->expand_right.migratetype));
 	} else {
 		seq_puts(m, " right=none");
 	}
 	seq_putc(m, '\n');
 }
 
-static void madoki_debug_collect_window_mts_locked(struct zone *zone,
-						   struct madoki_zone *mz,
-						   struct madoki_debug_mt_counts *counts)
+static bool madoki_debug_pageblock_snapshot(struct zone *zone,
+					    struct madoki_zone *mz, u32 pb,
+					    enum madoki_pageblock_state *state,
+					    bool *in_window,
+					    unsigned long *start_pfn,
+					    unsigned long *end_pfn);
+
+static void madoki_debug_collect_window_mts(struct zone *zone,
+					     struct madoki_zone *mz,
+					     struct madoki_debug_mt_counts *counts)
 {
+	u32 nr_pageblocks = READ_ONCE(mz->nr_pageblocks);
 	u32 pb;
 
-	lockdep_assert_held(mz->lock);
 	memset(counts, 0, sizeof(*counts));
-
-	if (!mz->initialized || mz->window_empty)
-		return;
-
-	for (pb = mz->window_left_pb; pb <= mz->window_right_pb; pb++) {
+	for (pb = 0; pb < nr_pageblocks; pb++) {
+		enum madoki_pageblock_state state;
 		unsigned long start_pfn, end_pfn;
 		struct page *page;
+		bool in_window;
 
-		madoki_debug_pageblock_pfn_range(mz, pb, &start_pfn,
-						 &end_pfn);
+		if (!madoki_debug_pageblock_snapshot(zone, mz, pb, &state,
+						     &in_window, &start_pfn,
+						     &end_pfn))
+			continue;
+		if (!in_window)
+			goto next;
 		if (start_pfn >= end_pfn)
 			goto invalid;
 
@@ -2369,8 +2411,7 @@ static void madoki_debug_collect_window_mts_locked(struct zone *zone,
 invalid:
 		counts->invalid++;
 next:
-		if (pb == mz->window_right_pb)
-			break;
+		cond_resched();
 	}
 }
 
@@ -2524,166 +2565,270 @@ resched:
 	}
 }
 
-static void madoki_debug_collect_block_counts_locked(struct zone *zone,
-						     struct madoki_zone *mz,
-						     struct madoki_debug_state_counts *counts)
+static void madoki_debug_collect_block_counts(
+					struct zone *zone,
+					struct madoki_zone *mz,
+					struct madoki_debug_state_counts *counts)
 {
+	u32 nr_pageblocks = READ_ONCE(mz->nr_pageblocks);
 	u32 pb;
 
-	lockdep_assert_held(mz->lock);
 	memset(counts, 0, sizeof(*counts));
-
-	if (!mz->initialized)
-		return;
-
-	for (pb = 0; pb < mz->nr_pageblocks; pb++) {
+	for (pb = 0; pb < nr_pageblocks; pb++) {
 		enum madoki_pageblock_state state;
+		unsigned long start_pfn, end_pfn;
+		bool in_window;
 
-		if (madoki_pageblock_state_locked(zone, pb, &state))
-			state = MADOKI_PAGEBLOCK_UNCLASSIFIED;
+		if (!madoki_debug_pageblock_snapshot(zone, mz, pb, &state,
+						     &in_window, &start_pfn,
+						     &end_pfn))
+			continue;
 
 		madoki_debug_count_one(&counts->all, state);
-		if (madoki_debug_pb_in_window(mz, pb))
+		if (in_window)
 			madoki_debug_count_one(&counts->in_window, state);
 		else
 			madoki_debug_count_one(&counts->off_window, state);
+		cond_resched();
 	}
 }
 
-static bool madoki_debug_pageblock_suitable_locked(struct zone *zone, u32 pb)
+struct madoki_debug_tree_header {
+	unsigned long generation;
+	unsigned long base_pfn;
+	unsigned long zone_start_pfn;
+	unsigned long zone_end_pfn;
+	u32 nr_pageblocks;
+	u32 window_left_pb;
+	u32 window_right_pb;
+	u32 nr_intervals;
+	u32 total_interval_pageblocks;
+	u32 max_interval_len;
+	bool initialized;
+	bool window_empty;
+	bool intervals_dirty;
+};
+
+struct madoki_debug_interval_snapshot {
+	unsigned long start_pfn;
+	unsigned long end_pfn;
+	unsigned long flags;
+	u32 start_pb;
+	u32 end_pb;
+	u32 nr_pageblocks;
+};
+
+static bool madoki_debug_tree_next_snapshot(
+				struct madoki_zone *mz,
+				const struct madoki_debug_tree_header *header,
+				bool have_after, u32 after,
+				struct madoki_debug_interval_snapshot *snapshot)
 {
-	enum madoki_pageblock_state state;
+	struct madoki_interval *best = NULL;
+	struct rb_node *node;
+	unsigned long flags;
+	bool valid = false;
 
-	if (madoki_pageblock_state_locked(zone, pb, &state))
-		return false;
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->rebuild_seq != header->generation)
+		goto out;
+	node = mz->interval_root.rb_node;
+	while (node) {
+		struct madoki_interval *mi;
 
-	return state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET;
+		mi = rb_entry(node, struct madoki_interval, rb);
+		if (!have_after || mi->start_pb > after) {
+			best = mi;
+			node = node->rb_left;
+		} else {
+			node = node->rb_right;
+		}
+	}
+	if (!best)
+		goto out;
+
+	snapshot->start_pfn = best->start_pfn;
+	snapshot->end_pfn = best->end_pfn;
+	snapshot->flags = best->flags;
+	snapshot->start_pb = best->start_pb;
+	snapshot->end_pb = best->end_pb;
+	snapshot->nr_pageblocks = best->nr_pageblocks;
+	valid = true;
+out:
+	spin_unlock_irqrestore(mz->lock, flags);
+	return valid;
 }
 
-static void madoki_debug_check_tree_locked(struct zone *zone,
-					   struct madoki_zone *mz,
-					   struct madoki_debug_tree_check *check)
+static bool madoki_debug_tree_pageblock_snapshot(
+				struct zone *zone, struct madoki_zone *mz,
+				const struct madoki_debug_tree_header *header,
+				u32 pb, bool *suitable, bool *in_tree)
 {
-	struct madoki_interval *prev = NULL;
-	struct madoki_interval *mi;
 	struct rb_node *node;
+	enum madoki_pageblock_state state;
+	unsigned long flags;
+	bool valid = false;
 
-	lockdep_assert_held(mz->lock);
+	spin_lock_irqsave(mz->lock, flags);
+	if (mz->rebuild_seq != header->generation || !mz->initialized ||
+	    pb >= mz->nr_pageblocks ||
+	    madoki_pageblock_state_locked(zone, pb, &state))
+		goto out;
+
+	*in_tree = false;
+	node = mz->interval_root.rb_node;
+	while (node) {
+		struct madoki_interval *mi;
+
+		mi = rb_entry(node, struct madoki_interval, rb);
+		if (pb < mi->start_pb) {
+			node = node->rb_left;
+		} else if (pb > mi->end_pb) {
+			node = node->rb_right;
+		} else {
+			*in_tree = true;
+			break;
+		}
+	}
+	*suitable = state == MADOKI_PAGEBLOCK_IMMOVABLE_TARGET;
+	valid = true;
+out:
+	spin_unlock_irqrestore(mz->lock, flags);
+	return valid;
+}
+
+static void madoki_debug_check_tree(struct zone *zone,
+				    struct madoki_zone *mz,
+				    struct madoki_debug_tree_check *check)
+{
+	struct madoki_debug_tree_header header;
+	struct madoki_debug_interval_snapshot previous = {};
+	unsigned long flags;
+	u32 i;
+	bool have_previous = false;
+
 	memset(check, 0, sizeof(*check));
 	check->rb_ok = true;
-	check->stale_state_available = false;
 	check->window_bounds_ok = true;
 	check->window_alignment_ok = true;
 
-	if (!mz->initialized)
+	spin_lock_irqsave(mz->lock, flags);
+	header.generation = mz->rebuild_seq;
+	header.base_pfn = mz->base_pfn;
+	header.zone_start_pfn = mz->zone_start_pfn;
+	header.zone_end_pfn = mz->zone_end_pfn;
+	header.nr_pageblocks = mz->nr_pageblocks;
+	header.window_left_pb = mz->window_left_pb;
+	header.window_right_pb = mz->window_right_pb;
+	header.nr_intervals = mz->nr_intervals;
+	header.total_interval_pageblocks = mz->total_interval_pageblocks;
+	header.max_interval_len = mz->max_interval_len;
+	header.initialized = mz->initialized;
+	header.window_empty = mz->window_empty;
+	header.intervals_dirty = mz->intervals_dirty;
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	if (!header.initialized)
 		return;
 
-	if (!mz->window_empty) {
+	if (!header.window_empty) {
 		unsigned long left_raw, right_raw;
 
-		if (mz->window_left_pb >= mz->nr_pageblocks ||
-		    mz->window_right_pb >= mz->nr_pageblocks ||
-		    mz->window_left_pb > mz->window_right_pb)
+		if (header.window_left_pb >= header.nr_pageblocks ||
+		    header.window_right_pb >= header.nr_pageblocks ||
+		    header.window_left_pb > header.window_right_pb)
 			check->window_bounds_ok = false;
 
-		left_raw = mz->base_pfn + ((unsigned long)mz->window_left_pb <<
-					   pageblock_order);
-		right_raw = mz->base_pfn +
-			    (((unsigned long)mz->window_right_pb + 1) <<
-			     pageblock_order);
+		left_raw = header.base_pfn +
+			((unsigned long)header.window_left_pb << pageblock_order);
+		right_raw = header.base_pfn +
+			(((unsigned long)header.window_right_pb + 1) <<
+			 pageblock_order);
 		if (!IS_ALIGNED(left_raw, pageblock_nr_pages) ||
 		    !IS_ALIGNED(right_raw, pageblock_nr_pages))
 			check->window_alignment_ok = false;
 	}
 
-	for (node = rb_first(&mz->interval_root); node; node = rb_next(node)) {
+	for (i = 0; i < header.nr_intervals; i++) {
+		struct madoki_debug_interval_snapshot interval;
 		u32 len;
 
-		mi = rb_entry(node, struct madoki_interval, rb);
+		if (!madoki_debug_tree_next_snapshot(mz, &header, have_previous,
+						     previous.start_pb,
+						     &interval)) {
+			check->counter_errors++;
+			check->rb_ok = false;
+			break;
+		}
 		check->nodes++;
-		if (mi->flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK)
+		if (interval.flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK)
 			check->bulk_unusable_nodes++;
 		else
 			check->selectable_nodes++;
-
-		if ((mi->flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK) &&
-		    !(mi->flags & MADOKI_INTERVAL_F_BULK_UNUSABLE))
+		if ((interval.flags & MADOKI_INTERVAL_F_BULK_SKIP_MASK) &&
+		    !(interval.flags & MADOKI_INTERVAL_F_BULK_UNUSABLE))
 			check->bulk_unusable_selectable_errors++;
-
-		if (mi->start_pb > mi->end_pb) {
+		if (interval.start_pb > interval.end_pb) {
 			check->order_errors++;
 			check->rb_ok = false;
+			previous = interval;
+			have_previous = true;
 			continue;
 		}
 
-		len = mi->end_pb - mi->start_pb + 1;
-		if (mi->nr_pageblocks != len) {
+		len = interval.end_pb - interval.start_pb + 1;
+		if (interval.nr_pageblocks != len) {
 			check->length_errors++;
 			check->rb_ok = false;
 		}
-
-		if (prev) {
-			if (mi->start_pb <= prev->start_pb) {
-				check->order_errors++;
-				check->rb_ok = false;
-			}
-
-			if (mi->start_pb <= prev->end_pb) {
-				check->overlap_errors++;
-				check->rb_ok = false;
-			}
+		if (have_previous && interval.start_pb <= previous.end_pb) {
+			check->overlap_errors++;
+			check->rb_ok = false;
 		}
-
-		if (mz->window_empty ||
-		    mi->start_pb < mz->window_left_pb ||
-		    mi->end_pb > mz->window_right_pb)
+		if (header.window_empty ||
+		    interval.start_pb < header.window_left_pb ||
+		    interval.end_pb > header.window_right_pb)
 			check->out_of_window_errors++;
-
-		if (mi->start_pfn < mz->zone_start_pfn ||
-		    mi->start_pfn >= mz->zone_end_pfn ||
-		    mi->end_pfn <= mi->start_pfn ||
-		    mi->end_pfn > mz->zone_end_pfn)
+		if (interval.start_pfn < header.zone_start_pfn ||
+		    interval.start_pfn >= header.zone_end_pfn ||
+		    interval.end_pfn <= interval.start_pfn ||
+		    interval.end_pfn > header.zone_end_pfn)
 			check->zone_boundary_errors++;
-
 		check->blocks_covered += len;
-		if (len > check->largest_extent)
-			check->largest_extent = len;
-		prev = mi;
+		check->largest_extent = max(check->largest_extent, len);
+		previous = interval;
+		have_previous = true;
+		cond_resched();
 	}
 
-	if (check->nodes != mz->nr_intervals ||
-	    check->blocks_covered != mz->total_interval_pageblocks ||
-	    check->largest_extent != mz->max_interval_len) {
+	if (check->nodes != header.nr_intervals ||
+	    check->blocks_covered != header.total_interval_pageblocks ||
+	    check->largest_extent != header.max_interval_len) {
 		check->counter_errors++;
 		check->rb_ok = false;
 	}
 
-	if (!mz->window_empty && !mz->intervals_dirty) {
-		struct rb_node *cur_node = rb_first(&mz->interval_root);
-		struct madoki_interval *cur = NULL;
+	if (!header.window_empty && !header.intervals_dirty &&
+	    check->window_bounds_ok) {
 		u32 pb;
 
 		check->stale_state_available = true;
-		if (cur_node)
-			cur = rb_entry(cur_node, struct madoki_interval, rb);
-
-		for (pb = mz->window_left_pb; pb <= mz->window_right_pb; pb++) {
+		for (pb = header.window_left_pb; pb <= header.window_right_pb;
+		     pb++) {
 			bool suitable, in_tree;
 
-			while (cur && cur->end_pb < pb) {
-				cur_node = rb_next(&cur->rb);
-				cur = cur_node ?
-				      rb_entry(cur_node, struct madoki_interval, rb) :
-				      NULL;
+			if (!madoki_debug_tree_pageblock_snapshot(zone, mz, &header,
+							  pb, &suitable,
+							  &in_tree)) {
+				check->counter_errors++;
+				check->rb_ok = false;
+				break;
 			}
-
-			suitable = madoki_debug_pageblock_suitable_locked(zone, pb);
-			in_tree = cur && cur->start_pb <= pb && cur->end_pb >= pb;
 			if (suitable != in_tree)
 				check->stale_state_errors++;
-
-			if (pb == mz->window_right_pb)
+			if (pb == header.window_right_pb)
 				break;
+			cond_resched();
 		}
 	}
 }
@@ -2797,6 +2942,7 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_debug_state_counts counts;
 	struct madoki_debug_mt_counts mt_counts;
 	struct madoki_debug_tree_check check;
+	struct madoki_debug_boundaries_snapshot boundaries;
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	const struct madoki_boundary_selector_trace *selector_trace =
 		&mz->window_expand_boundary_selector_trace;
@@ -2807,13 +2953,15 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	ret = madoki_rebuild_intervals_if_dirty(mz);
+	madoki_debug_collect_block_counts(zone, mz, &counts);
+	madoki_debug_collect_window_mts(zone, mz, &mt_counts);
+	madoki_debug_check_tree(zone, mz, &check);
+	madoki_debug_collect_boundaries(zone, mz, &boundaries);
 
 	spin_lock_irqsave(mz->lock, flags);
-	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
-	madoki_debug_collect_window_mts_locked(zone, mz, &mt_counts);
-	madoki_debug_check_tree_locked(zone, mz, &check);
 	madoki_record_offwindow_current(mz, counts.off_window.unmovable,
 					counts.off_window.hybrid);
+	spin_unlock_irqrestore(mz->lock, flags);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  managed: yes\n");
@@ -2846,8 +2994,8 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	} else {
 		seq_puts(m, "    valid: no\n");
 	}
-	madoki_debug_print_shrink_boundary(m, zone, mz);
-	madoki_debug_print_next_expand_boundary(m, zone, mz);
+	madoki_debug_print_shrink_boundary(m, &boundaries);
+	madoki_debug_print_next_expand_boundary(m, &boundaries);
 		if (mz->window_expand_boundary_pending_exact.valid) {
 			const struct madoki_boundary_pending_exact *pending =
 				&mz->window_expand_boundary_pending_exact;
@@ -3368,7 +3516,6 @@ static void madoki_state_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    window_movable_scan_cursor_pfn: %lu\n",
 		   mz->window_movable_scan_cursor_pfn);
 	seq_putc(m, '\n');
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_state_show(struct seq_file *m, void *unused)
@@ -3517,21 +3664,26 @@ static void madoki_quality_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	madoki_debug_collect_density(zone, mz, &density);
+	madoki_debug_collect_block_counts(zone, mz, &counts);
 
-	spin_lock_irqsave(mz->lock, flags);
-	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
-	initialized = mz->initialized;
-	window_empty = mz->window_empty;
+	initialized = READ_ONCE(mz->initialized);
+	window_empty = READ_ONCE(mz->window_empty);
 	window_blocks = initialized && !window_empty ?
-		mz->window_right_pb - mz->window_left_pb + 1 : 0;
+		READ_ONCE(mz->window_right_pb) -
+		READ_ONCE(mz->window_left_pb) + 1 : 0;
 
 	if (initialized) {
-		for (pb = 0; pb < mz->nr_pageblocks; pb++) {
+		u32 nr_pageblocks = READ_ONCE(mz->nr_pageblocks);
+
+		for (pb = 0; pb < nr_pageblocks; pb++) {
 			enum madoki_pageblock_state state;
+			unsigned long start_pfn, end_pfn;
 			bool in_window;
 
-			in_window = madoki_debug_pb_in_window(mz, pb);
-			if (madoki_pageblock_state_locked(zone, pb, &state)) {
+			if (!madoki_debug_pageblock_snapshot(zone, mz, pb, &state,
+							     &in_window,
+							     &start_pfn,
+							     &end_pfn)) {
 				current_in_clean_run = 0;
 				current_off_clean_run = 0;
 				continue;
@@ -3556,15 +3708,18 @@ static void madoki_quality_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				largest_off_clean_run = max(largest_off_clean_run,
 							    current_off_clean_run);
 			}
+			cond_resched();
 		}
 	}
 
+	spin_lock_irqsave(mz->lock, flags);
 	pcp_success = mz->window_bestfit_pcp_refill_alloc_success;
 	new_polluted = mz->window_pb_movable_clean_to_hybrid +
 		       mz->offwindow_pb_movable_clean_to_hybrid;
 	dense_sources = mz->pcp_attr_source_window_dense_unmovable_pb;
 	active_samples = mz->pcp_attr_lifetime_sample_active;
 	pending_samples = mz->pcp_attr_lifetime_pending_alloc;
+	spin_unlock_irqrestore(mz->lock, flags);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_printf(m, "  window_pageblocks: %u\n", window_blocks);
@@ -3609,7 +3764,6 @@ static void madoki_quality_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_puts(m, "  lifetime_samples:\n");
 	seq_printf(m, "    active_or_still_alive: %lu\n", active_samples);
 	seq_printf(m, "    pending_allocation: %lu\n", pending_samples);
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_quality_show(struct seq_file *m, void *unused)
@@ -3633,11 +3787,12 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	if (!madoki_managed_zone(zone))
 		return;
 
+	madoki_debug_collect_block_counts(zone, mz, &counts);
+	madoki_debug_collect_window_mts(zone, mz, &mt_counts);
 	spin_lock_irqsave(mz->lock, flags);
-	madoki_debug_collect_block_counts_locked(zone, mz, &counts);
-	madoki_debug_collect_window_mts_locked(zone, mz, &mt_counts);
 	madoki_record_offwindow_current(mz, counts.off_window.unmovable,
 					counts.off_window.hybrid);
+	spin_unlock_irqrestore(mz->lock, flags);
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_puts(m, "  alloc:\n");
 	seq_printf(m, "    unmovable_attempts: %lu\n",
@@ -7479,7 +7634,6 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	seq_printf(m, "    not_found: %lu\n", mz->dryrun_not_found);
 	seq_printf(m, "    errors: %lu\n", mz->dryrun_errors);
 	seq_putc(m, '\n');
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static void madoki_debug_collect_unmanaged_totals(struct madoki_debug_counter_totals *totals)
@@ -7630,26 +7784,49 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
-	unsigned int i;
+	unsigned long capacity, high_watermark, written, dropped;
+	unsigned long bad_run_id, bad_sequence;
+	u64 epoch;
+	u32 count, i;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s worker_events count=%u capacity=%lu high_watermark=%lu epoch=%llu written=%lu dropped=%lu bad_run_id=%lu bad_sequence=%lu\n",
-		   pgdat->node_id, zone->name, mz->boundary_eventlog_count,
-		   mz->boundary_eventlog_capacity,
-		   mz->boundary_eventlog_high_watermark,
-		   (unsigned long long)mz->boundary_eventlog_epoch,
-		   mz->boundary_eventlog_events_written,
-		   mz->boundary_eventlog_events_dropped,
-		   mz->boundary_eventlog_bad_run_id,
-		   mz->boundary_eventlog_bad_sequence);
-	for (i = 0; i < mz->boundary_eventlog_count; i++) {
-		const struct madoki_boundary_worker_event *e =
-			&mz->boundary_eventlog[i];
+	count = min_t(u32, mz->boundary_eventlog_count,
+		      MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS);
+	capacity = mz->boundary_eventlog_capacity;
+	high_watermark = mz->boundary_eventlog_high_watermark;
+	epoch = mz->boundary_eventlog_epoch;
+	written = mz->boundary_eventlog_events_written;
+	dropped = mz->boundary_eventlog_events_dropped;
+	bad_run_id = mz->boundary_eventlog_bad_run_id;
+	bad_sequence = mz->boundary_eventlog_bad_sequence;
+	spin_unlock_irqrestore(mz->lock, flags);
 
-			seq_printf(m,
+	seq_printf(m, "Node %d, zone %s worker_events count=%u capacity=%lu high_watermark=%lu epoch=%llu written=%lu dropped=%lu bad_run_id=%lu bad_sequence=%lu\n",
+		   pgdat->node_id, zone->name, count, capacity,
+		   high_watermark, (unsigned long long)epoch, written, dropped,
+		   bad_run_id, bad_sequence);
+	for (i = 0; i < count; i++) {
+		struct madoki_boundary_worker_event event;
+		const struct madoki_boundary_worker_event *e = &event;
+		bool valid = false;
+
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->boundary_eventlog_epoch == epoch &&
+		    i < mz->boundary_eventlog_count) {
+			event = mz->boundary_eventlog[i];
+			valid = event.eventlog_epoch == epoch;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  index=%u skipped=concurrent_overwrite_or_reset\n",
+				   i);
+			continue;
+		}
+
+		seq_printf(m,
 				   "  run_id=%llu event_seq=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu eventlog_epoch=%llu stamp=%lu event=%s state=%s old=[%u,%u] source_pb=%u current_right=%u new=[%u,%u] generation=%lu retry_count=%u guard_active=%u pages_scanned=%lu pages_movable=%lu pages_isolated=%lu pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_last=%u dest_min=%u dest_max=%u accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld result=%d\n",
 				   (unsigned long long)e->run_id,
 				   (unsigned long long)e->event_seq,
@@ -7689,7 +7866,6 @@ madoki_boundary_worker_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				   e->policy_score,
 				   e->result);
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_boundary_worker_events_show(struct seq_file *m, void *unused)
@@ -7705,25 +7881,47 @@ static void madoki_bounds_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
-	unsigned int i, start;
+	unsigned long dropped;
+	u64 first_seq, next_seq;
+	u32 count, i, start;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s bounds_events count=%u capacity=%u next_seq=%llu dropped=%lu\n",
-		   pgdat->node_id, zone->name, mz->bounds_eventlog_count,
-		   MADOKI_BOUNDS_EVENT_SLOTS,
-		   (unsigned long long)mz->bounds_eventlog_next_seq,
-		   mz->bounds_change_event_dropped);
-	if (mz->bounds_eventlog_count == MADOKI_BOUNDS_EVENT_SLOTS)
+	count = min_t(u32, mz->bounds_eventlog_count,
+		      MADOKI_BOUNDS_EVENT_SLOTS);
+	next_seq = mz->bounds_eventlog_next_seq;
+	dropped = mz->bounds_change_event_dropped;
+	first_seq = count ? next_seq - count + 1 : 0;
+	if (count == MADOKI_BOUNDS_EVENT_SLOTS)
 		start = mz->bounds_eventlog_head;
 	else
 		start = 0;
-	for (i = 0; i < mz->bounds_eventlog_count; i++) {
-		unsigned int idx = (start + i) % MADOKI_BOUNDS_EVENT_SLOTS;
-		const struct madoki_bounds_event *e =
-			&mz->bounds_eventlog[idx];
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	seq_printf(m, "Node %d, zone %s bounds_events count=%u capacity=%u next_seq=%llu dropped=%lu\n",
+		   pgdat->node_id, zone->name, count,
+		   MADOKI_BOUNDS_EVENT_SLOTS,
+		   (unsigned long long)next_seq, dropped);
+	for (i = 0; i < count; i++) {
+		struct madoki_bounds_event event;
+		const struct madoki_bounds_event *e = &event;
+		u64 wanted = first_seq + i;
+		u32 idx = (start + i) % MADOKI_BOUNDS_EVENT_SLOTS;
+		bool valid = false;
+
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->bounds_eventlog[idx].seq == wanted) {
+			event = mz->bounds_eventlog[idx];
+			valid = true;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  seq=%llu skipped=concurrent_overwrite_or_reset\n",
+				   (unsigned long long)wanted);
+			continue;
+		}
 
 		seq_printf(m,
 			   "  transaction_id=%llu seq=%llu stamp=%lu nid=%u zone_idx=%u reason=%s outcome=%s direction=%s old=[%u,%u] new=[%u,%u] gained=[%u,%u] gained2=[%u,%u] lost=[%u,%u] lost2=[%u,%u] pageblock_delta=%d anchor_before=[%u,%u] anchor_after=[%u,%u] generation=%lu->%lu cache_epoch=%lu->%lu cause_id=%llu cause_class=%u changed_unmovable=%u changed_hybrid=%u changed_movable_clean=%u changed_other=%u changed_summary_pageblocks=%u changed_summary_truncated=%u\n",
@@ -7749,7 +7947,6 @@ static void madoki_bounds_events_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			   e->changed_summary_pageblocks,
 			   e->changed_summary_truncated);
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_bounds_events_show(struct seq_file *m, void *unused)
@@ -7766,27 +7963,46 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
-	unsigned int i, start;
+	unsigned long summaries;
+	u64 epoch;
+	u32 count, i, start;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s worker_cycles count=%u capacity=%u summaries=%lu epoch=%llu\n",
-		   pgdat->node_id, zone->name, mz->boundary_worker_cycle_count,
-		   MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS,
-		   mz->boundary_eventlog_per_cycle_summary_available,
-		   (unsigned long long)mz->boundary_eventlog_epoch);
-	if (mz->boundary_worker_cycle_count ==
-	    MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS)
+	count = min_t(u32, mz->boundary_worker_cycle_count,
+		      MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS);
+	summaries = mz->boundary_eventlog_per_cycle_summary_available;
+	epoch = mz->boundary_eventlog_epoch;
+	if (count == MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS)
 		start = mz->boundary_worker_cycle_head;
 	else
 		start = 0;
-	for (i = 0; i < mz->boundary_worker_cycle_count; i++) {
-		unsigned int idx = (start + i) %
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	seq_printf(m, "Node %d, zone %s worker_cycles count=%u capacity=%u summaries=%lu epoch=%llu\n",
+		   pgdat->node_id, zone->name, count,
+		   MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS, summaries,
+		   (unsigned long long)epoch);
+	for (i = 0; i < count; i++) {
+		struct madoki_boundary_worker_cycle_summary cycle;
+		const struct madoki_boundary_worker_cycle_summary *c = &cycle;
+		u32 idx = (start + i) %
 			MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS;
-		const struct madoki_boundary_worker_cycle_summary *c =
-			&mz->boundary_worker_cycles[idx];
+		bool valid = false;
+
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->boundary_eventlog_epoch == epoch) {
+			cycle = mz->boundary_worker_cycles[idx];
+			valid = cycle.eventlog_epoch == epoch;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  index=%u skipped=concurrent_overwrite_or_reset\n",
+				   i);
+			continue;
+		}
 
 			seq_printf(m,
 				   "  cycle_id=%llu run_id=%llu policy_candidate_id=%llu policy_discovery_run_id=%llu eventlog_epoch=%llu source_pb=%u old=[%u,%u] new=[%u,%u] pages_attempted=%lu pages_succeeded=%lu pages_failed=%lu left_isolated=%lu dest_min=%u dest_max=%u dest_all_outside_window=%lu accepted_dest_count=%lu accepted_dest_pages=%lu accepted_dest_pbs_seen=%lu accepted_dest_last=%u accepted_dest_min=%u accepted_dest_max=%u accepted_dest_all_outside_window=%lu accepted_dest_any_inside_window=%lu accepted_dest_any_source_pb=%lu accepted_dest_any_madoki_metadata=%lu accepted_dest_any_selected_metadata=%lu accepted_dest_any_consumed_supply=%lu accepted_dest_window=[%u,%u] accepted_dest_direction_left_count=%lu accepted_dest_direction_right_count=%lu accepted_dest_direction_mixed_count=%lu accepted_dest_direction_unknown_count=%lu policy_action=%s policy_score=%ld policy_from_current_window=%u policy_from_planning_boundary=%u eventlog_complete=%u destlog_complete=%u removed_no_coverage=%lu removed_no_metadata=%lu removed_no_live_movable=%lu check_result=PASS stale_result=PASS result=%d\n",
@@ -7828,7 +8044,6 @@ madoki_boundary_worker_cycles_show_zone(struct seq_file *m, pg_data_t *pgdat,
 				   c->removed_no_coverage, c->removed_no_metadata,
 				   c->removed_no_live_movable, c->result);
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_boundary_worker_cycles_show(struct seq_file *m, void *unused)
@@ -7845,26 +8060,42 @@ madoki_policy_candidates_show_zone(struct seq_file *m, pg_data_t *pgdat,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
-	unsigned int i, start;
+	unsigned long emitted, attempted, success;
+	u32 count, i, start;
 
 	if (!madoki_managed_zone(zone))
 		return;
 
 	spin_lock_irqsave(mz->lock, flags);
-	seq_printf(m, "Node %d, zone %s policy_candidates count=%u emitted=%lu discovery_attempted=%lu discovery_success=%lu\n",
-		   pgdat->node_id, zone->name, mz->policy_candidate_count,
-		   mz->policy_candidate_records_emitted,
-		   mz->policy_candidate_discovery_attempted,
-		   mz->policy_candidate_discovery_success);
-	if (mz->policy_candidate_count == MADOKI_POLICY_CANDIDATE_SLOTS)
+	count = min_t(u32, mz->policy_candidate_count,
+		      MADOKI_POLICY_CANDIDATE_SLOTS);
+	emitted = mz->policy_candidate_records_emitted;
+	attempted = mz->policy_candidate_discovery_attempted;
+	success = mz->policy_candidate_discovery_success;
+	if (count == MADOKI_POLICY_CANDIDATE_SLOTS)
 		start = mz->policy_candidate_head;
 	else
 		start = 0;
-	for (i = 0; i < mz->policy_candidate_count; i++) {
-		unsigned int idx = (start + i) %
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	seq_printf(m, "Node %d, zone %s policy_candidates count=%u emitted=%lu discovery_attempted=%lu discovery_success=%lu\n",
+		   pgdat->node_id, zone->name, count, emitted, attempted, success);
+	for (i = 0; i < count; i++) {
+		struct madoki_policy_candidate_record candidate;
+		const struct madoki_policy_candidate_record *c = &candidate;
+		u32 idx = (start + i) %
 			MADOKI_POLICY_CANDIDATE_SLOTS;
-		const struct madoki_policy_candidate_record *c =
-			&mz->policy_candidates[idx];
+		bool valid;
+
+		spin_lock_irqsave(mz->lock, flags);
+		candidate = mz->policy_candidates[idx];
+		valid = candidate.candidate_id != 0;
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  index=%u skipped=concurrent_overwrite_or_reset\n",
+				   i);
+			continue;
+		}
 
 		seq_printf(m,
 			   "  candidate_id=%llu discovery_run_id=%llu generation=%lu window=[%u,%u] source_pb=%u source_is_current_right=%u extent_covered=%u planning_boundary=%u class_free=%lu class_movable=%lu movable_pages=%lu immovable_pages=%lu unknown_pages=%lu metadata_pages=%lu consumed_supply_pages=%lu action=%s score=%ld reason=%s\n",
@@ -7888,7 +8119,6 @@ madoki_policy_candidates_show_zone(struct seq_file *m, pg_data_t *pgdat,
 			   madoki_policy_candidate_reason_name(
 				   c->candidate_reason));
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_policy_candidates_show(struct seq_file *m, void *unused)
@@ -8030,11 +8260,13 @@ static int madoki_boundary_drain_trace_show(struct seq_file *m, void *unused)
 DEFINE_SHOW_ATTRIBUTE(madoki_boundary_drain_trace);
 
 static void madoki_extents_show_zone(struct seq_file *m, pg_data_t *pgdat,
-				     struct zone *zone)
+					     struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
-	struct rb_node *node;
+	struct madoki_debug_tree_header header = {};
 	unsigned long flags;
+	u32 count, i, previous_start = 0;
+	bool have_previous = false;
 	int ret;
 
 	if (!madoki_managed_zone(zone))
@@ -8043,26 +8275,38 @@ static void madoki_extents_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	ret = madoki_rebuild_intervals_if_dirty(mz);
 
 	spin_lock_irqsave(mz->lock, flags);
+	header.generation = mz->rebuild_seq;
+	header.nr_intervals = mz->nr_intervals;
+	count = header.nr_intervals;
+	spin_unlock_irqrestore(mz->lock, flags);
+
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	if (ret)
 		seq_printf(m, "  rebuild_error: %d\n", ret);
-	if (!mz->nr_intervals) {
+	if (!count) {
 		seq_puts(m, "  extents: empty\n\n");
-		spin_unlock_irqrestore(mz->lock, flags);
 		return;
 	}
 
-	for (node = rb_first(&mz->interval_root); node; node = rb_next(node)) {
-		struct madoki_interval *mi;
+	for (i = 0; i < count; i++) {
+		struct madoki_debug_interval_snapshot interval;
 
-		mi = rb_entry(node, struct madoki_interval, rb);
+		if (!madoki_debug_tree_next_snapshot(mz, &header,
+						     have_previous,
+						     previous_start,
+						     &interval)) {
+			seq_puts(m, "  skipped=concurrent_tree_change\n");
+			break;
+		}
 		seq_printf(m,
 			   "  [pb_start=%u, pb_end=%u] len=%u start_pfn=%lu end_pfn=%lu flags=0x%lx\n",
-			   mi->start_pb, mi->end_pb, mi->nr_pageblocks,
-			   mi->start_pfn, mi->end_pfn, mi->flags);
+			   interval.start_pb, interval.end_pb,
+			   interval.nr_pageblocks, interval.start_pfn,
+			   interval.end_pfn, interval.flags);
+		previous_start = interval.start_pb;
+		have_previous = true;
 	}
 	seq_putc(m, '\n');
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_extents_show(struct seq_file *m, void *unused)
@@ -8079,6 +8323,7 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	struct madoki_debug_tree_check check;
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
+	u32 recorded_blocks, recorded_largest;
 	bool pass, no_dma;
 	int ret;
 
@@ -8086,13 +8331,16 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		return;
 
 	ret = madoki_rebuild_intervals_if_dirty(mz);
+	madoki_debug_check_tree(zone, mz, &check);
 
 	spin_lock_irqsave(mz->lock, flags);
-	madoki_debug_check_tree_locked(zone, mz, &check);
 	no_dma = !madoki_debug_dma_zone(zone);
 	pass = !ret && no_dma && madoki_debug_check_passed(&check);
 	if (!pass)
 		mz->tree_rb_check_failed++;
+	recorded_blocks = mz->total_interval_pageblocks;
+	recorded_largest = mz->max_interval_len;
+	spin_unlock_irqrestore(mz->lock, flags);
 
 	seq_printf(m, "Node %d, zone %s:\n", pgdat->node_id, zone->name);
 	seq_printf(m, "  window_bounds: %s\n",
@@ -8108,12 +8356,12 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   check.overlap_errors ? "FAIL" : "PASS",
 		   check.overlap_errors);
 	seq_printf(m, "  blocks_covered: %s seen=%u recorded=%u\n",
-		   check.blocks_covered == mz->total_interval_pageblocks ?
+		   check.blocks_covered == recorded_blocks ?
 		   "PASS" : "FAIL",
-		   check.blocks_covered, mz->total_interval_pageblocks);
+		   check.blocks_covered, recorded_blocks);
 	seq_printf(m, "  largest_extent: %s seen=%u recorded=%u\n",
-		   check.largest_extent == mz->max_interval_len ? "PASS" : "FAIL",
-		   check.largest_extent, mz->max_interval_len);
+		   check.largest_extent == recorded_largest ? "PASS" : "FAIL",
+		   check.largest_extent, recorded_largest);
 	seq_printf(m, "  zone_boundary: %s errors=%u\n",
 		   check.zone_boundary_errors ? "FAIL" : "PASS",
 		   check.zone_boundary_errors);
@@ -8133,7 +8381,6 @@ static void madoki_check_show_zone(struct seq_file *m, pg_data_t *pgdat,
 	else
 		seq_puts(m, "  rebuild: PASS\n");
 	seq_printf(m, "  result: %s\n\n", pass ? "PASS" : "FAIL");
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_check_show(struct seq_file *m, void *unused)
@@ -9064,7 +9311,9 @@ madoki_unmovable_pressure_events_show_zone(struct seq_file *m,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
-	u64 first_seq;
+	unsigned long written, dropped, overflow_seen, bad_sequence;
+	unsigned long missing_required, summary_mismatch;
+	u64 first_seq, next_seq;
 	u32 count;
 	u32 i;
 
@@ -9074,30 +9323,44 @@ madoki_unmovable_pressure_events_show_zone(struct seq_file *m,
 	spin_lock_irqsave(mz->lock, flags);
 	count = min_t(u32, mz->unmovable_pressure_eventlog_count,
 		      MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS);
+	next_seq = mz->unmovable_pressure_eventlog_next_seq;
+	written = mz->unmovable_pressure_eventlog_events_written;
+	dropped = mz->unmovable_pressure_eventlog_events_dropped;
+	overflow_seen = mz->unmovable_pressure_eventlog_overflow_seen;
+	bad_sequence = mz->unmovable_pressure_eventlog_bad_sequence;
+	missing_required = mz->unmovable_pressure_eventlog_missing_required_event;
+	summary_mismatch = mz->unmovable_pressure_eventlog_summary_mismatch;
+	first_seq = count ? next_seq - count + 1 : 0;
+	spin_unlock_irqrestore(mz->lock, flags);
+
 	seq_printf(m,
 		   "Node %d, zone %s unmovable_pressure_events count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu overflow_seen=%lu bad_sequence=%lu missing_required=%lu summary_mismatch=%lu\n",
 		   pgdat->node_id, zone->name, count,
 		   MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS,
-		   (unsigned long long)mz->unmovable_pressure_eventlog_next_seq,
-		   mz->unmovable_pressure_eventlog_events_written,
-		   mz->unmovable_pressure_eventlog_events_dropped,
-		   mz->unmovable_pressure_eventlog_overflow_seen,
-		   mz->unmovable_pressure_eventlog_bad_sequence,
-		   mz->unmovable_pressure_eventlog_missing_required_event,
-		   mz->unmovable_pressure_eventlog_summary_mismatch);
-	if (!count) {
-		spin_unlock_irqrestore(mz->lock, flags);
+		   (unsigned long long)next_seq, written, dropped, overflow_seen,
+		   bad_sequence, missing_required, summary_mismatch);
+	if (!count)
 		return;
-	}
 
-	first_seq = mz->unmovable_pressure_eventlog_next_seq - count + 1;
 	for (i = 0; i < count; i++) {
-		const struct madoki_unmovable_pressure_event *e;
-		u32 slot;
+		struct madoki_unmovable_pressure_event event;
+		const struct madoki_unmovable_pressure_event *e = &event;
+		u64 wanted = first_seq + i;
+		u32 slot = (u32)(wanted - 1) %
+			MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS;
+		bool valid = false;
 
-		slot = (u32)(first_seq + i - 1) %
-		       MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS;
-		e = &mz->unmovable_pressure_eventlog[slot];
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->unmovable_pressure_eventlog[slot].seq == wanted) {
+			event = mz->unmovable_pressure_eventlog[slot];
+			valid = true;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  seq=%llu skipped=concurrent_overwrite_or_reset\n",
+				   (unsigned long long)wanted);
+			continue;
+		}
 		seq_printf(m,
 			   "  run_id=%llu seq=%llu signal_id=%llu stamp=%lu event=%s source_class=%u order=%u pb=%u old=[%u,%u] new=[%u,%u] generation=%lu value=%lu\n",
 			   (unsigned long long)e->run_id,
@@ -9109,7 +9372,6 @@ madoki_unmovable_pressure_events_show_zone(struct seq_file *m,
 			   e->old_right, e->new_left, e->new_right,
 			   e->generation, e->value);
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_unmovable_pressure_events_show(struct seq_file *m,
@@ -9184,9 +9446,24 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 						   struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
+	struct {
+		unsigned long real_inside;
+		unsigned long real_blocked;
+		unsigned long requests_with_inside;
+		unsigned long final_outside_success;
+		unsigned long final_inside;
+		unsigned long failed_cleanly;
+		unsigned long caller_final_outside_success;
+		unsigned long caller_final_inside;
+		unsigned long caller_failed_cleanly;
+		unsigned long synthetic_inside;
+		unsigned long synthetic_blocked;
+	} paths[MADOKI_73AC_PATH_COUNT];
 	unsigned long flags;
+	unsigned long written, dropped, bad_sequence, bad_cookie, bad_origin;
+	unsigned long primary_double, summary_mismatch;
 	u32 count, i;
-	u64 first_seq;
+	u64 first_seq, next_seq;
 
 	if (!madoki_managed_zone(zone))
 		return;
@@ -9194,45 +9471,73 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 	spin_lock_irqsave(mz->lock, flags);
 	count = min_t(u32, mz->madoki_73ac_real_event_count,
 		      MADOKI_73AC_REAL_PATH_EVENT_SLOTS);
+	next_seq = mz->madoki_73ac_real_next_seq;
+	written = mz->madoki_73ac_real_events_written;
+	dropped = mz->madoki_73ac_real_events_dropped;
+	bad_sequence = mz->madoki_73ac_bad_sequence;
+	bad_cookie = mz->madoki_73ac_bad_request_cookie;
+	bad_origin = mz->madoki_73ac_bad_origin;
+	primary_double = mz->madoki_73ac_primary_path_double_count;
+	summary_mismatch = mz->madoki_73ac_request_event_summary_mismatch;
+	first_seq = count ? next_seq - count + 1 : 0;
+	for (i = 0; i < MADOKI_73AC_PATH_COUNT; i++) {
+		paths[i].real_inside = mz->madoki_73ac_real_inside_candidate_events[i];
+		paths[i].real_blocked = mz->madoki_73ac_real_blocked_candidate_events[i];
+		paths[i].requests_with_inside =
+			mz->madoki_73ac_real_requests_with_inside_candidate[i];
+		paths[i].final_outside_success =
+			mz->madoki_73ac_real_requests_final_outside_success[i];
+		paths[i].final_inside = mz->madoki_73ac_real_requests_final_inside[i];
+		paths[i].failed_cleanly = mz->madoki_73ac_real_requests_failed_cleanly[i];
+		paths[i].caller_final_outside_success =
+			mz->madoki_73ac_real_caller_final_outside_success[i];
+		paths[i].caller_final_inside = mz->madoki_73ac_real_caller_final_inside[i];
+		paths[i].caller_failed_cleanly = mz->madoki_73ac_real_caller_failed_cleanly[i];
+		paths[i].synthetic_inside = mz->madoki_73ac_synthetic_inside_candidate_events[i];
+		paths[i].synthetic_blocked = mz->madoki_73ac_synthetic_blocked_candidate_events[i];
+	}
+	spin_unlock_irqrestore(mz->lock, flags);
 	seq_printf(m,
 		   "Node %d, zone %s 73AC_real_path_events count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu bad_sequence=%lu bad_request_cookie=%lu bad_origin=%lu primary_path_double_count=%lu request_event_summary_mismatch=%lu\n",
 		   pgdat->node_id, zone->name, count,
 		   MADOKI_73AC_REAL_PATH_EVENT_SLOTS,
-		   (unsigned long long)mz->madoki_73ac_real_next_seq,
-		   mz->madoki_73ac_real_events_written,
-		   mz->madoki_73ac_real_events_dropped,
-		   mz->madoki_73ac_bad_sequence,
-		   mz->madoki_73ac_bad_request_cookie,
-		   mz->madoki_73ac_bad_origin,
-		   mz->madoki_73ac_primary_path_double_count,
-		   mz->madoki_73ac_request_event_summary_mismatch);
+		   (unsigned long long)next_seq, written, dropped, bad_sequence,
+		   bad_cookie, bad_origin, primary_double, summary_mismatch);
 	for (i = 0; i < MADOKI_73AC_PATH_COUNT; i++) {
 		seq_printf(m,
 			   "  path=%s real_inside=%lu real_blocked=%lu requests_with_inside=%lu final_outside_success=%lu final_inside=%lu failed_cleanly=%lu caller_final_outside_success=%lu caller_final_inside=%lu caller_failed_cleanly=%lu synthetic_inside=%lu synthetic_blocked=%lu\n",
 			   madoki_73ac_real_path_name(i),
-			   mz->madoki_73ac_real_inside_candidate_events[i],
-			   mz->madoki_73ac_real_blocked_candidate_events[i],
-			   mz->madoki_73ac_real_requests_with_inside_candidate[i],
-			   mz->madoki_73ac_real_requests_final_outside_success[i],
-			   mz->madoki_73ac_real_requests_final_inside[i],
-			   mz->madoki_73ac_real_requests_failed_cleanly[i],
-			   mz->madoki_73ac_real_caller_final_outside_success[i],
-			   mz->madoki_73ac_real_caller_final_inside[i],
-			   mz->madoki_73ac_real_caller_failed_cleanly[i],
-			   mz->madoki_73ac_synthetic_inside_candidate_events[i],
-			   mz->madoki_73ac_synthetic_blocked_candidate_events[i]);
+			   paths[i].real_inside, paths[i].real_blocked,
+			   paths[i].requests_with_inside,
+			   paths[i].final_outside_success, paths[i].final_inside,
+			   paths[i].failed_cleanly,
+			   paths[i].caller_final_outside_success,
+			   paths[i].caller_final_inside,
+			   paths[i].caller_failed_cleanly,
+			   paths[i].synthetic_inside,
+			   paths[i].synthetic_blocked);
 	}
-	if (!count) {
-		spin_unlock_irqrestore(mz->lock, flags);
+	if (!count)
 		return;
-	}
-	first_seq = mz->madoki_73ac_real_next_seq - count + 1;
 	for (i = 0; i < count; i++) {
-		const struct madoki_73ac_real_path_event *e;
-		u32 slot = (u32)(first_seq + i - 1) %
+		struct madoki_73ac_real_path_event event;
+		const struct madoki_73ac_real_path_event *e = &event;
+		u64 wanted = first_seq + i;
+		u32 slot = (u32)(wanted - 1) %
 			   MADOKI_73AC_REAL_PATH_EVENT_SLOTS;
+		bool valid = false;
 
-		e = &mz->madoki_73ac_real_events[slot];
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->madoki_73ac_real_events[slot].seq == wanted) {
+			event = mz->madoki_73ac_real_events[slot];
+			valid = true;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  seq=%llu skipped=concurrent_overwrite_or_reset\n",
+				   (unsigned long long)wanted);
+			continue;
+		}
 		seq_printf(m,
 			   "  seq=%llu cookie=%llu origin=%s generator=%s path=%s candidate_source=%s retry=%s final_handoff=%s cpu=%u nid=%u zone=%u order=%u mt=%u gfp=0x%x alloc_flags=0x%x candidate_pfn=%lu candidate_pb=[%u,%u] inside_candidate=%u blocked=%u final_pfn=%lu final_pb=[%u,%u] final_inside=%u final_success=%u failed_cleanly=%u caller_handoff=%u window=[%u,%u] window_gen=%lu anchor_gen=%lu cache_epoch=%lu extent_gen=%lu synthetic=%u setup_active=%u debug_override=%u\n",
 			   (unsigned long long)e->seq,
@@ -9257,7 +9562,6 @@ static void madoki_73ac_real_path_events_show_zone(struct seq_file *m,
 			   e->synthetic, e->setup_active,
 			   e->debug_override_active);
 	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_73ac_real_path_events_show(struct seq_file *m, void *unused)
@@ -9274,8 +9578,11 @@ static void madoki_73ac_bestfit_events_show_zone(struct seq_file *m,
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	unsigned long flags;
+	unsigned long written, dropped, truncated, bad_generation;
+	unsigned long summary_mismatch, nonminimal, outside_with_fit;
+	unsigned long movable_used;
 	u32 count, i, j;
-	u64 first_seq;
+	u64 first_seq, next_seq;
 
 	if (!madoki_managed_zone(zone))
 		return;
@@ -9283,31 +9590,46 @@ static void madoki_73ac_bestfit_events_show_zone(struct seq_file *m,
 	spin_lock_irqsave(mz->lock, flags);
 	count = min_t(u32, mz->madoki_73ac_bestfit_event_count,
 		      MADOKI_73AC_BESTFIT_EVENT_SLOTS);
+	next_seq = mz->madoki_73ac_bestfit_next_seq;
+	written = mz->madoki_73ac_bestfit_events_written;
+	dropped = mz->madoki_73ac_bestfit_events_dropped;
+	truncated = mz->madoki_73ac_bestfit_candidate_snapshot_truncated;
+	bad_generation = mz->madoki_73ac_bestfit_candidate_snapshot_bad_generation;
+	summary_mismatch = mz->madoki_73ac_bestfit_candidate_snapshot_summary_mismatch;
+	nonminimal = mz->madoki_73ac_bestfit_nonminimal_selection;
+	outside_with_fit = mz->madoki_73ac_bestfit_outside_return_while_valid_fit_existed;
+	movable_used = mz->madoki_73ac_bestfit_movable_request_used_bestfit;
+	first_seq = count ? next_seq - count + 1 : 0;
+	spin_unlock_irqrestore(mz->lock, flags);
 	seq_printf(m,
 		   "Node %d, zone %s 73AC_bestfit_events count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu truncated=%lu bad_generation=%lu summary_mismatch=%lu nonminimal=%lu outside_with_fit=%lu movable_request_used_bestfit=%lu\n",
 		   pgdat->node_id, zone->name, count,
 		   MADOKI_73AC_BESTFIT_EVENT_SLOTS,
-		   (unsigned long long)mz->madoki_73ac_bestfit_next_seq,
-		   mz->madoki_73ac_bestfit_events_written,
-		   mz->madoki_73ac_bestfit_events_dropped,
-		   mz->madoki_73ac_bestfit_candidate_snapshot_truncated,
-		   mz->madoki_73ac_bestfit_candidate_snapshot_bad_generation,
-		   mz->madoki_73ac_bestfit_candidate_snapshot_summary_mismatch,
-		   mz->madoki_73ac_bestfit_nonminimal_selection,
-		   mz->madoki_73ac_bestfit_outside_return_while_valid_fit_existed,
-		   mz->madoki_73ac_bestfit_movable_request_used_bestfit);
-	if (!count) {
-		spin_unlock_irqrestore(mz->lock, flags);
+		   (unsigned long long)next_seq, written, dropped, truncated,
+		   bad_generation, summary_mismatch, nonminimal,
+		   outside_with_fit, movable_used);
+	if (!count)
 		return;
-	}
-	first_seq = mz->madoki_73ac_bestfit_next_seq - count + 1;
 	for (i = 0; i < count; i++) {
-		const struct madoki_73ac_bestfit_event *e;
+		struct madoki_73ac_bestfit_event event;
+		const struct madoki_73ac_bestfit_event *e = &event;
 		u32 recorded;
-		u32 slot = (u32)(first_seq + i - 1) %
+		u64 wanted = first_seq + i;
+		u32 slot = (u32)(wanted - 1) %
 			   MADOKI_73AC_BESTFIT_EVENT_SLOTS;
+		bool valid = false;
 
-		e = &mz->madoki_73ac_bestfit_events[slot];
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->madoki_73ac_bestfit_events[slot].seq == wanted) {
+			event = mz->madoki_73ac_bestfit_events[slot];
+			valid = true;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  seq=%llu skipped=concurrent_overwrite_or_reset\n",
+				   (unsigned long long)wanted);
+			continue;
+		}
 		recorded = min_t(u32, e->recorded_candidate_count,
 				 MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS);
 		seq_printf(m,
@@ -9347,9 +9669,8 @@ static void madoki_73ac_bestfit_events_show_zone(struct seq_file *m,
 				   c->candidate_pages, c->requested_pages,
 				   c->waste_pages, c->tie_pfn, c->risk,
 				   c->eligible, c->selected);
+			}
 		}
-	}
-	spin_unlock_irqrestore(mz->lock, flags);
 }
 
 static int madoki_73ac_bestfit_events_show(struct seq_file *m, void *unused)
@@ -9360,20 +9681,160 @@ static int madoki_73ac_bestfit_events_show(struct seq_file *m, void *unused)
 
 DEFINE_SHOW_ATTRIBUTE(madoki_73ac_bestfit_events);
 
+static const char *madoki_fix1_result_name(u32 result)
+{
+	switch ((enum madoki_fix1_request_result)result) {
+	case MADOKI_FIX1_RESULT_OUTSIDE_SUCCESS:
+		return "OUTSIDE_SUCCESS";
+	case MADOKI_FIX1_RESULT_INSIDE_SUCCESS:
+		return "INSIDE_SUCCESS";
+	case MADOKI_FIX1_RESULT_CLEAN_FAILURE:
+		return "CLEAN_FAILURE";
+	case MADOKI_FIX1_RESULT_EMERGENCY_BYPASS:
+		return "EMERGENCY_BYPASS";
+	default:
+		return "NONE";
+	}
+}
+
+static void madoki_fix1_request_summaries_show_zone(struct seq_file *m,
+						     pg_data_t *pgdat,
+						     struct zone *zone)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long flags;
+	unsigned long written, dropped, budget_exhausted, revisit_exhausted;
+	unsigned long drain_exhausted;
+	unsigned long refill_exhausted, fallback_exhausted, emergency_bypass;
+	unsigned long latency_tripwire, detail_suppressed;
+	unsigned long outside_candidate_failures, clean_failure_after_limit;
+	unsigned long outside_free_movable_estimate_last;
+	unsigned long progress_shrink_requests;
+	u64 first_seq, next_seq;
+	u32 count, i;
+
+	if (!madoki_managed_zone(zone))
+		return;
+
+	spin_lock_irqsave(mz->lock, flags);
+	count = min_t(u32, mz->madoki_fix1_summary_count,
+		      MADOKI_FIX1_REQUEST_SUMMARY_SLOTS);
+	next_seq = mz->madoki_fix1_summary_next_seq;
+	first_seq = count ? next_seq - count + 1 : 0;
+	written = mz->madoki_fix1_summaries_written;
+	dropped = mz->madoki_fix1_summaries_dropped;
+	budget_exhausted = mz->madoki_fix1_budget_exhausted;
+	revisit_exhausted = mz->madoki_fix1_revisit_exhausted;
+	drain_exhausted = mz->madoki_fix1_drain_exhausted;
+	refill_exhausted = mz->madoki_fix1_refill_exhausted;
+	fallback_exhausted = mz->madoki_fix1_fallback_exhausted;
+	emergency_bypass = mz->madoki_fix1_emergency_bypass;
+	latency_tripwire = mz->madoki_fix1_latency_tripwire;
+	detail_suppressed = mz->madoki_fix1_detail_suppressed;
+	outside_candidate_failures = mz->madoki_fix1_outside_candidate_failures;
+	clean_failure_after_limit = mz->madoki_fix1_clean_failure_after_limit;
+	outside_free_movable_estimate_last =
+		mz->madoki_fix1_outside_free_movable_estimate_last;
+	progress_shrink_requests = mz->madoki_fix1_progress_shrink_requests;
+	spin_unlock_irqrestore(mz->lock, flags);
+
+	seq_printf(m,
+		   "Node %d, zone %s FIX1_request_summaries count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu budget_exhausted=%lu revisit_exhausted=%lu drain_exhausted=%lu refill_exhausted=%lu fallback_exhausted=%lu emergency_bypass=%lu latency_tripwire=%lu detail_suppressed=%lu outside_candidate_failures=%lu clean_failure_after_limit=%lu outside_free_movable_estimate_last=%lu progress_shrink_requests=%lu configured_budget=%u configured_revisit_limit=%u pcp_drain_limit=0 pcp_refill_limit=8 fallback_limit=16 detail_limit=%u diag=%u summaries=%u details=%u tripwire=%u tripwire_ns=%llu\n",
+		   pgdat->node_id, zone->name, count,
+		   MADOKI_FIX1_REQUEST_SUMMARY_SLOTS,
+		   (unsigned long long)next_seq, written, dropped,
+		   budget_exhausted, revisit_exhausted, drain_exhausted,
+		   refill_exhausted,
+		   fallback_exhausted, emergency_bypass, latency_tripwire,
+		   detail_suppressed, outside_candidate_failures,
+		   clean_failure_after_limit, outside_free_movable_estimate_last,
+		   progress_shrink_requests,
+		   min_t(u32, max_t(u32, READ_ONCE(madoki_fix1_request_candidate_budget), 1), 512),
+		   min_t(u32, max_t(u32, READ_ONCE(madoki_fix1_same_pfn_revisit_limit), 1), 2),
+		   min_t(u32, max_t(u32, READ_ONCE(madoki_fix1_candidate_detail_limit), 1), 8),
+		   READ_ONCE(madoki_fix1_diag_enabled),
+		   READ_ONCE(madoki_fix1_request_summary_enabled),
+		   READ_ONCE(madoki_fix1_candidate_detail_enabled),
+		   READ_ONCE(madoki_fix1_tripwire_enabled),
+		   (unsigned long long)READ_ONCE(madoki_fix1_tripwire_latency_ns));
+
+	for (i = 0; i < count; i++) {
+		struct madoki_fix1_request_summary summary;
+		u64 wanted = first_seq + i;
+		u32 slot = (u32)(wanted - 1) %
+			MADOKI_FIX1_REQUEST_SUMMARY_SLOTS;
+		bool valid = false;
+
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->madoki_fix1_summaries[slot].seq == wanted) {
+			summary = mz->madoki_fix1_summaries[slot];
+			valid = true;
+		}
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (!valid) {
+			seq_printf(m, "  seq=%llu skipped=concurrent_overwrite_or_reset\n",
+				   (unsigned long long)wanted);
+			continue;
+		}
+		seq_printf(m,
+			   "  seq=%llu cookie=%llu cpu=%u pid=%u nid=%u zone=%u order=%u mt=%u gfp=0x%x alloc_flags=0x%x start_ns=%llu end_ns=%llu latency_ns=%llu result=%s final_pfn=%lu final_pb=%u final_inside=%u candidates=%u unique_pfns=%u same_pfn_revisits=%u max_same_pfn_revisit=%u pcp_existing=%u pcp_refill=%u bulk=%u direct=%u fallback=%u retry=%u rotations=%u drains=%u refill_batches=%u fallback_transitions=%u budget_exhausted=%u revisit_exhausted=%u set_exhausted=%u drain_exhausted=%u refill_exhausted=%u fallback_exhausted=%u outside_found=%u outside_failures=%u outside_free_movable_estimate=%lu clean_failure=%u emergency_bypass=%u progress_shrink_requested=%u window_start=[%u,%u] window_end=[%u,%u] window_gen_start=%lu window_gen_end=%lu detail_records=%u detail_suppressed=%u latency_tripwire=%u\n",
+			   (unsigned long long)summary.seq,
+			   (unsigned long long)summary.request_cookie,
+			   summary.cpu, summary.pid, summary.nid, summary.zone_idx,
+			   summary.order, summary.migratetype, summary.gfp_mask,
+			   summary.alloc_flags,
+			   (unsigned long long)summary.start_ns,
+			   (unsigned long long)summary.end_ns,
+			   (unsigned long long)summary.latency_ns,
+			   madoki_fix1_result_name(summary.result), summary.final_pfn,
+			   summary.final_pageblock, summary.final_inside_window,
+			   summary.total_candidate_checks,
+			   summary.unique_candidate_pfns, summary.same_pfn_revisits,
+			   summary.max_same_pfn_revisit,
+			   summary.pcp_existing_checks, summary.pcp_refill_checks,
+			   summary.bulk_checks, summary.direct_checks,
+			   summary.fallback_checks, summary.retry_checks,
+			   summary.pcp_rotations, summary.pcp_drains,
+			   summary.pcp_refill_batches, summary.fallback_transitions,
+			   summary.budget_exhausted,
+			   summary.revisit_limit_exhausted,
+			   summary.rejected_set_exhausted,
+			   summary.drain_limit_exhausted,
+			   summary.refill_limit_exhausted,
+			   summary.fallback_limit_exhausted,
+			   summary.outside_candidate_found,
+			   summary.outside_candidate_failures,
+			   summary.outside_free_movable_estimate,
+			   summary.clean_allocation_failure,
+			   summary.emergency_bypass,
+			   summary.progress_shrink_requested,
+			   summary.window_left_start, summary.window_right_start,
+			   summary.window_left_end, summary.window_right_end,
+			   summary.window_generation_start,
+			   summary.window_generation_end, summary.detail_records,
+			   summary.detail_suppressed, summary.latency_tripwire);
+	}
+}
+
+static int madoki_fix1_request_summaries_show(struct seq_file *m, void *unused)
+{
+	madoki_debug_walk_zones(m, madoki_fix1_request_summaries_show_zone);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(madoki_fix1_request_summaries);
+
 static bool madoki_73ac_bestfit_matrix_tree_show_zone(struct seq_file *m,
 						      pg_data_t *pgdat,
 						      struct zone *zone)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	struct madoki_debug_tree_check check;
-	unsigned long flags;
 	bool pass;
 	int rebuild_ret;
 
 	rebuild_ret = madoki_rebuild_intervals_if_dirty(mz);
-
-	spin_lock_irqsave(mz->lock, flags);
-	madoki_debug_check_tree_locked(zone, mz, &check);
+	madoki_debug_check_tree(zone, mz, &check);
 	pass = !rebuild_ret && madoki_debug_check_passed(&check);
 	seq_printf(m,
 		   "phase45_tree nid=%d zone=%s rebuild_ret=%d nodes=%u selectable=%u bulk_unusable=%u blocks_covered=%u largest_extent=%u rb_ok=%u overlap_errors=%u out_of_window_errors=%u stale_state_errors=%u order_errors=%u length_errors=%u zone_boundary_errors=%u counter_errors=%u window_bounds_ok=%u window_alignment_ok=%u result=%s\n",
@@ -9387,7 +9848,6 @@ static bool madoki_73ac_bestfit_matrix_tree_show_zone(struct seq_file *m,
 		   check.window_bounds_ok ? 1 : 0,
 		   check.window_alignment_ok ? 1 : 0,
 		   pass ? "PASS" : "FAIL");
-	spin_unlock_irqrestore(mz->lock, flags);
 
 	return pass;
 }
@@ -9470,6 +9930,28 @@ static int __init madoki_debugfs_init(void)
 			    &madoki_hygiene_enabled);
 	debugfs_create_bool("cache_coherent_enabled", 0644, madoki_debug_root,
 			    &madoki_cache_coherent_enabled);
+	debugfs_create_bool("fix1_diag_enabled", 0644, madoki_debug_root,
+			    &madoki_fix1_diag_enabled);
+	debugfs_create_bool("fix1_request_summary_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_fix1_request_summary_enabled);
+	debugfs_create_bool("fix1_candidate_detail_enabled", 0644,
+			    madoki_debug_root,
+			    &madoki_fix1_candidate_detail_enabled);
+	debugfs_create_bool("fix1_tripwire_enabled", 0644, madoki_debug_root,
+			    &madoki_fix1_tripwire_enabled);
+	debugfs_create_u32("fix1_candidate_detail_limit", 0644,
+			   madoki_debug_root,
+			   &madoki_fix1_candidate_detail_limit);
+	debugfs_create_u32("fix1_request_candidate_budget", 0644,
+			   madoki_debug_root,
+			   &madoki_fix1_request_candidate_budget);
+	debugfs_create_u32("fix1_same_pfn_revisit_limit", 0644,
+			   madoki_debug_root,
+			   &madoki_fix1_same_pfn_revisit_limit);
+	debugfs_create_u64("fix1_tripwire_latency_ns", 0644,
+			   madoki_debug_root,
+			   &madoki_fix1_tripwire_latency_ns);
 	debugfs_create_bool("movable_scheduler_enabled", 0644,
 			    madoki_debug_root,
 			    &madoki_movable_scheduler_enabled);
@@ -9915,6 +10397,8 @@ static int __init madoki_debugfs_init(void)
 			    NULL, &madoki_73ac_real_path_events_fops);
 	debugfs_create_file("73ac_bestfit_events", 0444, madoki_debug_root,
 			    NULL, &madoki_73ac_bestfit_events_fops);
+	debugfs_create_file("fix1_request_summaries", 0444, madoki_debug_root,
+			    NULL, &madoki_fix1_request_summaries_fops);
 	debugfs_create_file("73ac_bestfit_matrix", 0444, madoki_debug_root,
 			    NULL, &madoki_73ac_bestfit_matrix_fops);
 	debugfs_create_file("movable_scheduler_state", 0444,

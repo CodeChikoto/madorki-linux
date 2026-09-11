@@ -16,6 +16,7 @@
 #define MADOKI_73AC_REAL_PATH_EVENT_SLOTS 4096
 #define MADOKI_73AC_BESTFIT_EVENT_SLOTS 256
 #define MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS 16
+#define MADOKI_FIX1_REQUEST_SUMMARY_SLOTS 128
 
 /*
  * Forward declarations to avoid heavy include dependencies.
@@ -191,6 +192,69 @@ struct madoki_73ac_bestfit_event {
 	bool returned_in_window;
 	bool success;
 	struct madoki_73ac_bestfit_candidate candidates[MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS];
+};
+
+enum madoki_fix1_request_result {
+	MADOKI_FIX1_RESULT_NONE = 0,
+	MADOKI_FIX1_RESULT_OUTSIDE_SUCCESS,
+	MADOKI_FIX1_RESULT_INSIDE_SUCCESS,
+	MADOKI_FIX1_RESULT_CLEAN_FAILURE,
+	MADOKI_FIX1_RESULT_EMERGENCY_BYPASS,
+};
+
+struct madoki_fix1_request_summary {
+	u64 seq;
+	u64 request_cookie;
+	u64 start_ns;
+	u64 end_ns;
+	u64 latency_ns;
+	unsigned long final_pfn;
+	unsigned long outside_free_movable_estimate;
+	unsigned long window_generation_start;
+	unsigned long window_generation_end;
+	u32 cpu;
+	u32 pid;
+	u32 nid;
+	u32 zone_idx;
+	u32 order;
+	u32 migratetype;
+	u32 gfp_mask;
+	u32 alloc_flags;
+	u32 result;
+	u32 final_pageblock;
+	u32 window_left_start;
+	u32 window_right_start;
+	u32 window_left_end;
+	u32 window_right_end;
+	u32 total_candidate_checks;
+	u32 unique_candidate_pfns;
+	u32 same_pfn_revisits;
+	u32 max_same_pfn_revisit;
+	u32 pcp_existing_checks;
+	u32 pcp_refill_checks;
+	u32 bulk_checks;
+	u32 direct_checks;
+	u32 fallback_checks;
+	u32 retry_checks;
+	u32 pcp_rotations;
+	u32 pcp_drains;
+	u32 pcp_refill_batches;
+	u32 fallback_transitions;
+	u32 detail_records;
+	u32 detail_suppressed;
+	u32 outside_candidate_failures;
+	bool budget_exhausted;
+	bool revisit_limit_exhausted;
+	bool rejected_set_exhausted;
+	bool drain_limit_exhausted;
+	bool refill_limit_exhausted;
+	bool fallback_limit_exhausted;
+	bool outside_candidate_found;
+	bool clean_allocation_failure;
+	bool emergency_bypass;
+	bool progress_shrink_requested;
+	bool final_inside_window;
+	bool latency_tripwire;
 };
 
 enum madoki_boundary_evac_direction {
@@ -4246,6 +4310,24 @@ struct madoki_zone {
 	unsigned long madoki_73ac_bestfit_movable_request_used_bestfit;
 	struct madoki_73ac_bestfit_event
 		madoki_73ac_bestfit_events[MADOKI_73AC_BESTFIT_EVENT_SLOTS];
+	u64 madoki_fix1_summary_next_seq;
+	u32 madoki_fix1_summary_count;
+	unsigned long madoki_fix1_summaries_written;
+	unsigned long madoki_fix1_summaries_dropped;
+	unsigned long madoki_fix1_budget_exhausted;
+	unsigned long madoki_fix1_revisit_exhausted;
+	unsigned long madoki_fix1_drain_exhausted;
+	unsigned long madoki_fix1_refill_exhausted;
+	unsigned long madoki_fix1_fallback_exhausted;
+	unsigned long madoki_fix1_emergency_bypass;
+	unsigned long madoki_fix1_latency_tripwire;
+	unsigned long madoki_fix1_detail_suppressed;
+	unsigned long madoki_fix1_outside_candidate_failures;
+	unsigned long madoki_fix1_clean_failure_after_limit;
+	unsigned long madoki_fix1_outside_free_movable_estimate_last;
+	unsigned long madoki_fix1_progress_shrink_requests;
+	struct madoki_fix1_request_summary
+		madoki_fix1_summaries[MADOKI_FIX1_REQUEST_SUMMARY_SLOTS];
 	unsigned long window_purity_audit_attempted;
 	/* #73AB: explicit bounded fixed-interval purity audits requested. */
 	unsigned long window_purity_audit_success;

@@ -105,6 +105,14 @@ extern bool madoki_unmovable_pressure_enabled;
 extern bool madoki_unmovable_pressure_observe_only;
 extern bool madoki_unmovable_pressure_execute_enabled;
 extern bool madoki_window_purity_audit_enabled;
+extern bool madoki_fix1_diag_enabled;
+extern bool madoki_fix1_request_summary_enabled;
+extern bool madoki_fix1_candidate_detail_enabled;
+extern bool madoki_fix1_tripwire_enabled;
+extern u32 madoki_fix1_candidate_detail_limit;
+extern u32 madoki_fix1_request_candidate_budget;
+extern u32 madoki_fix1_same_pfn_revisit_limit;
+extern u64 madoki_fix1_tripwire_latency_ns;
 extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
@@ -1351,6 +1359,8 @@ void page_alloc_sysctl_init(void);
  * in __alloc_pages_slowpath(). All other functions pass the whole structure
  * by a const pointer.
  */
+struct madoki_fix1_request_ctx;
+
 struct alloc_context {
 	struct zonelist *zonelist;
 	nodemask_t *nodemask;
@@ -1369,6 +1379,9 @@ struct alloc_context {
 	 */
 	enum zone_type highest_zoneidx;
 	bool spread_dirty_pages;
+#ifdef CONFIG_MADOKI
+	struct madoki_fix1_request_ctx *madoki_fix1;
+#endif
 };
 
 /*
