@@ -116,6 +116,7 @@ extern u64 madoki_fix1_tripwire_latency_ns;
 extern u32 madoki_window_expand_trigger_phase;
 extern u32 madoki_window_movable_evict_budget_pages;
 extern u32 madoki_window_movable_evict_batch_pages;
+extern u32 madoki_window_activation_max_pageblocks;
 extern u32 madoki_window_internal_refresh_scan_budget_pageblocks;
 extern u32 madoki_window_internal_refresh_adopt_budget_pageblocks;
 extern u32 madoki_window_purity_audit_start_pb;

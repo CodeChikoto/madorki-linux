@@ -505,6 +505,7 @@ u64 madoki_fix1_tripwire_latency_ns __read_mostly = NSEC_PER_SEC;
 u32 madoki_window_expand_trigger_phase __read_mostly;
 u32 madoki_window_movable_evict_budget_pages __read_mostly = 512;
 u32 madoki_window_movable_evict_batch_pages __read_mostly = 64;
+u32 madoki_window_activation_max_pageblocks __read_mostly;
 u32 madoki_window_internal_refresh_scan_budget_pageblocks __read_mostly = 256;
 u32 madoki_window_internal_refresh_adopt_budget_pageblocks __read_mostly = 16;
 #define MADOKI_WINDOW_PURITY_AUDIT_MAX_PAGEBLOCKS	64
@@ -1289,7 +1290,8 @@ out:
 		mz->intervals_dirty = false;
 }
 
-static void madoki_window_sync_locked(struct madoki_zone *mz)
+static void
+madoki_window_sync_limit_locked(struct madoki_zone *mz, u32 max_pageblocks)
 {
 	const struct immobile_window *w = mz->window;
 	unsigned long left, right;
@@ -1312,6 +1314,10 @@ static void madoki_window_sync_locked(struct madoki_zone *mz)
 		}
 	}
 
+	if (!empty && max_pageblocks &&
+	    right - left + 1 > max_pageblocks)
+		right = left + max_pageblocks - 1;
+
 	if (!empty && left == right) {
 		madoki_window_set_pageblock_locked(mz, (u32)left);
 		return;
@@ -1326,9 +1332,15 @@ static void madoki_window_sync_locked(struct madoki_zone *mz)
 	}
 }
 
+static void madoki_window_sync_locked(struct madoki_zone *mz)
+{
+	madoki_window_sync_limit_locked(mz, 0);
+}
+
 static void
-madoki_window_sync_attributed_locked(struct zone *zone,
-				     enum madoki_bounds_change_reason reason)
+madoki_window_sync_attributed_limit_locked(struct zone *zone,
+					   enum madoki_bounds_change_reason reason,
+					   u32 max_pageblocks)
 {
 	struct madoki_zone *mz = &zone->immobile.madoki;
 	bool old_empty = mz->window_empty;
@@ -1343,7 +1355,7 @@ madoki_window_sync_attributed_locked(struct zone *zone,
 
 	lockdep_assert_held(mz->lock);
 
-	madoki_window_sync_locked(mz);
+	madoki_window_sync_limit_locked(mz, max_pageblocks);
 	if (!madoki_window_state_changed(mz, old_empty, old_left, old_right))
 		return;
 
@@ -1352,6 +1364,13 @@ madoki_window_sync_attributed_locked(struct zone *zone,
 				    old_empty, old_left, old_right,
 				    generation_before, cache_epoch_before,
 				    anchor_before_min, anchor_before_max, 0, 0);
+}
+
+static void
+madoki_window_sync_attributed_locked(struct zone *zone,
+				     enum madoki_bounds_change_reason reason)
+{
+	madoki_window_sync_attributed_limit_locked(zone, reason, 0);
 }
 
 static void madoki_refresh_metadata(struct zone *zone, bool invalidate_tree)
@@ -24341,8 +24360,9 @@ int madoki_cache_validation_enable_once(void)
 				mz->cache_validation_enable_success++;
 				madoki_zone_metadata_refresh_locked(mz);
 				if (mz->initialized)
-					madoki_window_sync_attributed_locked(zone,
-									     rebase_reason);
+					madoki_window_sync_attributed_limit_locked(
+						zone, rebase_reason,
+						READ_ONCE(madoki_window_activation_max_pageblocks));
 				if (mz->initialized && !mz->window_empty) {
 					left = mz->window_left_pb;
 					right = mz->window_right_pb;

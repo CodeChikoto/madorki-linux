@@ -3559,6 +3559,8 @@ static int madoki_state_show(struct seq_file *m, void *unused)
 		   READ_ONCE(madoki_window_expand_boundary_thp_drain_enabled));
 	seq_printf(m, " window_movable_evict_budget_pages=%u",
 		   READ_ONCE(madoki_window_movable_evict_budget_pages));
+	seq_printf(m, " window_activation_max_pageblocks=%u",
+		   READ_ONCE(madoki_window_activation_max_pageblocks));
 	seq_printf(m, " window_internal_refresh_scan_budget_pageblocks=%u",
 		   READ_ONCE(madoki_window_internal_refresh_scan_budget_pageblocks));
 	seq_printf(m, " window_internal_refresh_adopt_budget_pageblocks=%u",
@@ -9997,6 +9999,9 @@ static int __init madoki_debugfs_init(void)
 	debugfs_create_u32("window_movable_evict_budget_pages", 0644,
 			   madoki_debug_root,
 			   &madoki_window_movable_evict_budget_pages);
+	debugfs_create_u32("window_activation_max_pageblocks", 0644,
+			   madoki_debug_root,
+			   &madoki_window_activation_max_pageblocks);
 	debugfs_create_u32("window_internal_refresh_scan_budget_pageblocks", 0644,
 			   madoki_debug_root,
 			   &madoki_window_internal_refresh_scan_budget_pageblocks);
