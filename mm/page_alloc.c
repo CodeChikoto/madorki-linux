@@ -1842,8 +1842,17 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 
 static bool madoki_fix1_should_stop(const struct madoki_fix1_request_ctx *ctx)
 {
+	/*
+	 * Strict movable exclusion must bound local scans without converting an
+	 * observation budget into a global allocation failure.  If the bound
+	 * zone still has an O(1) outside-window free-page estimate, an exhausted
+	 * candidate/PCP budget means the current local source is exhausted; the
+	 * request must continue to the ordinary safe outside/reclaim/fallback
+	 * path.  Only stop the request when there is no outside-window headroom
+	 * estimate left for that bound zone.
+	 */
 	return ctx && ctx->active && ctx->strict && ctx->exhausted &&
-	       !ctx->emergency;
+	       !ctx->emergency && !ctx->outside_free_movable_estimate;
 }
 
 static bool
@@ -34552,9 +34561,11 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 			}
 			if (madoki_skipped >= MADOKI_MOVABLE_ALLOC_SCAN_LIMIT) {
 				if (fix1 && fix1->strict) {
-					fix1->budget_exhausted = true;
 					fix1->drain_limit_exhausted = true;
-					fix1->exhausted = true;
+					free_pcppages_bulk(zone, pcp->count, pcp,
+							   order_to_pindex(migratetype,
+									   order));
+					fix1->pcp_drains++;
 					return NULL;
 				}
 				madoki_note_movable_alloc_no_outside(zone);
