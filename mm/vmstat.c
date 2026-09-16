@@ -9710,6 +9710,8 @@ static void madoki_fix1_request_summaries_show_zone(struct seq_file *m,
 	unsigned long refill_exhausted, fallback_exhausted, emergency_bypass;
 	unsigned long latency_tripwire, detail_suppressed;
 	unsigned long outside_candidate_failures, clean_failure_after_limit;
+	unsigned long zero_lower_bound_continued;
+	unsigned long zero_lower_bound_outside_success;
 	unsigned long outside_free_movable_estimate_last;
 	unsigned long progress_shrink_requests;
 	u64 first_seq, next_seq;
@@ -9735,13 +9737,17 @@ static void madoki_fix1_request_summaries_show_zone(struct seq_file *m,
 	detail_suppressed = mz->madoki_fix1_detail_suppressed;
 	outside_candidate_failures = mz->madoki_fix1_outside_candidate_failures;
 	clean_failure_after_limit = mz->madoki_fix1_clean_failure_after_limit;
+	zero_lower_bound_continued =
+		mz->madoki_fix1_zero_lower_bound_continued;
+	zero_lower_bound_outside_success =
+		mz->madoki_fix1_zero_lower_bound_outside_success;
 	outside_free_movable_estimate_last =
 		mz->madoki_fix1_outside_free_movable_estimate_last;
 	progress_shrink_requests = mz->madoki_fix1_progress_shrink_requests;
 	spin_unlock_irqrestore(mz->lock, flags);
 
 	seq_printf(m,
-		   "Node %d, zone %s FIX1_request_summaries count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu budget_exhausted=%lu revisit_exhausted=%lu drain_exhausted=%lu refill_exhausted=%lu fallback_exhausted=%lu emergency_bypass=%lu latency_tripwire=%lu detail_suppressed=%lu outside_candidate_failures=%lu clean_failure_after_limit=%lu outside_free_movable_estimate_last=%lu progress_shrink_requests=%lu configured_budget=%u configured_revisit_limit=%u pcp_drain_limit=0 pcp_refill_limit=8 fallback_limit=16 detail_limit=%u diag=%u summaries=%u details=%u tripwire=%u tripwire_ns=%llu\n",
+		   "Node %d, zone %s FIX1_request_summaries count=%u capacity=%u next_seq=%llu written=%lu dropped=%lu budget_exhausted=%lu revisit_exhausted=%lu drain_exhausted=%lu refill_exhausted=%lu fallback_exhausted=%lu emergency_bypass=%lu latency_tripwire=%lu detail_suppressed=%lu outside_candidate_failures=%lu clean_failure_after_limit=%lu zero_lower_bound_continued=%lu zero_lower_bound_outside_success=%lu outside_free_movable_estimate_last=%lu progress_shrink_requests=%lu configured_budget=%u configured_revisit_limit=%u pcp_drain_limit=0 pcp_refill_limit=8 fallback_limit=16 detail_limit=%u diag=%u summaries=%u details=%u tripwire=%u tripwire_ns=%llu\n",
 		   pgdat->node_id, zone->name, count,
 		   MADOKI_FIX1_REQUEST_SUMMARY_SLOTS,
 		   (unsigned long long)next_seq, written, dropped,
@@ -9749,7 +9755,9 @@ static void madoki_fix1_request_summaries_show_zone(struct seq_file *m,
 		   refill_exhausted,
 		   fallback_exhausted, emergency_bypass, latency_tripwire,
 		   detail_suppressed, outside_candidate_failures,
-		   clean_failure_after_limit, outside_free_movable_estimate_last,
+		   clean_failure_after_limit, zero_lower_bound_continued,
+		   zero_lower_bound_outside_success,
+		   outside_free_movable_estimate_last,
 		   progress_shrink_requests,
 		   min_t(u32, max_t(u32, READ_ONCE(madoki_fix1_request_candidate_budget), 1), 512),
 		   min_t(u32, max_t(u32, READ_ONCE(madoki_fix1_same_pfn_revisit_limit), 1), 2),

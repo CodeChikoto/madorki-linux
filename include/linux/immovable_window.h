@@ -4324,6 +4324,8 @@ struct madoki_zone {
 	unsigned long madoki_fix1_detail_suppressed;
 	unsigned long madoki_fix1_outside_candidate_failures;
 	unsigned long madoki_fix1_clean_failure_after_limit;
+	unsigned long madoki_fix1_zero_lower_bound_continued;
+	unsigned long madoki_fix1_zero_lower_bound_outside_success;
 	unsigned long madoki_fix1_outside_free_movable_estimate_last;
 	unsigned long madoki_fix1_progress_shrink_requests;
 	struct madoki_fix1_request_summary

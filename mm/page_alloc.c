@@ -1843,16 +1843,15 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 static bool madoki_fix1_should_stop(const struct madoki_fix1_request_ctx *ctx)
 {
 	/*
-	 * Strict movable exclusion must bound local scans without converting an
-	 * observation budget into a global allocation failure.  If the bound
-	 * zone still has an O(1) outside-window free-page estimate, an exhausted
-	 * candidate/PCP budget means the current local source is exhausted; the
-	 * request must continue to the ordinary safe outside/reclaim/fallback
-	 * path.  Only stop the request when there is no outside-window headroom
-	 * estimate left for that bound zone.
+	 * The exhaustion flags bound individual Madoki scans and transitions;
+	 * their owning helpers enforce those limits directly.  The outside-free
+	 * value is only a conservative lower bound: a nonzero value proves some
+	 * outside headroom, but zero does not prove that eligible outside pages
+	 * are absent.  Neither observation can justify terminating the whole
+	 * request before ordinary buddy, reclaim, fallback and OOM integration.
 	 */
-	return ctx && ctx->active && ctx->strict && ctx->exhausted &&
-	       !ctx->emergency && !ctx->outside_free_movable_estimate;
+	(void)ctx;
+	return false;
 }
 
 static bool
@@ -2140,6 +2139,12 @@ static void madoki_fix1_publish(struct madoki_fix1_request_ctx *ctx,
 		summary.outside_candidate_failures;
 	if (summary.clean_allocation_failure && ctx->exhausted)
 		mz->madoki_fix1_clean_failure_after_limit++;
+	if (ctx->strict && ctx->exhausted && !ctx->emergency &&
+	    !summary.outside_free_movable_estimate) {
+		mz->madoki_fix1_zero_lower_bound_continued++;
+		if (summary.result == MADOKI_FIX1_RESULT_OUTSIDE_SUCCESS)
+			mz->madoki_fix1_zero_lower_bound_outside_success++;
+	}
 	mz->madoki_fix1_outside_free_movable_estimate_last =
 		summary.outside_free_movable_estimate;
 	if (summary.progress_shrink_requested)
@@ -2225,6 +2230,8 @@ static void madoki_73ac_observability_reset_locked(struct madoki_zone *mz)
 	mz->madoki_fix1_detail_suppressed = 0;
 	mz->madoki_fix1_outside_candidate_failures = 0;
 	mz->madoki_fix1_clean_failure_after_limit = 0;
+	mz->madoki_fix1_zero_lower_bound_continued = 0;
+	mz->madoki_fix1_zero_lower_bound_outside_success = 0;
 	mz->madoki_fix1_outside_free_movable_estimate_last = 0;
 	mz->madoki_fix1_progress_shrink_requests = 0;
 	memset(mz->madoki_fix1_summaries, 0,
