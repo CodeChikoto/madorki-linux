@@ -2006,10 +2006,31 @@ static bool madoki_fix1_detail_allowed(struct madoki_fix1_request_ctx *ctx)
 static bool madoki_fix1_use_emergency_bypass(
 					struct madoki_fix1_request_ctx *ctx)
 {
+	struct madoki_zone *mz;
+	unsigned long flags;
+
 	if (!ctx || !ctx->active || !ctx->strict || !ctx->emergency)
 		return false;
+	if (!ctx->emergency_bypass && ctx->zone) {
+		mz = &ctx->zone->immobile.madoki;
+		spin_lock_irqsave(mz->lock, flags);
+		if (mz->initialized)
+			mz->window_movable_alloc_inside_emergency_allowed++;
+		spin_unlock_irqrestore(mz->lock, flags);
+	}
 	ctx->emergency_bypass = true;
 	return true;
+}
+
+static bool madoki_fix1_strict_handoff(
+				const struct madoki_fix1_request_ctx *ctx)
+{
+	/*
+	 * An inside handoff is a strict violation unless this request already
+	 * took the explicit emergency/reserve bypass.  Keep the bypass visible
+	 * without relabeling the supported allocator escape as a policy breach.
+	 */
+	return !ctx || !ctx->emergency_bypass;
 }
 
 static enum madoki_73ac_request_generator madoki_73ac_current_generator(void);
@@ -2034,7 +2055,7 @@ static void madoki_fix1_publish(struct madoki_fix1_request_ctx *ctx,
 		return;
 	if (page && !ctx->total_candidate_checks && !ctx->exhausted &&
 	    !ctx->outside_candidate_failures && !ctx->detail_records &&
-	    !ctx->detail_suppressed &&
+	    !ctx->detail_suppressed && !ctx->emergency_bypass &&
 	    !READ_ONCE(madoki_fix1_tripwire_enabled) &&
 	    madoki_73ac_current_generator() ==
 		    MADOKI_73AC_GENERATOR_USER_WORKLOAD)
@@ -3206,7 +3227,8 @@ static void madoki_note_movable_alloc_from_source(struct zone *zone,
 						  struct page *page,
 						  unsigned int order,
 						  int migratetype,
-						  enum madoki_alloc_source source)
+						  enum madoki_alloc_source source,
+						  struct madoki_fix1_request_ctx *fix1)
 {
 	enum madoki_movable_alloc_path path;
 	enum madoki_cache_check_path cache_path;
@@ -3219,7 +3241,8 @@ static void madoki_note_movable_alloc_from_source(struct zone *zone,
 	else
 		cache_path = MADOKI_CACHE_CHECK_DIRECT;
 	madoki_cache_check_movable_handoff(zone, page, order, migratetype,
-					   cache_path, true);
+					   cache_path,
+					   madoki_fix1_strict_handoff(fix1));
 	madoki_note_movable_alloc_candidate(zone, page, order, migratetype, path);
 }
 
@@ -33097,7 +33120,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 		if (page) {
 			madoki_cache_check_movable_handoff(zone, page, order,
 				start_migratetype, MADOKI_CACHE_CHECK_FALLBACK,
-				true);
+				madoki_fix1_strict_handoff(fix1));
 			madoki_note_movable_alloc_candidate(zone, page, order,
 							    start_migratetype,
 							    MADOKI_MOVABLE_ALLOC_FALLBACK);
@@ -33418,7 +33441,8 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 					    start_migratetype, fallback_mt);
 #ifdef CONFIG_MADOKI
 		madoki_cache_check_movable_handoff(zone, page, order,
-			start_migratetype, MADOKI_CACHE_CHECK_FALLBACK, true);
+			start_migratetype, MADOKI_CACHE_CHECK_FALLBACK,
+			madoki_fix1_strict_handoff(fix1));
 		madoki_note_movable_alloc_candidate(zone, page, order,
 						    start_migratetype,
 						    MADOKI_MOVABLE_ALLOC_FALLBACK);
@@ -33492,7 +33516,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			      madoki_boundary_consume_active(zone)))
 				madoki_note_movable_alloc_from_source(zone, page, order,
 								      migratetype,
-								      madoki_source);
+								      madoki_source,
+								      fix1);
 #endif
 			return page;
 		}
