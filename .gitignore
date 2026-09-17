@@ -178,3 +178,13 @@ sphinx_*/
 
 # Rust analyzer configuration
 /rust-project.json
+
+# BEGIN Madoki local research artifacts
+/madoki-runs/
+/madoki-results/
+/madoki-history
+/MADORKI_DEVELOPMENT_PLAN.md
+/MADORKI_DEVELOPMENT_HISTORY_ZH.md
+/MADORKI_DEVELOPMENT_CONTEXT_AI.json
+/AGENTS.md
+# END Madoki local research artifacts
