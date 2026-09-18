@@ -69,6 +69,13 @@
 #include "shuffle.h"
 #include "page_reporting.h"
 #include <linux/immovable_window.h>
+#include <linux/madoki_causal.h>
+#include <linux/debugfs.h>
+#include <linux/uaccess.h>
+#include <linux/capability.h>
+#include <linux/pid.h>
+#include <linux/sched/task.h>
+#include <linux/sizes.h>
 
 /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
 typedef int __bitwise fpi_t;
@@ -1698,6 +1705,21 @@ static bool madoki_movable_alloc_overlaps_window(struct zone *zone,
 #define MADOKI_FIX1_FALLBACK_LIMIT	16U
 
 struct madoki_fix1_request_ctx {
+	u64 causal_epoch;
+	u64 causal_fault_cookie;
+	u64 causal_parent_cookie;
+	u64 causal_sample_ns;
+	unsigned long causal_sample_free;
+	unsigned long causal_sample_capacity;
+	u32 causal_depth;
+	u32 causal_fault_depth;
+	u32 causal_last_gfp;
+	u32 causal_last_flags;
+	s32 causal_slot;
+	bool causal_target;
+	bool causal_sample_valid;
+	bool causal_seen;
+	bool causal_bulk;
 	struct zone *zone;
 	gfp_t gfp_mask;
 	u64 request_cookie;
@@ -1747,6 +1769,8 @@ struct madoki_fix1_request_ctx {
 	bool progress_shrink_requested;
 };
 
+#include "madoki_causal.inc"
+
 static atomic64_t madoki_fix1_next_cookie = ATOMIC64_INIT(0);
 
 static bool madoki_fix1_emergency_context(gfp_t gfp_mask,
@@ -1766,6 +1790,7 @@ static void madoki_fix1_request_init(struct madoki_fix1_request_ctx *ctx,
 	bool diag = READ_ONCE(madoki_fix1_diag_enabled);
 
 	memset(ctx, 0, sizeof(*ctx));
+	madoki_causal_request_init(ctx);
 	ctx->strict = migratetype == MIGRATE_MOVABLE &&
 		(madoki_hygiene_active() || madoki_cache_coherent_active());
 	ctx->summary_enabled = diag &&
@@ -1797,6 +1822,7 @@ static void madoki_fix1_request_init(struct madoki_fix1_request_ctx *ctx,
 	ctx->pid = current->pid;
 	ctx->window_left_start = U32_MAX;
 	ctx->window_right_start = U32_MAX;
+	madoki_causal_request_enter(ctx);
 }
 
 static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
@@ -1826,6 +1852,8 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 		window_pages = (unsigned long)(mz->window_right_pb -
 					       mz->window_left_pb + 1) <<
 			       pageblock_order;
+		if (ctx->causal_target)
+			ctx->causal_sample_valid = true;
 	}
 	ctx->window_generation_start = mz->window_resize_events;
 	spin_unlock_irqrestore(mz->lock, flags);
@@ -1835,12 +1863,23 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 	 * free-page count.  This is an O(1) lower-bound estimate of free supply
 	 * outside the exclusion window; do not walk allocator lists here.
 	 */
+	if (ctx->causal_target)
+		ctx->causal_sample_ns = ktime_get_mono_fast_ns();
 	free_pages = zone_page_state(zone, NR_FREE_PAGES);
 	ctx->outside_free_movable_estimate =
 		free_pages > window_pages ? free_pages - window_pages : 0;
+	if (ctx->causal_target) {
+		ctx->causal_sample_free = free_pages;
+		ctx->causal_sample_capacity = window_pages;
+		if (ctx->causal_sample_valid) {
+			atomic64_inc(&madoki_causal_counts[CAUSAL_VALID_SAMPLES]);
+			if (!ctx->outside_free_movable_estimate)
+				atomic64_inc(&madoki_causal_counts[CAUSAL_ZERO_SAMPLES]);
+		}
+	}
 }
 
-static bool madoki_fix1_should_stop(const struct madoki_fix1_request_ctx *ctx)
+static bool madoki_fix1_should_stop(struct madoki_fix1_request_ctx *ctx, u32 site)
 {
 	/*
 	 * The exhaustion flags bound individual Madoki scans and transitions;
@@ -1850,7 +1889,10 @@ static bool madoki_fix1_should_stop(const struct madoki_fix1_request_ctx *ctx)
 	 * are absent.  Neither observation can justify terminating the whole
 	 * request before ordinary buddy, reclaim, fallback and OOM integration.
 	 */
-	(void)ctx;
+	if (ctx && ctx->causal_target && ctx->active && ctx->strict &&
+	    ctx->exhausted && !ctx->emergency &&
+	    !ctx->outside_free_movable_estimate)
+		madoki_causal_mark(ctx, site);
 	return false;
 }
 
@@ -1905,7 +1947,7 @@ static bool madoki_fix1_note_refill(struct madoki_fix1_request_ctx *ctx)
 {
 	if (!ctx || !ctx->active)
 		return true;
-	if (madoki_fix1_should_stop(ctx))
+	if (madoki_fix1_should_stop(ctx, 1))
 		return false;
 	if (ctx->strict &&
 	    ctx->pcp_refill_batches >= MADOKI_FIX1_PCP_REFILL_LIMIT) {
@@ -1921,7 +1963,7 @@ static bool madoki_fix1_note_fallback(struct madoki_fix1_request_ctx *ctx)
 {
 	if (!ctx || !ctx->active)
 		return true;
-	if (madoki_fix1_should_stop(ctx))
+	if (madoki_fix1_should_stop(ctx, 2))
 		return false;
 	if (ctx->strict &&
 	    ctx->fallback_transitions >= MADOKI_FIX1_FALLBACK_LIMIT) {
@@ -1943,7 +1985,7 @@ static bool madoki_fix1_note_rejected(struct madoki_fix1_request_ctx *ctx,
 
 	if (!ctx || !ctx->active || !page)
 		return false;
-	if (madoki_fix1_should_stop(ctx))
+	if (madoki_fix1_should_stop(ctx, 3))
 		return true;
 	if (!ctx->zone)
 		madoki_fix1_bind_zone(ctx, zone, ctx->alloc_flags);
@@ -2047,6 +2089,8 @@ static void madoki_fix1_publish(struct madoki_fix1_request_ctx *ctx,
 	u32 slot;
 	bool final_inside = false;
 
+	if (ctx)
+		madoki_causal_finish(ctx, page);
 	if (!ctx || !ctx->active)
 		return;
 	end_ns = ktime_get_mono_fast_ns();
@@ -3044,7 +3088,7 @@ static struct page *madoki_get_movable_outside_mt(struct zone *zone,
 
 	if (freelist_mt < 0 || freelist_mt >= MIGRATE_PCPTYPES)
 		return NULL;
-	if (madoki_fix1_should_stop(fix1))
+	if (madoki_fix1_should_stop(fix1, 4))
 		return NULL;
 
 	list_for_each_entry_safe(page, tmp, &area->free_list[freelist_mt],
@@ -33522,7 +33566,7 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			return page;
 		}
 #ifdef CONFIG_MADOKI
-		if (madoki_fix1_should_stop(fix1))
+		if (madoki_fix1_should_stop(fix1, 5))
 			return NULL;
 #endif
 		if (madoki_need_pre_fallback_evac &&
@@ -34509,7 +34553,7 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 
 	for (;;) {
 #ifdef CONFIG_MADOKI
-		if (madoki_fix1_should_stop(fix1))
+		if (madoki_fix1_should_stop(fix1, 6))
 			return NULL;
 #endif
 		if (list_empty(list)) {
@@ -34732,8 +34776,12 @@ struct page *rmqueue(struct zone *preferred_zone,
 	enum madoki_attribution_path madoki_attr_path =
 		MADOKI_ATTR_PATH_UNKNOWN;
 
+	if (fix1) {
+		fix1->causal_last_gfp = (u32)gfp_flags;
+		fix1->causal_last_flags = alloc_flags;
+	}
 	madoki_fix1_bind_zone(fix1, zone, alloc_flags);
-	if (madoki_fix1_should_stop(fix1))
+	if (madoki_fix1_should_stop(fix1, 7))
 		return NULL;
 	madoki_note_wbf_reach_rmqueue(zone, order, migratetype, alloc_flags,
 				      pcp_allowed_order(order));
@@ -34753,7 +34801,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 			goto out;
 		}
 #ifdef CONFIG_MADOKI
-		if (madoki_fix1_should_stop(fix1))
+		if (madoki_fix1_should_stop(fix1, 8))
 			goto out;
 #endif
 	}
@@ -35046,10 +35094,10 @@ static inline unsigned int gfp_to_alloc_flags_cma(gfp_t gfp_mask,
 }
 
 static inline bool
-madoki_fix1_request_must_fail(const struct alloc_context *ac)
+madoki_fix1_request_must_fail(const struct alloc_context *ac, u32 site)
 {
 #ifdef CONFIG_MADOKI
-	return ac && madoki_fix1_should_stop(ac->madoki_fix1);
+	return ac && madoki_fix1_should_stop(ac->madoki_fix1, site);
 #else
 	(void)ac;
 	return false;
@@ -35217,7 +35265,7 @@ try_this_zone:
 
 			return page;
 		} else {
-			if (madoki_fix1_request_must_fail(ac))
+			if (madoki_fix1_request_must_fail(ac, 9))
 				return NULL;
 			if (cond_accept_memory(zone, order))
 				goto try_this_zone;
@@ -35299,7 +35347,7 @@ __alloc_pages_cpuset_fallback(gfp_t gfp_mask, unsigned int order,
 	 * fallback to ignore cpuset restriction if our nodes
 	 * are depleted
 	 */
-	if (!page && !madoki_fix1_request_must_fail(ac))
+	if (!page && !madoki_fix1_request_must_fail(ac, 10))
 		page = get_page_from_freelist(gfp_mask, order,
 				alloc_flags, ac);
 
@@ -35343,7 +35391,7 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 				      ALLOC_WMARK_HIGH|ALLOC_CPUSET, ac);
 	if (page)
 		goto out;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 11))
 		goto out;
 
 	/* Coredumps can quickly deplete all memory reserves */
@@ -35978,7 +36026,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	}
 
 restart:
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 12))
 		return NULL;
 	compaction_retries = 0;
 	no_progress_loops = 0;
@@ -36028,7 +36076,7 @@ restart:
 	page = get_page_from_freelist(gfp_mask, order, alloc_flags, ac);
 	if (page)
 		goto got_pg;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 13))
 		return NULL;
 
 	/*
@@ -36050,7 +36098,7 @@ restart:
 						&compact_result);
 		if (page)
 			goto got_pg;
-		if (madoki_fix1_request_must_fail(ac))
+		if (madoki_fix1_request_must_fail(ac, 14))
 			return NULL;
 
 		/*
@@ -36089,7 +36137,7 @@ restart:
 	}
 
 retry:
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 15))
 		return NULL;
 	/*
 	 * Deal with possible cpuset update races or zonelist updates to avoid
@@ -36123,7 +36171,7 @@ retry:
 	page = get_page_from_freelist(gfp_mask, order, alloc_flags, ac);
 	if (page)
 		goto got_pg;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 16))
 		return NULL;
 
 	/* Caller is not willing to reclaim, we can't balance anything */
@@ -36139,7 +36187,7 @@ retry:
 							&did_some_progress);
 	if (page)
 		goto got_pg;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 17))
 		return NULL;
 
 	/* Try direct compaction and then allocating */
@@ -36147,7 +36195,7 @@ retry:
 					compact_priority, &compact_result);
 	if (page)
 		goto got_pg;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 18))
 		return NULL;
 
 	/* Do not loop if specifically requested */
@@ -36186,7 +36234,7 @@ retry:
 	if (check_retry_cpuset(cpuset_mems_cookie, ac) ||
 	    check_retry_zonelist(zonelist_iter_cookie))
 		goto restart;
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 19))
 		return NULL;
 
 	/* Reclaim has failed us, start killing things */
@@ -36207,7 +36255,7 @@ retry:
 	}
 
 nopage:
-	if (madoki_fix1_request_must_fail(ac))
+	if (madoki_fix1_request_must_fail(ac, 20))
 		return NULL;
 	/*
 	 * Deal with possible cpuset update races or zonelist updates to avoid
@@ -36384,6 +36432,7 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
 #ifdef CONFIG_MADOKI
 	madoki_fix1_request_init(&madoki_fix1, gfp, 0, ac.migratetype,
 				 alloc_flags);
+	madoki_fix1.causal_bulk = true;
 	ac.madoki_fix1 = &madoki_fix1;
 #endif
 
@@ -36576,7 +36625,7 @@ __alloc_pages_noprof(gfp_t gfp, unsigned int order, int preferred_nid,
 
 #ifdef CONFIG_MADOKI
 	/* A bulk fallback may arrive with an already-terminal shared context. */
-	if (madoki_fix1_request_must_fail(&ac))
+	if (madoki_fix1_request_must_fail(&ac, 21))
 		goto out;
 #endif
 
@@ -36585,7 +36634,7 @@ __alloc_pages_noprof(gfp_t gfp, unsigned int order, int preferred_nid,
 	if (likely(page))
 		goto out;
 #ifdef CONFIG_MADOKI
-	if (madoki_fix1_request_must_fail(&ac))
+	if (madoki_fix1_request_must_fail(&ac, 22))
 		goto out;
 #endif
 

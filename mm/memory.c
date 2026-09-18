@@ -78,6 +78,7 @@
 #include <linux/ptrace.h>
 #include <linux/vmalloc.h>
 #include <linux/sched/sysctl.h>
+#include <linux/madoki_causal.h>
 
 #include <trace/events/kmem.h>
 
@@ -4736,6 +4737,9 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 	struct vm_area_struct *vma = vmf->vma;
 	unsigned long addr = vmf->address;
 	struct folio *folio;
+	unsigned int causal_token = 0, causal_order = 0;
+	unsigned long causal_pfn = 0;
+	bool causal_installed = false;
 	vm_fault_t ret = 0;
 	int nr_pages = 1;
 	pte_t entry;
@@ -4780,9 +4784,18 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 	if (ret)
 		return ret;
 	/* Returns NULL on OOM or ERR_PTR(-EAGAIN) if we must retry the fault */
+	causal_token = madoki_causal_fault_enter(vmf);
 	folio = alloc_anon_folio(vmf);
-	if (IS_ERR(folio))
+	/* The returned folio is still caller-owned here, after charge checks. */
+	if (causal_token)
+		madoki_causal_payload_return(causal_token,
+			IS_ERR_OR_NULL(folio) ? 0 : folio_pfn(folio),
+			IS_ERR_OR_NULL(folio) ? 0 : folio_order(folio),
+			!IS_ERR_OR_NULL(folio));
+	if (IS_ERR(folio)) {
+		madoki_causal_fault_exit(causal_token, 0, 0, false);
 		return 0;
+	}
 	if (!folio)
 		goto oom;
 
@@ -4820,6 +4833,7 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
 	if (userfaultfd_missing(vma)) {
 		pte_unmap_unlock(vmf->pte, vmf->ptl);
 		folio_put(folio);
+		madoki_causal_fault_exit(causal_token, 0, 0, false);
 		return handle_userfault(vmf, VM_UFFD_MISSING);
 	}
 
@@ -4832,17 +4846,25 @@ setpte:
 	if (vmf_orig_pte_uffd_wp(vmf))
 		entry = pte_mkuffd_wp(entry);
 	set_ptes(vma->vm_mm, addr, vmf->pte, entry, nr_pages);
+	if (causal_token) {
+		causal_pfn = folio_pfn(folio);
+		causal_order = folio_order(folio);
+		causal_installed = true;
+	}
 
 	/* No need to invalidate - it was non-present before */
 	update_mmu_cache_range(vmf, vma, addr, vmf->pte, nr_pages);
 unlock:
 	if (vmf->pte)
 		pte_unmap_unlock(vmf->pte, vmf->ptl);
+	madoki_causal_fault_exit(causal_token, causal_pfn, causal_order,
+				causal_installed);
 	return ret;
 release:
 	folio_put(folio);
 	goto unlock;
 oom:
+	madoki_causal_fault_exit(causal_token, 0, 0, false);
 	return VM_FAULT_OOM;
 }
 
