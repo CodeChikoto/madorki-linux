@@ -1720,6 +1720,9 @@ struct madoki_fix1_request_ctx {
 	bool causal_sample_valid;
 	bool causal_seen;
 	bool causal_bulk;
+	u8 causal_paths_path;
+	bool causal_paths_cleared;
+	u32 causal_paths_live_sites;
 	struct zone *zone;
 	gfp_t gfp_mask;
 	u64 request_cookie;
@@ -1881,6 +1884,7 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 
 static bool madoki_fix1_should_stop(struct madoki_fix1_request_ctx *ctx, u32 site)
 {
+	madoki_paths_site(ctx, site);
 	/*
 	 * The exhaustion flags bound individual Madoki scans and transitions;
 	 * their owning helpers enforce those limits directly.  The outside-free
@@ -1940,6 +1944,7 @@ static bool madoki_fix1_pcp_revisit_escape(struct madoki_fix1_request_ctx *ctx)
 	 */
 	ctx->pcp_drains++;
 	ctx->exhausted = false;
+	madoki_paths_clear(ctx);
 	return true;
 }
 
@@ -33531,8 +33536,12 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 		    zone_page_state(zone, NR_FREE_CMA_PAGES) >
 		    zone_page_state(zone, NR_FREE_PAGES) / 2) {
 			page = __rmqueue_cma_fallback(zone, order);
-			if (page)
+			if (page) {
+#ifdef CONFIG_MADOKI
+				madoki_paths_path(fix1, MADOKI_PATH_CMA);
+#endif
 				return page;
+			}
 		}
 	}
 
@@ -33556,6 +33565,7 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 					 madoki_73ac_refill_blockedp, fix1);
 		if (page) {
 #ifdef CONFIG_MADOKI
+			madoki_paths_path(fix1, MADOKI_PATH_BUDDY_REQUESTED);
 			if (!(migratetype == MIGRATE_MOVABLE &&
 			      madoki_boundary_consume_active(zone)))
 				madoki_note_movable_alloc_from_source(zone, page, order,
@@ -33583,6 +33593,9 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			page = __rmqueue_cma_fallback(zone, order);
 			if (page) {
 				*mode = RMQUEUE_CMA;
+#ifdef CONFIG_MADOKI
+				madoki_paths_path(fix1, MADOKI_PATH_CMA);
+#endif
 				return page;
 			}
 		}
@@ -33596,6 +33609,9 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 		if (page) {
 			/* Replenished preferred freelist, back to normal mode. */
 			*mode = RMQUEUE_NORMAL;
+#ifdef CONFIG_MADOKI
+			madoki_paths_path(fix1, MADOKI_PATH_BUDDY_CLAIM);
+#endif
 			return page;
 		}
 		if (madoki_need_pre_fallback_evac &&
@@ -33612,6 +33628,9 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 					       madoki_source, fix1);
 			if (page) {
 				*mode = RMQUEUE_STEAL;
+#ifdef CONFIG_MADOKI
+				madoki_paths_path(fix1, MADOKI_PATH_BUDDY_STEAL);
+#endif
 				return page;
 			}
 			if (madoki_need_pre_fallback_evac &&
@@ -34379,23 +34398,31 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 		bool madoki_need_pre_fallback_evac = false;
 		bool madoki_allow_pre_fallback_evac = false;
 #ifdef CONFIG_MADOKI
+		madoki_paths_path(fix1, MADOKI_PATH_UNKNOWN);
 		madoki_allow_pre_fallback_evac =
 			!madoki_evac_retried &&
 			READ_ONCE(madoki_pre_fallback_evac_enabled) &&
 			madoki_pre_fallback_signal_eligible(zone, migratetype);
 #endif
 		spin_lock_irqsave(&zone->lock, flags);
-		if (alloc_flags & ALLOC_HIGHATOMIC)
+		if (alloc_flags & ALLOC_HIGHATOMIC) {
 			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC,
 						  false, false, NULL,
 						  MADOKI_SRC_UNKNOWN, NULL, NULL,
 						  fix1);
+#ifdef CONFIG_MADOKI
+			if (page)
+				madoki_paths_path(fix1, MADOKI_PATH_HIGHATOMIC);
+#endif
+		}
 		if (!page) {
 			enum rmqueue_mode rmqm = RMQUEUE_NORMAL;
 
 #ifdef CONFIG_MADOKI
 			page = madoki_wbf_pre_rmqueue(zone, order, migratetype,
 						      alloc_flags);
+			if (page)
+				madoki_paths_path(fix1, MADOKI_PATH_PRE_BESTFIT);
 #endif
 			if (!page)
 				page = __rmqueue(zone, order, migratetype,
@@ -34412,12 +34439,17 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 			 * reserves as failing now is worse than failing a
 			 * high-order atomic allocation in the future.
 			 */
-			if (!page && (alloc_flags & (ALLOC_OOM|ALLOC_NON_BLOCK)))
+			if (!page && (alloc_flags & (ALLOC_OOM|ALLOC_NON_BLOCK))) {
 				page = __rmqueue_smallest(zone, order,
 							  MIGRATE_HIGHATOMIC,
 							  false, false, NULL,
 							  MADOKI_SRC_UNKNOWN,
 							  NULL, NULL, fix1);
+#ifdef CONFIG_MADOKI
+				if (page)
+					madoki_paths_path(fix1, MADOKI_PATH_HIGHATOMIC);
+#endif
+			}
 
 			if (!page) {
 				spin_unlock_irqrestore(&zone->lock, flags);
@@ -34691,6 +34723,8 @@ struct page *__rmqueue_pcplist(struct zone *zone, unsigned int order,
 				MADOKI_73AC_COMPLETE_OUTSIDE_SUCCESS,
 				true);
 		}
+		madoki_paths_path(fix1, madoki_refilled ?
+			MADOKI_PATH_PCP_REFILL : MADOKI_PATH_PCP_EXISTING);
 		madoki_refilled = false;
 #endif
 		return page;
@@ -34780,6 +34814,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 		fix1->causal_last_gfp = (u32)gfp_flags;
 		fix1->causal_last_flags = alloc_flags;
 	}
+	madoki_paths_path(fix1, MADOKI_PATH_UNKNOWN);
 	madoki_fix1_bind_zone(fix1, zone, alloc_flags);
 	if (madoki_fix1_should_stop(fix1, 7))
 		return NULL;
@@ -36387,6 +36422,11 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
 	gfp_t alloc_gfp;
 	unsigned int alloc_flags = ALLOC_WMARK_LOW;
 	int nr_populated = 0, nr_account = 0;
+
+#ifdef CONFIG_MADOKI
+	/* API entries are distinct from inner refill and per-element delivery. */
+	madoki_paths_bulk_entry();
+#endif
 
 	/*
 	 * Skip populated array elements to determine if any pages need

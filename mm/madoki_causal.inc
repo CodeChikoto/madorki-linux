@@ -112,6 +112,318 @@ static bool madoki_causal_policy_active(void)
 		READ_ONCE(madoki_window_bounds_freeze_enabled);
 }
 
+/* GOAL49 ordinary path observation: separate from the causal witness. */
+#define MADOKI_PATHS_SAMPLES 3
+#define MADOKI_PATHS_SITES 23
+#define MADOKI_PATHS_CAPTURE_LIMIT SZ_64K
+
+enum madoki_paths_path {
+	MADOKI_PATH_UNKNOWN, MADOKI_PATH_PCP_EXISTING, MADOKI_PATH_PCP_REFILL,
+	MADOKI_PATH_BUDDY_REQUESTED, MADOKI_PATH_BUDDY_CLAIM,
+	MADOKI_PATH_BUDDY_STEAL, MADOKI_PATH_CMA, MADOKI_PATH_HIGHATOMIC,
+	MADOKI_PATH_PRE_BESTFIT, MADOKI_PATH_COUNT
+};
+
+#define MADOKI_PATHS_STATS(F) \
+	F(requests) \
+	F(success) \
+	F(failure) \
+	F(emergency) \
+	F(same_regular) \
+	F(same_emergency) \
+	F(other_regular) \
+	F(other_emergency) \
+	F(unbound_regular) \
+	F(unbound_emergency) \
+	F(rejected_requests) \
+	F(candidate_checks) \
+	F(max_checks) \
+	F(max_unique) \
+	F(max_revisits) \
+	F(refill_requests) \
+	F(refill_batches) \
+	F(max_refills) \
+	F(fallback_requests) \
+	F(fallback_transitions) \
+	F(max_fallbacks) \
+	F(ever_exhausted) \
+	F(live_exhausted) \
+	F(cleared) \
+	F(reason_budget) \
+	F(reason_revisit) \
+	F(reason_set) \
+	F(reason_drain) \
+	F(reason_refill) \
+	F(reason_fallback) \
+	F(live_site_requests) \
+	F(after_disarm) \
+	F(policy_inactive) \
+	F(nonzero_order) \
+	F(foreign_nid)
+#define MADOKI_PATHS_FIRST(F) \
+	F(first_valid) \
+	F(first_cookie) \
+	F(first_nid) \
+	F(first_zone) \
+	F(first_order) \
+	F(first_bound_valid) \
+	F(first_bound_nid) \
+	F(first_bound_zone) \
+	F(first_sample_valid) \
+	F(first_sample_free) \
+	F(first_sample_capacity) \
+	F(first_lower_bound) \
+	F(first_generation)
+
+struct madoki_paths_cell {
+#define MADOKI_PATHS_DECLARE(name) u64 name;
+	MADOKI_PATHS_STATS(MADOKI_PATHS_DECLARE)
+	MADOKI_PATHS_FIRST(MADOKI_PATHS_DECLARE)
+#undef MADOKI_PATHS_DECLARE
+	u64 zones[MAX_NR_ZONES];
+};
+
+struct madoki_paths_snapshot {
+	u64 epoch, pid, task_start_ns, start_ticks, epoch_enabled;
+	u64 finished, inactive, nonmovable, nonstrict, bulk_contexts;
+	u64 bulk_api_entries, bad_epoch, bad_zone;
+	u64 site_requests[MADOKI_PATHS_SITES];
+	struct madoki_paths_cell cell[MADOKI_PATH_COUNT][MADOKI_PATHS_SAMPLES];
+};
+
+#define MADOKI_PATHS_FIELD_BOUND(name) + sizeof(#name) + 22
+#define MADOKI_PATHS_TEXT_BOUND (4096 + MADOKI_PATH_COUNT * MADOKI_PATHS_SAMPLES * \
+	(64 + MAX_NR_ZONES * 32 \
+	 MADOKI_PATHS_STATS(MADOKI_PATHS_FIELD_BOUND) \
+	 MADOKI_PATHS_FIRST(MADOKI_PATHS_FIELD_BOUND)))
+
+static bool madoki_paths_requested;
+static DEFINE_RAW_SPINLOCK(madoki_paths_lock);
+static struct madoki_paths_snapshot madoki_paths_state;
+static bool madoki_causal_old_task_alive(void);
+
+static bool madoki_paths_context(const struct madoki_fix1_request_ctx *ctx)
+{
+	return ctx && ctx->causal_target &&
+		READ_ONCE(madoki_paths_state.epoch_enabled);
+}
+
+static void madoki_paths_path(struct madoki_fix1_request_ctx *ctx,
+			      enum madoki_paths_path path)
+{
+	if (madoki_paths_context(ctx))
+		ctx->causal_paths_path = path < MADOKI_PATH_COUNT ?
+			path : MADOKI_PATH_UNKNOWN;
+}
+
+static void madoki_paths_site(struct madoki_fix1_request_ctx *ctx, u32 site)
+{
+	if (madoki_paths_context(ctx) && ctx->exhausted &&
+	    site && site < MADOKI_PATHS_SITES)
+		ctx->causal_paths_live_sites |= BIT(site);
+}
+
+static void madoki_paths_clear(struct madoki_fix1_request_ctx *ctx)
+{
+	if (madoki_paths_context(ctx))
+		ctx->causal_paths_cleared = true;
+}
+
+/* Called under the existing control mutex; a disarmed live task still owns its epoch. */
+static int madoki_paths_mode(bool enabled)
+{
+	if (READ_ONCE(madoki_causal_enabled) || madoki_causal_old_task_alive())
+		return -EBUSY;
+	WRITE_ONCE(madoki_paths_requested, enabled);
+	return 0;
+}
+
+/* Arm already proved the old task is gone. Never reset on disarm or mode cleanup. */
+static void madoki_paths_reset(void)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&madoki_paths_lock, flags);
+	memset(&madoki_paths_state, 0, sizeof(madoki_paths_state));
+	madoki_paths_state.epoch = madoki_causal_epoch;
+	madoki_paths_state.pid = madoki_causal_pid;
+	madoki_paths_state.task_start_ns = madoki_causal_task_start;
+	madoki_paths_state.start_ticks = madoki_causal_start_ticks;
+	madoki_paths_state.epoch_enabled = READ_ONCE(madoki_paths_requested);
+	raw_spin_unlock_irqrestore(&madoki_paths_lock, flags);
+}
+
+static void madoki_paths_bulk_entry(void)
+{
+	unsigned long flags;
+
+	if (!READ_ONCE(madoki_paths_state.epoch_enabled) || !madoki_causal_target())
+		return;
+	raw_spin_lock_irqsave(&madoki_paths_lock, flags);
+	madoki_paths_state.bulk_api_entries++;
+	raw_spin_unlock_irqrestore(&madoki_paths_lock, flags);
+}
+
+/*
+ * Only completed active strict movable non-bulk contexts enter path cells.
+ * Their ordinary allocator return is NOT a post-anonymous-charge/PTE witness.
+ * No window lock, PFN scan, allocation or allocator decision occurs here.
+ */
+static void madoki_paths_finish(struct madoki_fix1_request_ctx *ctx,
+				struct page *page)
+{
+	struct madoki_paths_cell *c;
+	struct zone *zone;
+	unsigned long flags;
+	unsigned int path, sample, i;
+	bool emergency, ever, policy;
+
+	if (!madoki_paths_context(ctx))
+		return;
+	policy = madoki_causal_policy_active();
+	raw_spin_lock_irqsave(&madoki_paths_lock, flags);
+	if (ctx->causal_epoch != madoki_paths_state.epoch) {
+		madoki_paths_state.bad_epoch++;
+		goto out;
+	}
+	madoki_paths_state.finished++;
+	if (ctx->causal_bulk) {
+		/* The outer API summary is not a per-element page delivery. */
+		madoki_paths_state.bulk_contexts++;
+		goto out;
+	}
+	if (!ctx->active) {
+		/* Inactive FIX1 metadata was not initialized past its early return. */
+		madoki_paths_state.inactive++;
+		goto out;
+	}
+	if (ctx->migratetype != MIGRATE_MOVABLE) {
+		madoki_paths_state.nonmovable++;
+		goto out;
+	}
+	if (!ctx->strict) {
+		madoki_paths_state.nonstrict++;
+		goto out;
+	}
+	path = page && ctx->causal_paths_path < MADOKI_PATH_COUNT ?
+		ctx->causal_paths_path : MADOKI_PATH_UNKNOWN;
+	sample = !ctx->causal_sample_valid ? 0 :
+		(ctx->outside_free_movable_estimate ? 1 : 2);
+	c = &madoki_paths_state.cell[path][sample];
+	emergency = ctx->emergency;
+	ever = ctx->budget_exhausted || ctx->revisit_limit_exhausted ||
+		ctx->rejected_set_exhausted || ctx->refill_limit_exhausted ||
+		ctx->fallback_limit_exhausted;
+	c->requests++;
+	c->emergency += emergency;
+	c->nonzero_order += !!ctx->order;
+	c->rejected_requests += !!ctx->total_candidate_checks;
+	c->candidate_checks += ctx->total_candidate_checks;
+	c->max_checks = max_t(u64, c->max_checks, ctx->total_candidate_checks);
+	c->max_unique = max_t(u64, c->max_unique, ctx->unique_candidate_pfns);
+	c->max_revisits = max_t(u64, c->max_revisits, ctx->max_same_pfn_revisit);
+	c->refill_requests += !!ctx->pcp_refill_batches;
+	c->refill_batches += ctx->pcp_refill_batches;
+	c->max_refills = max_t(u64, c->max_refills, ctx->pcp_refill_batches);
+	c->fallback_requests += !!ctx->fallback_transitions;
+	c->fallback_transitions += ctx->fallback_transitions;
+	c->max_fallbacks = max_t(u64, c->max_fallbacks, ctx->fallback_transitions);
+	c->ever_exhausted += ever;
+	c->live_exhausted += ctx->exhausted;
+	c->cleared += ctx->causal_paths_cleared;
+	c->reason_budget += ctx->budget_exhausted;
+	c->reason_revisit += ctx->revisit_limit_exhausted;
+	c->reason_set += ctx->rejected_set_exhausted;
+	c->reason_drain += ctx->drain_limit_exhausted;
+	c->reason_refill += ctx->refill_limit_exhausted;
+	c->reason_fallback += ctx->fallback_limit_exhausted;
+	c->live_site_requests += !!ctx->causal_paths_live_sites;
+	c->after_disarm += !READ_ONCE(madoki_causal_enabled);
+	c->policy_inactive += !policy;
+	if (ctx->causal_paths_live_sites)
+		for (i = 1; i < MADOKI_PATHS_SITES; i++)
+			if (ctx->causal_paths_live_sites & BIT(i))
+				madoki_paths_state.site_requests[i]++;
+	if (!page) {
+		c->failure++;
+		goto out;
+	}
+	zone = page_zone(page);
+	if (zone_idx(zone) >= MAX_NR_ZONES) {
+		madoki_paths_state.bad_zone++;
+		c->success++;
+		goto out;
+	}
+	c->zones[zone_idx(zone)]++;
+	c->foreign_nid += zone_to_nid(zone) != 0;
+	if (!ctx->zone) {
+		c->unbound_regular += !emergency;
+		c->unbound_emergency += emergency;
+	} else if (ctx->zone == zone) {
+		c->same_regular += !emergency;
+		c->same_emergency += emergency;
+	} else {
+		c->other_regular += !emergency;
+		c->other_emergency += emergency;
+	}
+	if (!c->success) {
+		c->first_valid = 1;
+		c->first_cookie = ctx->request_cookie;
+		c->first_nid = zone_to_nid(zone);
+		c->first_zone = zone_idx(zone);
+		c->first_order = ctx->order;
+		c->first_bound_valid = !!ctx->zone;
+		c->first_bound_nid = ctx->zone ? zone_to_nid(ctx->zone) : 0;
+		c->first_bound_zone = ctx->zone ? zone_idx(ctx->zone) : 0;
+		c->first_sample_valid = ctx->causal_sample_valid;
+		c->first_sample_free = ctx->causal_sample_free;
+		c->first_sample_capacity = ctx->causal_sample_capacity;
+		c->first_lower_bound = ctx->outside_free_movable_estimate;
+		c->first_generation = ctx->window_generation_start;
+	}
+	c->success++;
+out:
+	raw_spin_unlock_irqrestore(&madoki_paths_lock, flags);
+}
+
+static void madoki_paths_emit(struct seq_file *m,
+			     const struct madoki_paths_snapshot *s,
+			     bool configured, bool native_enabled)
+{
+	unsigned int path, sample, i;
+	const struct madoki_paths_cell *c;
+
+	seq_printf(m, "MADOKI_PATHS schema=1 scope=registered-strict-movable snapshot=lock-copied configured=%u epoch_enabled=%llu native_enabled=%u epoch=%llu pid=%llu task_start_ns=%llu start_ticks=%llu request_bytes=%zu snapshot_bytes=%zu capture_limit=%u path_count=%u sample_count=%u zone_count=%u site_count=%u\n",
+		configured, (unsigned long long)s->epoch_enabled, native_enabled,
+		(unsigned long long)s->epoch, (unsigned long long)s->pid,
+		(unsigned long long)s->task_start_ns, (unsigned long long)s->start_ticks,
+		sizeof(struct madoki_fix1_request_ctx), sizeof(*s),
+		MADOKI_PATHS_CAPTURE_LIMIT, MADOKI_PATH_COUNT, MADOKI_PATHS_SAMPLES,
+		MAX_NR_ZONES, MADOKI_PATHS_SITES);
+	seq_printf(m, "totals finished=%llu inactive=%llu nonmovable=%llu nonstrict=%llu bulk_contexts=%llu bulk_api_entries=%llu bad_epoch=%llu bad_zone=%llu\n",
+		(unsigned long long)s->finished, (unsigned long long)s->inactive,
+		(unsigned long long)s->nonmovable, (unsigned long long)s->nonstrict,
+		(unsigned long long)s->bulk_contexts, (unsigned long long)s->bulk_api_entries,
+		(unsigned long long)s->bad_epoch, (unsigned long long)s->bad_zone);
+	seq_puts(m, "sites");
+	for (i = 0; i < MADOKI_PATHS_SITES; i++)
+		seq_printf(m, " s%u=%llu", i, (unsigned long long)s->site_requests[i]);
+	seq_putc(m, '\n');
+	for (path = 0; path < MADOKI_PATH_COUNT; path++)
+		for (sample = 0; sample < MADOKI_PATHS_SAMPLES; sample++) {
+			c = &s->cell[path][sample];
+			seq_printf(m, "row path=%u sample=%u", path, sample);
+#define MADOKI_PATHS_PRINT(name) seq_printf(m, " " #name "=%llu", (unsigned long long)c->name);
+			MADOKI_PATHS_STATS(MADOKI_PATHS_PRINT)
+			MADOKI_PATHS_FIRST(MADOKI_PATHS_PRINT)
+#undef MADOKI_PATHS_PRINT
+			for (i = 0; i < MAX_NR_ZONES; i++)
+				seq_printf(m, " z%u=%llu", i, (unsigned long long)c->zones[i]);
+			seq_putc(m, '\n');
+		}
+}
+/* End GOAL49 ordinary path helpers. */
+
 static void madoki_causal_request_init(struct madoki_fix1_request_ctx *ctx)
 {
 	ctx->causal_slot = -1;
@@ -418,6 +730,7 @@ static void madoki_causal_finish(struct madoki_fix1_request_ctx *ctx,
 
 	if (!ctx->causal_target)
 		return;
+	madoki_paths_finish(ctx, page);
 	ctx->causal_target = false;
 	atomic64_inc(&madoki_causal_counts[page ? CAUSAL_RETURN_SUCCESS : CAUSAL_RETURN_FAILURE]);
 	if (ctx->exhausted)
@@ -593,6 +906,12 @@ static ssize_t madoki_causal_control_write(struct file *file,
 	input[count] = 0;
 	command = strim(input);
 	mutex_lock(&madoki_causal_control_lock);
+	if (!strcmp(command, "paths 0") || !strcmp(command, "paths 1")) {
+		result = madoki_paths_mode(command[6] == '1');
+		if (!result)
+			result = count;
+		goto out;
+	}
 	if (!strcmp(command, "disarm")) {
 		smp_store_release(&madoki_causal_enabled, false);
 		WRITE_ONCE(madoki_causal_disabled_ns, ktime_get_mono_fast_ns());
@@ -633,6 +952,7 @@ static ssize_t madoki_causal_control_write(struct file *file,
 		memset(madoki_causal_scopes, 0, sizeof(madoki_causal_scopes));
 		for (i = 0; i < CAUSAL_COUNTER_COUNT; i++)
 			atomic64_set(&madoki_causal_counts[i], 0);
+		madoki_paths_reset();
 		raw_spin_unlock_irqrestore(&madoki_causal_lock, flags);
 		put_task_struct(task);
 		smp_store_release(&madoki_causal_enabled, true);
@@ -723,17 +1043,47 @@ static int madoki_causal_status_show(struct seq_file *m, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(madoki_causal_status);
 
+static int madoki_paths_status_show(struct seq_file *m, void *unused)
+{
+	struct madoki_paths_snapshot *copy;
+	unsigned long flags;
+	bool configured, enabled;
+
+	/* Diagnostic reader allocation must not become target-workload evidence. */
+	if (madoki_causal_task_matches())
+		return -EPERM;
+	copy = kmalloc(sizeof(*copy), GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+	raw_spin_lock_irqsave(&madoki_paths_lock, flags);
+	memcpy(copy, &madoki_paths_state, sizeof(*copy));
+	configured = READ_ONCE(madoki_paths_requested);
+	enabled = READ_ONCE(madoki_causal_enabled);
+	raw_spin_unlock_irqrestore(&madoki_paths_lock, flags);
+	madoki_paths_emit(m, copy, configured, enabled);
+	kfree(copy);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(madoki_paths_status);
+
+
 static int __init madoki_causal_debugfs_init(void)
 {
 	struct dentry *root;
 
 	BUILD_BUG_ON(sizeof(struct madoki_causal_record) > 1024);
 	BUILD_BUG_ON(ARRAY_SIZE(madoki_causal_counter_names) != CAUSAL_COUNTER_COUNT);
+	/* Baseline x86-64 request context is 824 bytes; no large hot-path frame. */
+	BUILD_BUG_ON(sizeof(struct madoki_fix1_request_ctx) > 824 + 16);
+	BUILD_BUG_ON(sizeof(madoki_paths_state) > SZ_64K);
+	BUILD_BUG_ON(MADOKI_PATHS_TEXT_BOUND > MADOKI_PATHS_CAPTURE_LIMIT);
+	BUILD_BUG_ON(MADOKI_PATHS_SITES > 32);
 	root = debugfs_create_dir("madoki_causal", NULL);
 	if (IS_ERR(root))
 		return PTR_ERR(root);
 	debugfs_create_file("control", 0200, root, NULL, &madoki_causal_control_fops);
 	debugfs_create_file("status", 0400, root, NULL, &madoki_causal_status_fops);
+	debugfs_create_file("paths", 0400, root, NULL, &madoki_paths_status_fops);
 	return 0;
 }
 late_initcall(madoki_causal_debugfs_init);
