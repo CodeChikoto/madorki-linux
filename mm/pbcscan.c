@@ -17,15 +17,15 @@
  * U       unmovable content: unreclaimable slab, page tables, reserved,
  *         other allocated kernel pages (vmalloc, pipe buffers, stacks, ...)
  * R       reclaimable slab (caches with SLAB_RECLAIM_ACCOUNT)
- * M       movable content: LRU anon/file (including DMA-pinned, counted
- *         separately), non-LRU movable_ops pages, hugetlb, and anon/file
- *         folios temporarily off the LRU
+ * M       LRU anon/file without a detected DMA pin, non-LRU movable_ops
+ *         pages, hugetlb, and anon/file folios temporarily off the LRU
  * F       free in the buddy allocator
  * Z       refcount-zero pages that are not buddy pages or compound tails:
  *         per-cpu list pages, pages in transit, or trailing pages of
  *         non-compound high-order kernel allocations.  Not attributed to
  *         movable or unmovable.
- * X       offline pages and reads that raced with a state change
+ * X       unknown mobility: DMA-pinned LRU pages, offline pages, and reads
+ *         that raced with a state change.  A pinned page is not called M.
  *
  * The walk is not atomic: counts are a snapshot taken over the scan time
  * reported in the header, and concurrent allocation can move pages between
@@ -51,7 +51,7 @@
 #include "internal.h"
 #include "slab.h"
 
-#define PBCSCAN_VERSION "1"
+#define PBCSCAN_VERSION "2"
 
 enum pbc_class {
 	PBC_BUDDY,
@@ -82,7 +82,7 @@ static const char * const pbc_names[NR_PBC] = {
 
 /* Coarse class of each fine class: U R M F Z X, or '-' (not a page). */
 static const char pbc_coarse[NR_PBC] = {
-	'F', 'Z', 'M', 'M', 'M', 'M', 'M', 'M', 'R', 'U', 'U', 'U', 'U',
+	'F', 'Z', 'M', 'M', 'X', 'M', 'M', 'M', 'R', 'U', 'U', 'U', 'U',
 	'X', 'X', '-',
 };
 
