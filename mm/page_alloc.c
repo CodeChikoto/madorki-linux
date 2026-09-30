@@ -1769,6 +1769,7 @@ struct madoki_fix1_request_ctx {
 	bool fallback_limit_exhausted;
 	bool outside_candidate_found;
 	bool emergency_bypass;
+	bool oom_rescue;
 	bool progress_shrink_requested;
 };
 
@@ -2050,13 +2051,17 @@ static bool madoki_fix1_detail_allowed(struct madoki_fix1_request_ctx *ctx)
 	return true;
 }
 
-static bool madoki_fix1_use_emergency_bypass(
+static bool madoki_fix1_allow_inside(
 					struct madoki_fix1_request_ctx *ctx)
 {
 	struct madoki_zone *mz;
 	unsigned long flags;
 
-	if (!ctx || !ctx->active || !ctx->strict || !ctx->emergency)
+	if (!ctx || !ctx->active || !ctx->strict)
+		return false;
+	if (ctx->oom_rescue)
+		return true;
+	if (!ctx->emergency)
 		return false;
 	if (!ctx->emergency_bypass && ctx->zone) {
 		mz = &ctx->zone->immobile.madoki;
@@ -2073,11 +2078,11 @@ static bool madoki_fix1_strict_handoff(
 				const struct madoki_fix1_request_ctx *ctx)
 {
 	/*
-	 * An inside handoff is a strict violation unless this request already
-	 * took the explicit emergency/reserve bypass.  Keep the bypass visible
-	 * without relabeling the supported allocator escape as a policy breach.
+	 * An inside handoff is a strict violation unless this request took an
+	 * explicit emergency bypass or the final pre-OOM rescue.  Both paths
+	 * have separate counters and must remain visible to the experiment.
 	 */
-	return !ctx || !ctx->emergency_bypass;
+	return !ctx || (!ctx->emergency_bypass && !ctx->oom_rescue);
 }
 
 static enum madoki_73ac_request_generator madoki_73ac_current_generator(void);
@@ -2183,6 +2188,9 @@ static void madoki_fix1_publish(struct madoki_fix1_request_ctx *ctx,
 		summary.clean_allocation_failure = true;
 	} else if (final_inside && ctx->emergency_bypass) {
 		summary.result = MADOKI_FIX1_RESULT_EMERGENCY_BYPASS;
+	} else if (final_inside && ctx->oom_rescue) {
+		summary.result = MADOKI_FIX1_RESULT_OOM_RESCUE;
+		mz->window_movable_alloc_inside_oom_rescue++;
 	} else if (final_inside) {
 		summary.result = MADOKI_FIX1_RESULT_INSIDE_SUCCESS;
 	} else {
@@ -3056,7 +3064,7 @@ static bool madoki_movable_candidate_should_block(struct zone *zone,
 		return false;
 
 	inside = madoki_movable_alloc_overlaps_window(zone, page, order);
-	if (inside && madoki_fix1_use_emergency_bypass(fix1))
+	if (inside && madoki_fix1_allow_inside(fix1))
 		return false;
 	return inside;
 }
@@ -3117,7 +3125,7 @@ static struct page *madoki_get_movable_outside_mt(struct zone *zone,
 			}
 			return page;
 		}
-		if (madoki_fix1_use_emergency_bypass(fix1))
+		if (madoki_fix1_allow_inside(fix1))
 			return page;
 		if (madoki_fix1_rejected_pfn_at_limit(fix1, page)) {
 			*blocked = true;
@@ -5360,6 +5368,8 @@ static void madoki_zone_state_init(struct zone *zone)
 	mz->window_movable_alloc_outside_selected_after_block = 0;
 	mz->window_movable_alloc_no_outside_candidate = 0;
 	mz->window_movable_alloc_inside_emergency_allowed = 0;
+	mz->window_compaction_capture_inside_blocked = 0;
+	mz->window_movable_alloc_inside_oom_rescue = 0;
 	mz->window_movable_alloc_pcp_inside_blocked = 0;
 	mz->window_movable_alloc_bulk_inside_blocked = 0;
 	mz->window_movable_alloc_fallback_inside_blocked = 0;
@@ -14435,6 +14445,28 @@ compaction_capture(struct capture_control *capc, struct page *page,
 {
 	if (!capc || order != capc->cc->order)
 		return false;
+
+#ifdef CONFIG_MADOKI
+	/* This path bypasses the normal movable handoff checks.  Keep a
+	 * direct-compaction request from silently capturing window supply.
+	 */
+	if (capc->cc->migratetype == MIGRATE_MOVABLE &&
+	    (madoki_hygiene_active() || madoki_cache_coherent_active()) &&
+	    madoki_managed_zone(capc->cc->zone)) {
+		struct madoki_zone *mz = &capc->cc->zone->immobile.madoki;
+		unsigned long flags;
+		bool inside;
+
+		spin_lock_irqsave(mz->lock, flags);
+		inside = madoki_movable_alloc_overlaps_window_locked(mz,
+							 page_to_pfn(page), order);
+		if (inside)
+			mz->window_compaction_capture_inside_blocked++;
+		spin_unlock_irqrestore(mz->lock, flags);
+		if (inside)
+			return false;
+	}
+#endif
 
 	/* Do not accidentally pollute CMA or isolated regions*/
 	if (is_migrate_cma(migratetype) ||
@@ -35459,6 +35491,25 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 	 * out_of_memory). Once filesystems are ready to handle allocation
 	 * failures more gracefully we should just bail out here.
 	 */
+
+	/*
+	 * All ordinary allocation and reclaim paths have failed.  Before
+	 * killing a task, allow one watermarked MOVABLE request to use the
+	 * protected window.  A completed inside handoff is counted separately
+	 * from an emergency bypass and remains visible to the experiment.
+	 */
+#ifdef CONFIG_MADOKI
+	if (ac->migratetype == MIGRATE_MOVABLE && ac->madoki_fix1 &&
+	    ac->madoki_fix1->strict && !ac->madoki_fix1->emergency) {
+		ac->madoki_fix1->oom_rescue = true;
+		page = get_page_from_freelist((gfp_mask | __GFP_HARDWALL) &
+					      ~__GFP_DIRECT_RECLAIM, order,
+					      ALLOC_WMARK_HIGH | ALLOC_CPUSET, ac);
+		if (page)
+			goto out;
+		ac->madoki_fix1->oom_rescue = false;
+	}
+#endif
 
 	/* Exhausted what can be done so it's blame time */
 	if (out_of_memory(&oc) ||

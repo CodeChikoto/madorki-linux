@@ -6759,6 +6759,10 @@ static void madoki_counters_show_zone(struct seq_file *m, pg_data_t *pgdat,
 		   mz->window_movable_alloc_no_outside_candidate);
 	seq_printf(m, "    window_movable_alloc_inside_emergency_allowed: %lu\n",
 		   mz->window_movable_alloc_inside_emergency_allowed);
+	seq_printf(m, "    window_compaction_capture_inside_blocked: %lu\n",
+		   mz->window_compaction_capture_inside_blocked);
+	seq_printf(m, "    window_movable_alloc_inside_oom_rescue: %lu\n",
+		   mz->window_movable_alloc_inside_oom_rescue);
 	seq_printf(m, "    window_movable_alloc_pcp_inside_blocked: %lu\n",
 		   mz->window_movable_alloc_pcp_inside_blocked);
 	seq_printf(m, "    window_movable_alloc_bulk_inside_blocked: %lu\n",
@@ -9694,6 +9698,8 @@ static const char *madoki_fix1_result_name(u32 result)
 		return "CLEAN_FAILURE";
 	case MADOKI_FIX1_RESULT_EMERGENCY_BYPASS:
 		return "EMERGENCY_BYPASS";
+	case MADOKI_FIX1_RESULT_OOM_RESCUE:
+		return "OOM_RESCUE";
 	default:
 		return "NONE";
 	}

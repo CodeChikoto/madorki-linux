@@ -200,6 +200,7 @@ enum madoki_fix1_request_result {
 	MADOKI_FIX1_RESULT_INSIDE_SUCCESS,
 	MADOKI_FIX1_RESULT_CLEAN_FAILURE,
 	MADOKI_FIX1_RESULT_EMERGENCY_BYPASS,
+	MADOKI_FIX1_RESULT_OOM_RESCUE,
 };
 
 struct madoki_fix1_request_summary {
@@ -4103,6 +4104,10 @@ struct madoki_zone {
 	/* #72B1: no outside-window replacement found within bounded search. */
 	unsigned long window_movable_alloc_inside_emergency_allowed;
 	/* #72B1: explicit emergency allows; remains zero by default. */
+	unsigned long window_compaction_capture_inside_blocked;
+	/* Reject a movable direct-compaction capture inside the window. */
+	unsigned long window_movable_alloc_inside_oom_rescue;
+	/* Completed in-window handoffs at the final pre-OOM rescue attempt. */
 	unsigned long window_movable_alloc_pcp_inside_blocked;
 	/* #72B1: PCP-pop in-window movable candidates rejected. */
 	unsigned long window_movable_alloc_bulk_inside_blocked;
