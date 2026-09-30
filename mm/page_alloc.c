@@ -33328,7 +33328,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 #ifdef CONFIG_MADOKI
 			madoki_cache_check_movable_handoff(zone, page, order,
 				start_migratetype, MADOKI_CACHE_CHECK_FALLBACK,
-				true);
+				madoki_fix1_strict_handoff(fix1));
 			madoki_note_movable_alloc_candidate(zone, page, order,
 							    start_migratetype,
 							    MADOKI_MOVABLE_ALLOC_FALLBACK);
@@ -33377,7 +33377,7 @@ __rmqueue_steal(struct zone *zone, int order, int start_migratetype,
 		if (page) {
 			madoki_cache_check_movable_handoff(zone, page, order,
 				start_migratetype, MADOKI_CACHE_CHECK_FALLBACK,
-				true);
+				madoki_fix1_strict_handoff(fix1));
 			madoki_note_movable_alloc_candidate(zone, page, order,
 							    start_migratetype,
 							    MADOKI_MOVABLE_ALLOC_FALLBACK);
