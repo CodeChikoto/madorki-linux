@@ -33022,7 +33022,14 @@ void __init zone_immobile_window_init(struct zone *zone)
 	win->hybrid_bitmap = NULL;
 	win->dynamic = false;
 #ifdef CONFIG_MADOKI
-	madoki_zone_state_init(zone);
+	{
+		unsigned long flags;
+
+		/* The reset helpers assert mz->lock; hold it during init too. */
+		spin_lock_irqsave(&win->lock, flags);
+		madoki_zone_state_init(zone);
+		spin_unlock_irqrestore(&win->lock, flags);
+	}
 #endif
 
 	if (!madoki_managed_zone(zone))

@@ -870,7 +870,13 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 {
 	struct page *pb_page = pfn_to_online_page(low_pfn);
 
-	if (pb_page && pageblock_is_hybrid_tracked(pb_page)) {
+	/*
+	 * Skipping hybrid blocks avoids futile compaction; explicit range
+	 * evacuation (alloc_contig_range, Madoki window maintenance) must
+	 * still migrate their movable pages.
+	 */
+	if (!cc->alloc_contig && pb_page &&
+	    pageblock_is_hybrid_tracked(pb_page)) {
 		cc->migrate_pfn = end_pfn;
 		return 0;
 	}
