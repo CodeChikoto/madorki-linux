@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Parse a Madoki #54 guest serial log into a JSON verdict.
+
+The verdict separates execution (guest completed, kernel clean) from the
+#54 checks (verify results, window resizing, placement counters, OOM).
+"""
+import json
+import re
+import sys
+
+
+def blocks(text):
+    out = {}
+    for m in re.finditer(r"=== BEGIN (\S+)\n(.*?)=== END", text, re.S):
+        out[m.group(1)] = m.group(2)
+    return out
+
+
+def kv(body):
+    d = {}
+    for line in body.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                d[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
+    return d
+
+
+def main(outdir):
+    text = open(f"{outdir}/serial.log", errors="replace").read()
+    b = blocks(text)
+    stats = {k[len("stats."):]: kv(v) for k, v in b.items() if k.startswith("stats.")}
+    verify = {}
+    for k, v in b.items():
+        if k.startswith("verify."):
+            m = re.search(r"result: (\w+)", v)
+            verify[k[len("verify."):]] = m.group(1) if m else "MISSING"
+    samples = []
+    for m in re.finditer(r"^SAMPLE t=(\d+) (.*)$", text, re.M):
+        s = {"t": int(m.group(1))}
+        for kvp in m.group(2).split():
+            if "=" in kvp:
+                key, val = kvp.split("=", 1)
+                try:
+                    s[key] = int(val)
+                except ValueError:
+                    pass
+        samples.append(s)
+    widths = [s["window_blocks"] for s in samples if "window_blocks" in s]
+    oom_body = b.get("oom", "")
+    final = b.get("final", "")
+    taint = re.search(r"taint=(\d+)", final)
+    vmstat = kv(b.get("vmstat", ""))
+    first = stats.get("base", {})
+    last = stats[list(stats)[-1]] if stats else {}
+
+    def delta(name):
+        return last.get(name, 0) - first.get(name, 0)
+
+    keys = ["v54.expand_sync", "v54.expand_async", "v54.expand_reject_cost",
+            "v54.expand_reject_type", "v54.shrink_slack", "v54.shrink_pressure",
+            "v54.ki_hit", "v54.ki_miss", "v54.ki_degraded", "v54.ki_inconsistent",
+            "v54.loans", "v54.loan_pages", "v54.unmov_in_pages",
+            "v54.unmov_out_pages", "v54.unmov_other_zone_pages",
+            "v54.reclaimable_in_pages", "v54.movable_in_loan",
+            "v54.movable_in_emergency", "v54.movable_in_other",
+            "v54.merge_barrier", "v54.straddle_split",
+            "v54.steal_block_refused", "v54.highatomic_refused",
+            "v54.capture_refused", "v54.compaction_target_refused",
+            "v54.retype_violation", "v54.mirror_drift",
+            "v54.evac_pages_before", "v54.evac_pages_after"]
+    unmov_in = delta("v54.unmov_in_pages")
+    unmov_out = delta("v54.unmov_out_pages")
+    verdict = {
+        "outdir": outdir,
+        "completed": "=== GUEST COMPLETE" in text,
+        "taint": int(taint.group(1)) if taint else None,
+        "oom_kill": vmstat.get("oom_kill"),
+        "oom_lines": [l for l in oom_body.splitlines() if l.strip()][:20],
+        "verify": verify,
+        # INACTIVE is expected while the profile is deliberately off (t6)
+        "verify_all_pass": bool(verify) and all(v in ("PASS", "INACTIVE")
+                                                for v in verify.values()) and
+            "PASS" in verify.values(),
+        "verify_failed": sorted(k for k, v in verify.items()
+                                if v not in ("PASS", "INACTIVE")),
+        "window_blocks": {
+            "base": first.get("window_blocks"),
+            "min": min(widths) if widths else None,
+            "max": max(widths) if widths else None,
+            "end": last.get("window_blocks"),
+            "distinct": len(set(widths)),
+        },
+        "delta": {k: delta(k) for k in keys},
+        "unmovable_in_window_fraction":
+            round(unmov_in / (unmov_in + unmov_out), 4) if unmov_in + unmov_out else None,
+        "phases": {k: {"window_blocks": v.get("window_blocks"),
+                       "nr_free": v.get("v54.nr_free"),
+                       "nr_ext": v.get("v54.nr_ext")} for k, v in stats.items()},
+        "churn_rc": [int(x) for x in re.findall(r"^churn_rc=(\d+)", text, re.M)],
+        "pressure_rc": [int(x) for x in re.findall(r"^pressure_rc=(\d+)", text, re.M)],
+        "pressure_done": "PRESSURE done" in text,
+        "oom_invocations": len(re.findall(r"invoked oom-killer", oom_body)),
+        "alloc_failures": len(re.findall(r"page allocation failure", oom_body)),
+        "kernel_warnings": len(re.findall(r"BUG:|WARNING:|circular locking|inconsistent lock state|Bad page", oom_body)),
+        "samples": len(samples),
+        "workload": re.findall(r"^(?:FILL|CHURN|PRESSURE) .*$", text, re.M)[-6:],
+    }
+    json.dump(verdict, sys.stdout, indent=1)
+    print()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

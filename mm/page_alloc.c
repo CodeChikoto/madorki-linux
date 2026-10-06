@@ -1775,11 +1775,28 @@ struct madoki_fix1_request_ctx {
 
 #include "madoki_causal.inc"
 
+/* Madoki #54 hooks; defined in madoki_v54.inc. */
+static bool madoki_v54_is_active(void);
+static inline bool madoki_v54_emergency(gfp_t gfp_mask,
+					unsigned int alloc_flags);
+static void madoki_v54_note_add(struct zone *zone, struct page *page,
+				unsigned int order, int migratetype);
+static void madoki_v54_note_del(struct zone *zone, struct page *page,
+				unsigned int order, int migratetype);
+static void madoki_v54_note_move(struct zone *zone, struct page *page,
+				 unsigned int order, int old_mt, int new_mt);
+static bool madoki_v54_merge_barrier(struct zone *zone, unsigned long pfn,
+				     unsigned long buddy_pfn);
+static void madoki_v54_note_retype(struct page *page, int new_mt);
+static bool madoki_v54_refuse_capture(struct zone *zone, int migratetype);
+
 static atomic64_t madoki_fix1_next_cookie = ATOMIC64_INIT(0);
 
 static bool madoki_fix1_emergency_context(gfp_t gfp_mask,
 						 unsigned int alloc_flags)
 {
+	if (madoki_v54_is_active())
+		return madoki_v54_emergency(gfp_mask, alloc_flags);
 	return (gfp_mask & __GFP_NOFAIL) ||
 	       !(gfp_mask & __GFP_DIRECT_RECLAIM) ||
 	       (alloc_flags & (ALLOC_NO_WATERMARKS | ALLOC_HIGHATOMIC |
@@ -13207,6 +13224,7 @@ void set_pageblock_migratetype(struct page *page, int migratetype)
 #ifdef CONFIG_MADOKI
 	madoki_note_pageblock_migratetype_set(page, old_migratetype,
 					      migratetype);
+	madoki_v54_note_retype(page, migratetype);
 #endif
 }
 
@@ -14447,6 +14465,9 @@ compaction_capture(struct capture_control *capc, struct page *page,
 		return false;
 
 #ifdef CONFIG_MADOKI
+	if (madoki_v54_refuse_capture(capc->cc->zone, capc->cc->migratetype))
+		return false;
+
 	/* This path bypasses the normal movable handoff checks.  Keep a
 	 * direct-compaction request from silently capturing window supply.
 	 */
@@ -14535,6 +14556,9 @@ static inline void __add_to_free_list(struct page *page, struct zone *zone,
 	else
 		list_add(&page->buddy_list, &area->free_list[migratetype]);
 	area->nr_free++;
+#ifdef CONFIG_MADOKI
+	madoki_v54_note_add(zone, page, order, migratetype);
+#endif
 }
 
 /*
@@ -14556,6 +14580,9 @@ static inline void move_to_free_list(struct page *page, struct zone *zone,
 
 	account_freepages(zone, -(1 << order), old_mt);
 	account_freepages(zone, 1 << order, new_mt);
+#ifdef CONFIG_MADOKI
+	madoki_v54_note_move(zone, page, order, old_mt, new_mt);
+#endif
 }
 
 static inline void __del_page_from_free_list(struct page *page, struct zone *zone,
@@ -14573,6 +14600,9 @@ static inline void __del_page_from_free_list(struct page *page, struct zone *zon
 	__ClearPageBuddy(page);
 	set_page_private(page, 0);
 	zone->free_area[order].nr_free--;
+#ifdef CONFIG_MADOKI
+	madoki_v54_note_del(zone, page, order, migratetype);
+#endif
 }
 
 static inline void del_page_from_free_list(struct page *page, struct zone *zone,
@@ -14705,6 +14735,10 @@ static inline void __free_one_page(struct page *page,
 			goto done_merging;
 
 		if (unlikely(order >= pageblock_order)) {
+#ifdef CONFIG_MADOKI
+			if (madoki_v54_merge_barrier(zone, pfn, buddy_pfn))
+				goto done_merging;
+#endif
 			/*
 			 * We want to prevent merge between freepages on pageblock
 			 * without fallbacks and normal pageblock. Without this,
@@ -15944,6 +15978,8 @@ static int move_freepages_block(struct zone *zone, struct page *page,
 	return __move_freepages_block(zone, start_pfn, old_mt, new_mt);
 }
 
+#include "madoki_v54.inc"
+
 #ifdef CONFIG_MEMORY_ISOLATION
 /* Look for a buddy that straddles start_pfn */
 static unsigned long find_large_buddy(unsigned long start_pfn)
@@ -16137,6 +16173,11 @@ try_to_steal_block(struct zone *zone, struct page *page,
 	 */
 	if (is_migrate_highatomic(block_type))
 		return NULL;
+#ifdef CONFIG_MADOKI
+	if (start_type != MIGRATE_UNMOVABLE &&
+	    madoki_v54_refuse_steal(zone, page))
+		return NULL;
+#endif
 
 	/* Take ownership for orders >= pageblock_order */
 	if (current_order >= pageblock_order) {
@@ -32986,6 +33027,10 @@ static void reserve_highatomic_pageblock(struct page *page, int order,
 	/* Recheck the nr_reserved_highatomic limit under the lock */
 	if (zone->nr_reserved_highatomic >= max_managed)
 		goto out_unlock;
+#ifdef CONFIG_MADOKI
+	if (madoki_v54_refuse_highatomic(zone, page))
+		goto out_unlock;
+#endif
 
 	/* Yoink! */
 	mt = get_pageblock_migratetype(page);
@@ -33595,6 +33640,13 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 	 */
 	switch (*mode) {
 	case RMQUEUE_NORMAL:
+#ifdef CONFIG_MADOKI
+		if (migratetype == MIGRATE_UNMOVABLE) {
+			page = madoki_v54_rmqueue_unmovable(zone, order);
+			if (page)
+				return page;
+		}
+#endif
 		page = __rmqueue_smallest(zone, order, migratetype,
 					 madoki_allow_pre_fallback_evac,
 					 madoki_after_evac_fail,
@@ -34926,6 +34978,8 @@ out:
 	madoki_note_rmqueue_movable_pressure(zone, page, order, gfp_flags,
 					     alloc_flags, migratetype,
 					     madoki_attr_path);
+	madoki_v54_note_placement(zone, page, order, migratetype, fix1);
+	madoki_v54_kick();
 #endif
 
 	VM_BUG_ON_PAGE(page && bad_range(zone, page), page);
@@ -34948,6 +35002,10 @@ static inline long __zone_watermark_unusable_free(struct zone *z,
 	/* If allocation can't use CMA areas don't use free CMA pages */
 	if (!(alloc_flags & ALLOC_CMA))
 		unusable_free += zone_page_state(z, NR_FREE_CMA_PAGES);
+#endif
+#ifdef CONFIG_MADOKI
+	/* Movable requests cannot use free pages inside the Madoki window */
+	unusable_free += madoki_v54_unusable_free(z, alloc_flags);
 #endif
 
 	return unusable_free;
@@ -35163,6 +35221,9 @@ static inline unsigned int gfp_to_alloc_flags_cma(gfp_t gfp_mask,
 #ifdef CONFIG_CMA
 	if (gfp_migratetype(gfp_mask) == MIGRATE_MOVABLE)
 		alloc_flags |= ALLOC_CMA;
+#endif
+#ifdef CONFIG_MADOKI
+	alloc_flags |= madoki_v54_alloc_flags(gfp_mask);
 #endif
 	return alloc_flags;
 }
@@ -35428,6 +35489,15 @@ __alloc_pages_cpuset_fallback(gfp_t gfp_mask, unsigned int order,
 	return page;
 }
 
+static inline unsigned int madoki_oom_alloc_flags(gfp_t gfp_mask)
+{
+#ifdef CONFIG_MADOKI
+	return madoki_v54_alloc_flags(gfp_mask);
+#else
+	return 0;
+#endif
+}
+
 static inline struct page *
 __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 	const struct alloc_context *ac, unsigned long *did_some_progress)
@@ -35462,11 +35532,19 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 	 */
 	page = get_page_from_freelist((gfp_mask | __GFP_HARDWALL) &
 				      ~__GFP_DIRECT_RECLAIM, order,
-				      ALLOC_WMARK_HIGH|ALLOC_CPUSET, ac);
+				      ALLOC_WMARK_HIGH|ALLOC_CPUSET |
+				      madoki_oom_alloc_flags(gfp_mask), ac);
 	if (page)
 		goto out;
 	if (madoki_fix1_request_must_fail(ac, 11))
 		goto out;
+#ifdef CONFIG_MADOKI
+	/* Before any OOM bail-out or kill, lend free window pages. */
+	page = madoki_v54_try_loan(gfp_mask | __GFP_HARDWALL, order,
+				   ALLOC_CPUSET, ac);
+	if (page)
+		goto out;
+#endif
 
 	/* Coredumps can quickly deplete all memory reserves */
 	if (current->flags & PF_DUMPCORE)
@@ -35506,7 +35584,8 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 	 * from an emergency bypass and remains visible to the experiment.
 	 */
 #ifdef CONFIG_MADOKI
-	if (ac->migratetype == MIGRATE_MOVABLE && ac->madoki_fix1 &&
+	if (!madoki_v54_is_active() &&
+	    ac->migratetype == MIGRATE_MOVABLE && ac->madoki_fix1 &&
 	    ac->madoki_fix1->strict && !ac->madoki_fix1->emergency) {
 		ac->madoki_fix1->oom_rescue = true;
 		page = get_page_from_freelist((gfp_mask | __GFP_HARDWALL) &
@@ -36232,6 +36311,9 @@ restart:
 retry:
 	if (madoki_fix1_request_must_fail(ac, 15))
 		return NULL;
+#ifdef CONFIG_MADOKI
+	madoki_v54_note_slowpath(ac);
+#endif
 	/*
 	 * Deal with possible cpuset update races or zonelist updates to avoid
 	 * infinite retries.
@@ -36357,6 +36439,11 @@ nopage:
 	if (check_retry_cpuset(cpuset_mems_cookie, ac) ||
 	    check_retry_zonelist(zonelist_iter_cookie))
 		goto restart;
+#ifdef CONFIG_MADOKI
+	page = madoki_v54_try_loan(gfp_mask, order, alloc_flags, ac);
+	if (page)
+		goto got_pg;
+#endif
 
 	/*
 	 * Make sure that __GFP_NOFAIL request doesn't leak out and make sure

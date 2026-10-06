@@ -68,6 +68,23 @@ static inline bool madoki_managed_zone(struct zone *zone)
 	return zone && zone_to_nid(zone) == 0 && zone_idx(zone) == ZONE_NORMAL;
 }
 
+#ifdef CONFIG_MADOKI
+bool madoki_v54_pfn_in_window(struct zone *zone, unsigned long pfn);
+bool madoki_v54_compaction_target_refused(struct zone *zone,
+					  unsigned long pfn);
+#else
+static inline bool madoki_v54_pfn_in_window(struct zone *zone,
+					    unsigned long pfn)
+{
+	return false;
+}
+static inline bool madoki_v54_compaction_target_refused(struct zone *zone,
+							unsigned long pfn)
+{
+	return false;
+}
+#endif
+
 enum madoki_pageblock_state {
 	MADOKI_PAGEBLOCK_UNCLASSIFIED,
 	MADOKI_PAGEBLOCK_MOVABLE_CLEAN,
@@ -2060,6 +2077,7 @@ unsigned int reclaim_clean_pages_from_list(struct zone *zone,
 #define ALLOC_NOFRAGMENT	  0x0
 #endif
 #define ALLOC_HIGHATOMIC	0x200 /* Allows access to MIGRATE_HIGHATOMIC */
+#define ALLOC_MADOKI		0x400 /* may use free pages in the Madoki window */
 #define ALLOC_KSWAPD		0x800 /* allow waking of kswapd, __GFP_KSWAPD_RECLAIM set */
 
 /* Flags that allow allocations below the min watermark. */

@@ -1427,6 +1427,10 @@ static bool suitable_migration_source(struct compact_control *cc,
 static bool suitable_migration_target(struct compact_control *cc,
 							struct page *page)
 {
+	/* Never migrate movable pages into the Madoki window */
+	if (madoki_v54_compaction_target_refused(cc->zone, page_to_pfn(page)))
+		return false;
+
 	/* If the page is a large free page, then disallow migration */
 	if (PageBuddy(page)) {
 		int order = cc->order > 0 ? cc->order : pageblock_order;
@@ -1611,6 +1615,8 @@ static void fast_isolate_freepages(struct compact_control *cc)
 			order_scanned++;
 			nr_scanned++;
 			pfn = page_to_pfn(freepage);
+			if (madoki_v54_compaction_target_refused(cc->zone, pfn))
+				continue;
 
 			if (pfn >= highest)
 				highest = max(pageblock_start_pfn(pfn),
