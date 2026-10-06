@@ -96,6 +96,7 @@ t1)
 	sleep 8
 	block stats.filled stats
 	block verify.filled verify
+	block attr.filled cat $d/window_attr
 	if test -w $d/evac_probe; then
 		ws=$(awk '/^v54.win_start /{print $2}' $d/stats)
 		we=$(awk '/^v54.win_end /{print $2}' $d/stats)
@@ -109,6 +110,7 @@ t1)
 	echo "=== END"
 	block stats.churned stats
 	block verify.churned verify
+	block attr.churned cat $d/window_attr
 	sleep 15
 	block stats.released stats
 	block verify.released verify
@@ -122,6 +124,7 @@ t1)
 	sleep 10
 	block stats.unfilled stats
 	block verify.unfilled verify
+	block attr.unfilled cat $d/window_attr
 	;;
 t5)
 	# unmovable churn fills (and grows) the window, then frees it; the

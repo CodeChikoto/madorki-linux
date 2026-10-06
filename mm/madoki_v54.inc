@@ -34,6 +34,7 @@
 #ifdef CONFIG_MADOKI
 
 #include <linux/debugfs.h>
+#include <linux/page_owner.h>
 #include <linux/rbtree_augmented.h>
 #include <linux/seq_file.h>
 #include <linux/workqueue.h>
@@ -110,6 +111,7 @@ static struct {
 	atomic_long_t unmov_in_pages, unmov_out_pages, unmov_other_zone_pages;
 	atomic_long_t movable_in_loan, movable_in_emergency, movable_in_other;
 	atomic_long_t reclaimable_in_pages, compaction_target_refused;
+	atomic_long_t movable_in_soft;
 	unsigned long merge_barrier, straddle_split;
 	unsigned long steal_block_refused, highatomic_refused;
 	unsigned long capture_refused;
@@ -134,6 +136,32 @@ static DEFINE_MUTEX(madoki_v54_profile_mutex);
 static bool madoki_v54_is_active(void)
 {
 	return READ_ONCE(v54.active);
+}
+
+/* Free window memory kept for unmovable demand even under pressure. */
+static unsigned long madoki_v54_reserve(void)
+{
+	return ((unsigned long)READ_ONCE(madoki_v54_slack_low) <<
+		pageblock_order) + READ_ONCE(v54.demand_peak);
+}
+
+/*
+ * Soft isolation: once the outside drops below its low watermark, the
+ * window's free memory above the reserve is usable by movable requests
+ * (counted).  The window stays closed while the outside can cope.
+ */
+static bool madoki_v54_soft_open(void)
+{
+	struct zone *zone = v54.zone;
+	long nr_free, outside;
+
+	if (!READ_ONCE(v54.active))
+		return false;
+	nr_free = READ_ONCE(v54.nr_free);
+	if (nr_free <= (long)madoki_v54_reserve())
+		return false;
+	outside = zone_page_state(zone, NR_FREE_PAGES) - nr_free;
+	return outside < (long)low_wmark_pages(zone);
 }
 
 static inline bool madoki_v54_tracking(struct zone *zone)
@@ -976,6 +1004,8 @@ static void madoki_v54_note_placement(struct zone *zone, struct page *page,
 	} else if (inside) {
 		if (fix1 && fix1->oom_rescue)
 			atomic_long_add(nr, &v54.movable_in_loan);
+		else if (!fix1 || fix1->v54_soft)
+			atomic_long_add(nr, &v54.movable_in_soft);
 		else if (fix1 && fix1->emergency_bypass)
 			atomic_long_add(nr, &v54.movable_in_emergency);
 		else
@@ -1043,10 +1073,15 @@ static inline unsigned int madoki_v54_alloc_flags(gfp_t gfp_mask)
 static inline long madoki_v54_unusable_free(struct zone *z,
 					    unsigned int alloc_flags)
 {
+	unsigned long nr_free;
+
 	if (alloc_flags & (ALLOC_MADOKI | ALLOC_OOM | ALLOC_NO_WATERMARKS) ||
 	    !madoki_v54_tracking(z))
 		return 0;
-	return READ_ONCE(v54.nr_free);
+	nr_free = READ_ONCE(v54.nr_free);
+	if (madoki_v54_soft_open())
+		return min(nr_free, madoki_v54_reserve());
+	return nr_free;
 }
 
 /*
@@ -1073,7 +1108,6 @@ static struct page *madoki_v54_try_loan(gfp_t gfp_mask, unsigned int order,
 	if (page) {
 		atomic_long_inc(&v54.loans);
 		atomic_long_add(1UL << order, &v54.loan_pages);
-		set_bit(MADOKI_V54_KICK_MISS, &v54.kick);
 	} else {
 		fix1->oom_rescue = false;
 		atomic_long_inc(&v54.loan_fail);
@@ -1100,8 +1134,13 @@ static bool madoki_v54_pressure(struct zone *zone)
 	return outside < (long)high_wmark_pages(zone);
 }
 
-static void madoki_v54_evacuate(struct zone *zone, unsigned long start,
-				unsigned long end)
+/*
+ * Migrate the movable pages of [start, end) out of the window.  Targets
+ * come from the normal movable path (never the window) without direct
+ * reclaim: maintenance only uses memory that is already free.
+ */
+static int madoki_v54_migrate_range(struct zone *zone, unsigned long start,
+				    unsigned long end)
 {
 	struct compact_control cc = {
 		.nr_migratepages = 0,
@@ -1113,12 +1152,51 @@ static void madoki_v54_evacuate(struct zone *zone, unsigned long start,
 		.gfp_mask = GFP_KERNEL | __GFP_NOWARN,
 		.alloc_contig = true,
 	};
-
-	int ret;
+	struct migration_target_control mtc = {
+		.nid = zone_to_nid(zone),
+		.gfp_mask = (GFP_HIGHUSER_MOVABLE & ~__GFP_DIRECT_RECLAIM) |
+			    __GFP_NOWARN,
+		.reason = MR_COMPACTION,
+	};
+	unsigned long pfn = start;
+	int ret = 0, tries = 0;
 
 	INIT_LIST_HEAD(&cc.migratepages);
+	lru_cache_disable();
+	while (pfn < end || !list_empty(&cc.migratepages)) {
+		if (fatal_signal_pending(current)) {
+			ret = -EINTR;
+			break;
+		}
+		if (list_empty(&cc.migratepages)) {
+			cc.nr_migratepages = 0;
+			ret = isolate_migratepages_range(&cc, pfn, end);
+			if (ret && ret != -EAGAIN)
+				break;
+			pfn = cc.migrate_pfn;
+			tries = 0;
+		} else if (++tries == 3) {
+			ret = -EBUSY;
+			break;
+		}
+		ret = migrate_pages(&cc.migratepages, alloc_migration_target,
+				    NULL, (unsigned long)&mtc, cc.mode,
+				    MR_COMPACTION, NULL);
+		if (ret == -ENOMEM)
+			break;
+	}
+	lru_cache_enable();
+	putback_movable_pages(&cc.migratepages);
+	return ret;
+}
+
+static void madoki_v54_evacuate(struct zone *zone, unsigned long start,
+				unsigned long end)
+{
+	int ret;
+
 	v54.evac_calls++;
-	ret = __alloc_contig_migrate_range(&cc, start, end, MIGRATE_MOVABLE);
+	ret = madoki_v54_migrate_range(zone, start, end);
 	/*
 	 * Migrated-out source pages are freed to per-CPU lists first; drain
 	 * them so they reach the window's free lists and nr_free counts them
@@ -1250,7 +1328,7 @@ static bool madoki_v54_try_shrink(struct zone *zone, bool pressure)
 	return done;
 }
 
-static bool madoki_v54_try_grow(struct zone *zone)
+static bool madoki_v54_try_grow(struct zone *zone, bool pressure)
 {
 	unsigned long cand[2], pick = 0, flags, gen;
 	struct madoki_v54_blkscan b[2];
@@ -1278,7 +1356,7 @@ static bool madoki_v54_try_grow(struct zone *zone)
 			continue;
 		}
 		madoki_v54_scan_block(cand[i], &b[i]);
-		if (b[i].movable > madoki_v54_evac_budget) {
+		if (b[i].movable > (pressure ? 0 : madoki_v54_evac_budget)) {
 			v54.expand_reject_cost++;
 			b[i].movable = ULONG_MAX;
 			continue;
@@ -1412,13 +1490,15 @@ static void madoki_v54_workfn(struct work_struct *work)
 	for (i = 0; i < MADOKI_V54_MAX_GROW_PER_TICK; i++) {
 		if (READ_ONCE(v54.nr_free) >= low)
 			break;
-		if (!madoki_v54_try_grow(zone))
+		if (!madoki_v54_try_grow(zone, pressure))
 			break;
 	}
 	if (i == MADOKI_V54_MAX_GROW_PER_TICK && READ_ONCE(v54.nr_free) < low)
 		set_bit(MADOKI_V54_KICK_MISS, &v54.kick);	/* continue now */
-	madoki_v54_purify(zone);
-	if (test_bit(MADOKI_V54_KICK_MISS, &v54.kick))
+	if (!pressure)
+		madoki_v54_purify(zone);
+	/* Re-run at once only if growth succeeded but is still short. */
+	if (i > 0 && test_bit(MADOKI_V54_KICK_MISS, &v54.kick))
 		delay = 0;
 rearm:
 	if (READ_ONCE(v54.active))
@@ -1695,6 +1775,9 @@ static int madoki_v54_stats_show(struct seq_file *m, void *v)
 	A(movable_in_loan);
 	A(movable_in_emergency);
 	A(movable_in_other);
+	A(movable_in_soft);
+	seq_printf(m, "soft_open %d\n", madoki_v54_soft_open());
+	seq_printf(m, "reserve %lu\n", madoki_v54_reserve());
 	P(v54.merge_barrier);
 	P(v54.straddle_split);
 	P(v54.steal_block_refused);
@@ -1881,6 +1964,67 @@ static int madoki_v54_blocks_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(madoki_v54_blocks);
 
+/*
+ * Attribution of in-window pages with movable-looking content (LRU,
+ * hugetlb, movable_ops) by the gfp they were allocated with (page_owner):
+ *   gfp_movable  -- a movable allocation inside the window (a leak unless
+ *                   counted as soft-open, loan or emergency, or absorbed
+ *                   when the window grew and not yet evacuated);
+ *   gfp_other    -- allocated as unmovable/reclaimable but LRU-backed,
+ *                   e.g. block-device page cache (GFP_USER): legitimate;
+ *   unknown      -- no page_owner record (page_owner off or pre-boot).
+ * Also counts all allocated pages by gfp migratetype.
+ */
+static int madoki_v54_window_attr_show(struct seq_file *m, void *v)
+{
+	unsigned long pfn, end, mov_content[3] = {}, by_mt[MIGRATE_PCPTYPES + 1] = {};
+
+	if (!v54.zone || !READ_ONCE(v54.active))
+		return 0;
+	pfn = READ_ONCE(v54.win_start);
+	end = READ_ONCE(v54.win_end);
+	for (; pfn < end; pfn++) {
+		struct page *page = pfn_to_page(pfn), *head;
+		bool movable_content;
+		gfp_t gfp;
+		int mt;
+
+		if (PageBuddy(page)) {
+			unsigned int order = buddy_order_unsafe(page);
+
+			if (order <= MAX_PAGE_ORDER)
+				pfn += (1UL << order) - 1;
+			continue;
+		}
+		head = compound_head(page);
+		if (!page_ref_count(head) || PageReserved(page))
+			continue;
+		movable_content = !PageSlab(head) && !PageTable(page) &&
+				  (PageLRU(head) || PageHuge(head) ||
+				   __PageMovable(head));
+		if (!page_owner_gfp(head, &gfp)) {
+			by_mt[MIGRATE_PCPTYPES]++;
+			if (movable_content)
+				mov_content[2]++;
+			continue;
+		}
+		mt = gfp_migratetype(gfp);
+		by_mt[mt < MIGRATE_PCPTYPES ? mt : MIGRATE_PCPTYPES]++;
+		if (movable_content)
+			mov_content[mt == MIGRATE_MOVABLE ? 0 : 1]++;
+		if (!(pfn & 1023))
+			cond_resched();
+	}
+	seq_printf(m, "window %lu-%lu\n", READ_ONCE(v54.win_start), end);
+	seq_printf(m, "alloc_gfp_unmovable %lu\nalloc_gfp_movable %lu\nalloc_gfp_reclaimable %lu\nalloc_gfp_unknown %lu\n",
+		   by_mt[MIGRATE_UNMOVABLE], by_mt[MIGRATE_MOVABLE],
+		   by_mt[MIGRATE_RECLAIMABLE], by_mt[MIGRATE_PCPTYPES]);
+	seq_printf(m, "movable_content_gfp_movable %lu\nmovable_content_gfp_other %lu\nmovable_content_unknown %lu\n",
+		   mov_content[0], mov_content[1], mov_content[2]);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(madoki_v54_window_attr);
+
 static int __init madoki_v54_debugfs_init(void)
 {
 	struct dentry *d = debugfs_create_dir("madoki_v54", NULL);
@@ -1895,6 +2039,8 @@ static int __init madoki_v54_debugfs_init(void)
 	debugfs_create_file("verify", 0400, d, NULL, &madoki_v54_verify_fops);
 	debugfs_create_file("extents", 0400, d, NULL, &madoki_v54_extents_fops);
 	debugfs_create_file("blocks", 0400, d, NULL, &madoki_v54_blocks_fops);
+	debugfs_create_file("window_attr", 0400, d, NULL,
+			    &madoki_v54_window_attr_fops);
 	debugfs_create_u32("seed_pageblocks", 0600, d,
 			   &madoki_v54_seed_pageblocks);
 	debugfs_create_u32("evac_budget", 0600, d, &madoki_v54_evac_budget);

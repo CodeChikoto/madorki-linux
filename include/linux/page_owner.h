@@ -16,6 +16,7 @@ extern void __split_page_owner(struct page *page, int old_order,
 extern void __folio_copy_owner(struct folio *newfolio, struct folio *old);
 extern void __set_page_owner_migrate_reason(struct page *page, int reason);
 extern void __dump_page_owner(const struct page *page);
+extern bool page_owner_gfp(struct page *page, gfp_t *gfp);
 
 static inline void reset_page_owner(struct page *page, unsigned short order)
 {
@@ -71,6 +72,10 @@ static inline void set_page_owner_migrate_reason(struct page *page, int reason)
 }
 static inline void dump_page_owner(const struct page *page)
 {
+}
+static inline bool page_owner_gfp(struct page *page, gfp_t *gfp)
+{
+	return false;
 }
 #endif /* CONFIG_PAGE_OWNER */
 #endif /* __LINUX_PAGE_OWNER_H */

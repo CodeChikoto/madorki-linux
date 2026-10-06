@@ -411,6 +411,29 @@ void __folio_copy_owner(struct folio *newfolio, struct folio *old)
 }
 
 /*
+ * Allocation gfp mask recorded for an allocated page's owning allocation,
+ * or false when page_owner is off or the page is not marked allocated.
+ * Racy by nature; for diagnostics only.
+ */
+bool page_owner_gfp(struct page *page, gfp_t *gfp)
+{
+	struct page_ext *page_ext;
+	bool found = false;
+
+	if (!static_branch_unlikely(&page_owner_inited))
+		return false;
+	page_ext = page_ext_get(page);
+	if (!page_ext)
+		return false;
+	if (test_bit(PAGE_EXT_OWNER_ALLOCATED, &page_ext->flags)) {
+		*gfp = get_page_owner(page_ext)->gfp_mask;
+		found = true;
+	}
+	page_ext_put(page_ext);
+	return found;
+}
+
+/*
  * Looking for memcg information and print it out
  */
 static inline int print_page_owner_memcg(char *kbuf, size_t count, int ret,

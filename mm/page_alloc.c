@@ -1771,12 +1771,14 @@ struct madoki_fix1_request_ctx {
 	bool emergency_bypass;
 	bool oom_rescue;
 	bool progress_shrink_requested;
+	bool v54_soft;			/* entered the window while soft-open */
 };
 
 #include "madoki_causal.inc"
 
 /* Madoki #54 hooks; defined in madoki_v54.inc. */
 static bool madoki_v54_is_active(void);
+static bool madoki_v54_soft_open(void);
 static inline bool madoki_v54_emergency(gfp_t gfp_mask,
 					unsigned int alloc_flags);
 static void madoki_v54_note_add(struct zone *zone, struct page *page,
@@ -2074,6 +2076,12 @@ static bool madoki_fix1_allow_inside(
 	struct madoki_zone *mz;
 	unsigned long flags;
 
+	/* #54 soft isolation: under outside pressure, spare window memory */
+	if (madoki_v54_soft_open()) {
+		if (ctx)
+			ctx->v54_soft = true;
+		return true;
+	}
 	if (!ctx || !ctx->active || !ctx->strict)
 		return false;
 	if (ctx->oom_rescue)
