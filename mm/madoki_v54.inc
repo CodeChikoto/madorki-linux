@@ -97,6 +97,7 @@ static struct {
 
 	/* statistics */
 	unsigned long ki_hit, ki_hit_pages, ki_miss, ki_max_walk, ki_edge_avoid;
+	unsigned long soft_ki_hit, soft_ki_pages;
 	unsigned long ki_miss_order[NR_PAGE_ORDERS];
 	unsigned long oracle_tick, oracle_checks, oracle_mismatch;
 	unsigned long ki_degraded, ki_rebuilds, ki_inconsistent;
@@ -178,6 +179,46 @@ static inline bool madoki_v54_in_window(unsigned long pfn)
 bool madoki_v54_pfn_in_window(struct zone *zone, unsigned long pfn)
 {
 	return madoki_v54_tracking(zone) && madoki_v54_in_window(pfn);
+}
+
+/*
+ * Lockless window tests for the legacy exclusion paths.  The bounds only
+ * change under zone->lock (WRITE_ONCE); a racing reader sees the old or
+ * the new window, which the exclusion tolerates (placement accounting
+ * still counts any page that lands inside).  Returns false when #54 is
+ * not tracking this zone, so callers fall back to the locked mirror.
+ */
+static bool madoki_v54_range_overlaps(struct zone *zone, unsigned long pfn,
+				      unsigned int order, bool *inside)
+{
+	if (!madoki_v54_tracking(zone))
+		return false;
+	*inside = pfn + (1UL << order) > READ_ONCE(v54.win_start) &&
+		  pfn < READ_ONCE(v54.win_end);
+	return true;
+}
+
+static bool madoki_v54_bind_window(struct madoki_fix1_request_ctx *ctx,
+				   struct zone *zone,
+				   unsigned long *window_pages)
+{
+	struct madoki_zone *mz = &zone->immobile.madoki;
+	unsigned long start, end;
+
+	if (!madoki_v54_tracking(zone))
+		return false;
+	start = READ_ONCE(v54.win_start);
+	end = READ_ONCE(v54.win_end);
+	if (end > start) {
+		ctx->window_left_start = (start - mz->base_pfn) >> pageblock_order;
+		ctx->window_right_start = ((end - mz->base_pfn) >>
+					   pageblock_order) - 1;
+		*window_pages = end - start;
+		if (ctx->causal_target)
+			ctx->causal_sample_valid = true;
+	}
+	ctx->window_generation_start = READ_ONCE(v54.gen);
+	return true;
 }
 
 /* Compaction must not pick migration targets inside the window. */
@@ -912,8 +953,6 @@ static struct page *madoki_v54_ki_alloc(struct zone *zone, unsigned int order)
 	}
 	page_del_and_expand(zone, best, order, best_order,
 			    get_pageblock_migratetype(best));
-	v54.ki_hit++;
-	v54.ki_hit_pages += 1UL << order;
 	return best;
 }
 
@@ -966,18 +1005,44 @@ static struct page *madoki_v54_rmqueue_unmovable(struct zone *zone,
 		return NULL;
 	}
 	page = madoki_v54_ki_alloc(zone, order);
-	if (page)
-		return page;
-	if (madoki_v54_sync_grow_locked(zone)) {
+	if (!page && madoki_v54_sync_grow_locked(zone))
 		page = madoki_v54_ki_alloc(zone, order);
-		if (page)
-			return page;
+	if (page) {
+		v54.ki_hit++;
+		v54.ki_hit_pages += 1UL << order;
+		return page;
 	}
 	v54.ki_miss++;
 	v54.ki_miss_order[order]++;
 	atomic_long_add(1UL << order, &v54.miss_pages);
 	set_bit(MADOKI_V54_KICK_MISS, &v54.kick);
 	return NULL;
+}
+
+/*
+ * Soft-open movable requests take spare window memory straight from Ki
+ * once the MOVABLE lists are empty.  Freed, these pages return to the
+ * window's (UNMOVABLE-typed) lists, so without this every such request
+ * would scan the claim/steal fallbacks.  Small orders only: THP never
+ * enters the window.  zone->lock held.
+ */
+static struct page *madoki_v54_rmqueue_soft(struct zone *zone,
+					    unsigned int order,
+					    struct madoki_fix1_request_ctx *fix1)
+{
+	struct page *page;
+
+	if (!madoki_v54_tracking(zone) || order > PAGE_ALLOC_COSTLY_ORDER ||
+	    !v54.ki_valid || !madoki_v54_soft_open())
+		return NULL;
+	page = madoki_v54_ki_alloc(zone, order);
+	if (page) {
+		v54.soft_ki_hit++;
+		v54.soft_ki_pages += 1UL << order;
+		if (fix1)
+			fix1->v54_soft = true;
+	}
+	return page;
 }
 
 /* Placement accounting after rmqueue(); covers PCP and buddy sources. */
@@ -1741,6 +1806,8 @@ static int madoki_v54_stats_show(struct seq_file *m, void *v)
 	P(v54.pool_free);
 	P(v54.ki_hit);
 	P(v54.ki_hit_pages);
+	P(v54.soft_ki_hit);
+	P(v54.soft_ki_pages);
 	P(v54.ki_miss);
 	seq_puts(m, "ki_miss_order");
 	for (i = 0; i < NR_PAGE_ORDERS; i++)
@@ -1814,14 +1881,22 @@ static int madoki_v54_verify_show(struct seq_file *m, void *v)
 	unsigned long flags, pfn, sum = 0, walked = 0, nodes = 0, prev_end = 0;
 	unsigned long bad_order = 0, bad_cover = 0, bad_aug = 0, bad_type = 0;
 	unsigned long bad_head = 0, straddle = 0, size_nodes = 0;
+	unsigned long snap_start, snap_end, snap_free, snap_ext;
 	struct madoki_v54_ext *e, *prev_size = NULL;
 	struct rb_node *n;
+	bool snap_valid;
 
 	if (!zone || !v54.active) {
 		seq_puts(m, "result: INACTIVE\n");
 		return 0;
 	}
 	spin_lock_irqsave(&zone->lock, flags);
+	/* Everything compared below is read under this one hold of the lock. */
+	snap_start = v54.win_start;
+	snap_end = v54.win_end;
+	snap_free = v54.nr_free;
+	snap_ext = v54.nr_ext;
+	snap_valid = v54.ki_valid;
 	for (n = rb_first(&v54.addr_root); n; n = rb_next(n)) {
 		e = rb_entry(n, struct madoki_v54_ext, addr_rb);
 		nodes++;
@@ -1904,18 +1979,19 @@ static int madoki_v54_verify_show(struct seq_file *m, void *v)
 	}
 	spin_unlock_irqrestore(&zone->lock, flags);
 
-	seq_printf(m, "window %lu-%lu blocks %lu ki_valid %d\n", v54.win_start,
-		   v54.win_end, madoki_v54_window_blocks(), v54.ki_valid);
-	seq_printf(m, "nr_free %lu walked_free %lu ki_sum %lu\n", v54.nr_free,
+	seq_printf(m, "window %lu-%lu blocks %lu ki_valid %d\n", snap_start,
+		   snap_end, (snap_end - snap_start) >> pageblock_order,
+		   snap_valid);
+	seq_printf(m, "nr_free %lu walked_free %lu ki_sum %lu\n", snap_free,
 		   walked, sum);
 	seq_printf(m, "addr_nodes %lu size_nodes %lu nr_ext %lu\n", nodes,
-		   size_nodes, v54.nr_ext);
+		   size_nodes, snap_ext);
 	seq_printf(m, "bad_order %lu bad_cover %lu bad_aug %lu bad_head %lu bad_type %lu straddle %lu\n",
 		   bad_order, bad_cover, bad_aug, bad_head, bad_type, straddle);
 	seq_printf(m, "result: %s\n",
-		   v54.nr_free == walked &&
-		   (!v54.ki_valid || (sum == walked && nodes == size_nodes &&
-				      nodes == v54.nr_ext && !bad_order &&
+		   snap_free == walked &&
+		   (!snap_valid || (sum == walked && nodes == size_nodes &&
+				    nodes == snap_ext && !bad_order &&
 				      !bad_cover && !bad_aug && !bad_head)) &&
 		   !bad_type && !straddle ? "PASS" : "FAIL");
 	return 0;

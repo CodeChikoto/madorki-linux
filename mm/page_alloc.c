@@ -1678,6 +1678,9 @@ madoki_movable_pressure_record_signal_locked(struct madoki_zone *mz,
 	mz->pressure_eventlog_signal_complete++;
 }
 
+static bool madoki_v54_range_overlaps(struct zone *zone, unsigned long pfn,
+				      unsigned int order, bool *inside);
+
 static bool madoki_movable_alloc_overlaps_window(struct zone *zone,
 						 struct page *page,
 						 unsigned int order)
@@ -1688,6 +1691,10 @@ static bool madoki_movable_alloc_overlaps_window(struct zone *zone,
 
 	if (!page || !madoki_managed_zone(zone))
 		return false;
+
+	/* #54 publishes its bounds for lockless readers; skip the zone lock. */
+	if (madoki_v54_range_overlaps(zone, page_to_pfn(page), order, &inside))
+		return inside;
 
 	spin_lock_irqsave(mz->lock, flags);
 	inside = madoki_movable_alloc_overlaps_window_locked(mz, page_to_pfn(page),
@@ -1779,6 +1786,9 @@ struct madoki_fix1_request_ctx {
 /* Madoki #54 hooks; defined in madoki_v54.inc. */
 static bool madoki_v54_is_active(void);
 static bool madoki_v54_soft_open(void);
+static bool madoki_v54_bind_window(struct madoki_fix1_request_ctx *ctx,
+				   struct zone *zone,
+				   unsigned long *window_pages);
 static inline bool madoki_v54_emergency(gfp_t gfp_mask,
 					unsigned int alloc_flags);
 static void madoki_v54_note_add(struct zone *zone, struct page *page,
@@ -1868,6 +1878,8 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 
 	ctx->zone = zone;
 	mz = &zone->immobile.madoki;
+	if (madoki_v54_bind_window(ctx, zone, &window_pages))
+		goto estimate;
 	spin_lock_irqsave(mz->lock, flags);
 	if (mz->initialized && !mz->window_empty) {
 		ctx->window_left_start = mz->window_left_pb;
@@ -1880,6 +1892,7 @@ static void madoki_fix1_bind_zone(struct madoki_fix1_request_ctx *ctx,
 	}
 	ctx->window_generation_start = mz->window_resize_events;
 	spin_unlock_irqrestore(mz->lock, flags);
+estimate:
 
 	/*
 	 * Conservatively subtract the entire window capacity from the zone's
@@ -33675,6 +33688,11 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			return page;
 		}
 #ifdef CONFIG_MADOKI
+		if (migratetype == MIGRATE_MOVABLE) {
+			page = madoki_v54_rmqueue_soft(zone, order, fix1);
+			if (page)
+				return page;
+		}
 		if (madoki_fix1_should_stop(fix1, 5))
 			return NULL;
 #endif
