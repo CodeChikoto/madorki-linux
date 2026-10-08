@@ -1786,6 +1786,9 @@ struct madoki_fix1_request_ctx {
 /* Madoki #54 hooks; defined in madoki_v54.inc. */
 static bool madoki_v54_is_active(void);
 static bool madoki_v54_soft_open(void);
+static bool madoki_v54_worker_context(void);
+static void madoki_v54_note_pcp_drain(struct zone *zone, struct page *page,
+				      int pindex, unsigned int order);
 static bool madoki_v54_bind_window(struct madoki_fix1_request_ctx *ctx,
 				   struct zone *zone,
 				   unsigned long *window_pages);
@@ -2089,8 +2092,11 @@ static bool madoki_fix1_allow_inside(
 	struct madoki_zone *mz;
 	unsigned long flags;
 
-	/* #54 soft isolation: under outside pressure, spare window memory */
-	if (madoki_v54_soft_open()) {
+	/*
+	 * #54 soft isolation: under outside pressure, spare window memory.
+	 * Never for the v54 worker's own migrations (#55).
+	 */
+	if (madoki_v54_soft_open() && !madoki_v54_worker_context()) {
 		if (ctx)
 			ctx->v54_soft = true;
 		return true;
@@ -15173,6 +15179,9 @@ static void free_pcppages_bulk(struct zone *zone, int count,
 			list_del(&page->pcp_list);
 			count -= nr_pages;
 			pcp->count -= nr_pages;
+#ifdef CONFIG_MADOKI
+			madoki_v54_note_pcp_drain(zone, page, pindex, order);
+#endif
 
 			__free_one_page(page, pfn, zone, order, mt, FPI_NONE);
 			trace_mm_page_pcpu_drain(page, order, mt);
@@ -33780,6 +33789,7 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 	int madoki_wbf_pcp_refill_alloced = 0;
 	bool madoki_73ac_refill_blocked = false;
 	u64 madoki_73ac_refill_cookie = 0;
+	unsigned int madoki_v54_soft_taken = 0;
 
 #ifdef CONFIG_MADOKI
 	unsigned long madoki_bulk_calls = 0;
@@ -33863,6 +33873,14 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 		 * pages are ordered properly.
 		 */
 		list_add_tail(&page->pcp_list, list);
+#ifdef CONFIG_MADOKI
+		if (migratetype == MIGRATE_MOVABLE &&
+		    madoki_v54_soft_refill_stop(zone, page,
+						&madoki_v54_soft_taken)) {
+			i++;
+			break;
+		}
+#endif
 	}
 #ifdef CONFIG_MADOKI
 	if (madoki_bulk_source == MADOKI_SRC_BULK)
@@ -35004,7 +35022,9 @@ out:
 	madoki_note_rmqueue_movable_pressure(zone, page, order, gfp_flags,
 					     alloc_flags, migratetype,
 					     madoki_attr_path);
-	madoki_v54_note_placement(zone, page, order, migratetype, fix1);
+	madoki_v54_note_placement(preferred_zone, zone, page, order,
+				  migratetype, fix1,
+				  madoki_attr_path == MADOKI_ATTR_PATH_PCP);
 	madoki_v54_kick();
 #endif
 
@@ -36731,6 +36751,9 @@ retry_this_zone:
 			break;
 		}
 		nr_account++;
+#ifdef CONFIG_MADOKI
+		madoki_v54_note_bulk(zone, page, ac.migratetype);
+#endif
 
 		prep_new_page(page, 0, gfp, 0);
 		if (page_list)

@@ -4,7 +4,9 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t5    t1: fill + churn + release; t5: pressure run
+#   v54_test=t1|t4|t5|t6|t7   t1: fill + churn + release; t5: pressure run;
+#                     t7: long soak (v54_soak seconds, default 3600)
+#   v54_si=<s>        sampler interval in seconds (default 1)
 #   v54_fill=<pct>    t1 movable fill, % of MemAvailable left (default 60)
 #   v54_churn="s+pipe_mib+pt_mib+socks"   (t1, default 40+384+96+256)
 #   v54_pressure="pct+seconds"            (t5, default 85+90)
@@ -26,6 +28,8 @@ fillpct=$(arg v54_fill); test -n "$fillpct" || fillpct=60
 churn=$(arg v54_churn); test -n "$churn" || churn="40 384 96 256"
 press=$(arg v54_pressure); test -n "$press" || press="85 90"
 knobs=$(arg v54_knobs)
+si=$(arg v54_si); test -n "$si" || si=1
+soak_s=$(arg v54_soak); test -n "$soak_s" || soak_s=3600
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -71,6 +75,8 @@ elif test "$mode" = k53; then
 fi
 block stats.base stats
 block verify.base verify
+test -r $d/layout && block layout cat $d/layout
+block bootlog sh -c "dmesg | grep 'madoki_v54:'"
 
 # 1 Hz sampler (compact): window bounds, free, Ki and resize counters
 touch /tmp/sampling
@@ -78,12 +84,12 @@ touch /tmp/sampling
 	n=0
 	while test -e /tmp/sampling; do
 		if test -r $d/stats; then
-			echo "SAMPLE t=$n $(grep -E '^(window_blocks|v54\.(win_start|nr_free|nr_ext|ki_hit|ki_miss|expand_sync|expand_async|expand_reject_cost|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|pressure_ticks)) ' $d/stats | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total)) ' $d/stats | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 		else
-			echo "SAMPLE t=$n avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 		fi
-		n=$((n+1))
-		sleep 1
+		n=$((n+si))
+		sleep $si
 	done
 ) &
 
@@ -153,6 +159,42 @@ t4)
 	echo "churn_rc=$?"
 	echo "=== END"
 	kill $fillpid; wait $fillpid 2>/dev/null
+	block stats.post stats
+	block verify.post verify
+	;;
+t7)
+	# long very-high-pressure soak; snapshots every 180 s (unmovable wave
+	# peak at odd, trough at even indices; all zones), verify every 60 s
+	for m in /lib/modules/*.ko; do insmod $m && echo "insmod $m ok"; done
+	dd if=/dev/zero of=/tmp/disk.img bs=1M count=192 2>/dev/null
+	losetup /dev/loop0 /tmp/disk.img && mke2fs -q /dev/loop0 &&
+		mkdir -p /mnt && mount -t ext4 /dev/loop0 /mnt &&
+		echo "bdev ready"
+	snap() {
+		echo "snap $1 uptime=$(cut -d' ' -f1 /proc/uptime)"
+		echo "=== BEGIN pbc.$1"
+		cat /sys/kernel/debug/pbcscan/blocks
+		echo "=== END"
+		if test -r $d/blocks; then
+			block stats.s$1 stats
+			block winblocks.$1 cat $d/blocks
+			block attr.$1 cat $d/window_attr
+		fi
+	}
+	snap 0
+	/bin/v54_stress soak $soak_s /dev/loop0 /mnt &
+	spid=$!
+	k=0
+	while kill -0 $spid 2>/dev/null; do
+		sleep 60
+		k=$((k+1))
+		test -r $d/verify && block verify.m$k verify
+		test $((k % 3)) -eq 0 && snap $((k / 3))
+	done
+	wait $spid
+	echo "soak_rc=$?"
+	snap end
+	umount /mnt; losetup -d /dev/loop0
 	block stats.post stats
 	block verify.post verify
 	;;
