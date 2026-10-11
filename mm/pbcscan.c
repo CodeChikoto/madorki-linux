@@ -19,7 +19,8 @@
  * R       reclaimable slab (caches with SLAB_RECLAIM_ACCOUNT)
  * M       LRU anon/file without a detected DMA pin, non-LRU movable_ops
  *         pages, hugetlb, and anon/file folios temporarily off the LRU
- * F       free in the buddy allocator
+ * F       free in the buddy allocator (or, on a Madoki kernel, in the Ki
+ *         free list that holds the window's free pages)
  * Z       refcount-zero pages that are not buddy pages or compound tails:
  *         per-cpu list pages, pages in transit, or trailing pages of
  *         non-compound high-order kernel allocations.  Not attributed to
@@ -51,7 +52,7 @@
 #include "internal.h"
 #include "slab.h"
 
-#define PBCSCAN_VERSION "2"
+#define PBCSCAN_VERSION "3"
 
 enum pbc_class {
 	PBC_BUDDY,
@@ -194,6 +195,13 @@ static void pbc_scan_zone(struct zone *zone, struct pbc_block *blk,
 			pfn++;
 			continue;
 		}
+#ifdef CONFIG_MADOKI
+		if (PageKi(page)) {
+			pbc_add(blk, base, pfn, 1, PBC_BUDDY, nr_blocks);
+			pfn++;
+			continue;
+		}
+#endif
 		if (PageBuddy(page)) {
 			unsigned long order = buddy_order_unsafe(page);
 

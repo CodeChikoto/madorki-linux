@@ -52,6 +52,14 @@ static struct page *has_unmovable_pages(unsigned long start_pfn, unsigned long e
 		return page;
 	}
 
+	/*
+	 * The Madoki window is the unmovable region and its free pages live
+	 * in Ki: never offline it (an offline hole inside the window would
+	 * be scanned by the window maintenance).
+	 */
+	if ((flags & MEMORY_OFFLINE) && madoki_v54_pfn_in_window(zone, start_pfn))
+		return page;
+
 	for (pfn = start_pfn; pfn < end_pfn; pfn++) {
 		page = pfn_to_page(pfn);
 
@@ -222,8 +230,11 @@ static void unset_migratetype_isolate(struct page *page, int migratetype)
 	 * move_freepages_block() doesn't care of merge so we need other
 	 * approach in order to merge them. Isolation and free will make
 	 * these pages to be merged.
+	 *
+	 * A Madoki window block returns its free pages to Ki instead and
+	 * stays UNMOVABLE (move_freepages_block_isolate() handles it).
 	 */
-	if (PageBuddy(page)) {
+	if (PageBuddy(page) && !madoki_v54_pfn_in_window(zone, page_to_pfn(page))) {
 		order = buddy_order(page);
 		if (order >= pageblock_order && order < MAX_PAGE_ORDER) {
 			buddy = find_buddy_page_pfn(page, page_to_pfn(page),

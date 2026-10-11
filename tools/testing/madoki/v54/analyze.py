@@ -1,13 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Parse a Madoki #54 guest serial log into a JSON verdict.
+"""Parse a Madoki #54-#56 guest serial log into a JSON verdict.
 
 The verdict separates execution (guest completed, kernel clean) from the
-#54 checks (verify results, window resizing, placement counters, OOM).
+#54 checks (verify results, window resizing, placement counters, OOM) and
+the #56 Ki checks (ki_torture results, Ki free-list counters).
 """
 import json
 import re
 import sys
+
+# Kernel trouble anywhere in the console log (#55 analyze55 list + #56
+# debug-build reports).  OOM lines are counted separately.
+KERNEL_ISSUE = re.compile(r"BUG:|WARNING:|blocked for more than|soft lockup|"
+                          r"hard LOCKUP|rcu_.*stall|circular locking|"
+                          r"inconsistent lock state|Bad page|KASAN|"
+                          r"list_add corruption|list_del corruption|"
+                          r"general protection|Oops|kernel BUG|"
+                          r"Kernel panic|ki_torture (?:verify FAIL|tag mismatch)")
+OOM_LINE = re.compile(r"invoked oom-killer|Out of memory|Killed process|"
+                      r"page allocation failure")
 
 
 def blocks(text):
@@ -60,6 +72,17 @@ def main(outdir):
     def delta(name):
         return last.get(name, 0) - first.get(name, 0)
 
+    torture = {}
+    for k, v in b.items():
+        if k.startswith("tt."):
+            t = {"result": (re.search(r"result: (\w+)", v) or [None, None])[1],
+                 "rc": [int(x) for x in re.findall(r"tt_rc=(\d+)", v)]}
+            t.update(kv(v))
+            torture[k[len("tt."):]] = t
+    kistat = {k[len("ki."):]: v.strip().splitlines() for k, v in b.items()
+              if k.startswith("ki.")}
+    issues = [l for l in text.splitlines()
+              if KERNEL_ISSUE.search(l) and not l.startswith("knob ")]
     keys = ["v54.expand_sync", "v54.expand_async", "v54.expand_reject_cost",
             "v54.expand_reject_type", "v54.shrink_slack", "v54.shrink_pressure",
             "v54.ki_hit", "v54.ki_miss", "v54.ki_degraded", "v54.ki_inconsistent",
@@ -71,7 +94,18 @@ def main(outdir):
             "v54.steal_block_refused", "v54.highatomic_refused",
             "v54.capture_refused", "v54.compaction_target_refused",
             "v54.retype_violation", "v54.mirror_drift",
-            "v54.evac_pages_before", "v54.evac_pages_after"]
+            "v54.evac_pages_before", "v54.evac_pages_after",
+            "v54.ki_free_ops", "v54.ki_free_pages", "v54.ki_merge_left",
+            "v54.ki_merge_right", "v54.ki_merge_both", "v54.ki_new_ext",
+            "v54.ki_take_ops", "v54.ki_take_pages", "v54.ki_take_end",
+            "v54.ki_take_split", "v54.ki_absorb_chunks", "v54.ki_absorb_pages",
+            "v54.ki_eject_pages", "v54.ki_isolate_eject",
+            "v54.ki_isolate_absorb", "v54.ki_isolate_refused",
+            "v54.ki_takeoff", "v54.ki_straddle_free", "v54.ki_spill",
+            "v54.ki_node_short", "v54.stray_buddy", "v54.stray_absorbed",
+            "v54.ki_last_resort_pages", "v54.expand_reject_pool",
+            "v54.strict_alloc_bypass", "v54.strict_free_bypass",
+            "v54.oracle_checks", "v54.oracle_mismatch"]
     unmov_in = delta("v54.unmov_in_pages")
     unmov_out = delta("v54.unmov_out_pages")
     verdict = {
@@ -106,6 +140,14 @@ def main(outdir):
         "oom_invocations": len(re.findall(r"invoked oom-killer", oom_body)),
         "alloc_failures": len(re.findall(r"page allocation failure", oom_body)),
         "kernel_warnings": len(re.findall(r"BUG:|WARNING:|circular locking|inconsistent lock state|Bad page", oom_body)),
+        "kernel_issue_lines": len(issues),
+        "kernel_issues": issues[:20],
+        "oom_lines_full": len([l for l in text.splitlines() if OOM_LINE.search(l)]),
+        "ki_torture": torture,
+        "ki_torture_pass": (torture.get("final") or {}).get("result") == "PASS"
+            if torture else None,
+        "ki": kistat,
+        "max_nr_ext": max([v.get("v54.max_nr_ext", 0) for v in stats.values()] or [0]),
         "samples": len(samples),
         "workload": re.findall(r"^(?:FILL|CHURN|PRESSURE) .*$", text, re.M)[-6:],
     }

@@ -4,8 +4,11 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t4|t5|t6|t7   t1: fill + churn + release; t5: pressure run;
-#                     t7: long soak (v54_soak seconds, default 3600)
+#   v54_test=t1|t4|t5|t6|t7|t8   t1: fill + churn + release; t5: pressure run;
+#                     t7: long soak (v54_soak seconds, default 3600);
+#                     t8: #56 Ki free-list torture (ki_torture) under pressure
+#   v56_tt=<s>        t8 seconds of the main torture phase (default 300)
+#   v56_mib=<mib>     t8 live MiB held by the torture threads (default 512)
 #   v54_si=<s>        sampler interval in seconds (default 1)
 #   v54_fill=<pct>    t1 movable fill, % of MemAvailable left (default 60)
 #   v54_churn="s+pipe_mib+pt_mib+socks"   (t1, default 40+384+96+256)
@@ -30,6 +33,8 @@ press=$(arg v54_pressure); test -n "$press" || press="85 90"
 knobs=$(arg v54_knobs)
 si=$(arg v54_si); test -n "$si" || si=1
 soak_s=$(arg v54_soak); test -n "$soak_s" || soak_s=3600
+tt_s=$(arg v56_tt); test -n "$tt_s" || tt_s=300
+tt_mib=$(arg v56_mib); test -n "$tt_mib" || tt_mib=512
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -84,7 +89,7 @@ touch /tmp/sampling
 	n=0
 	while test -e /tmp/sampling; do
 		if test -r $d/stats; then
-			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total)) ' $d/stats | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)) ' $d/stats | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 		else
 			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 		fi
@@ -198,6 +203,58 @@ t7)
 	block stats.post stats
 	block verify.post verify
 	;;
+t8)
+	# #56: the Ki free list under in-kernel torture (mixed orders, tagged
+	# pages, verify every second), userspace pressure, isolation and
+	# profile cycles; ki_torture's result counts tag/alignment/verify errors
+	tt=$d/ki_torture
+	block ki.base cat $d/ki
+	echo 1 > $d/oracle_every
+	block tt.oracle sh -c "echo 'rand 4 60 $tt_mib 10' > $tt; echo tt_rc=\$?; cat $tt"
+	echo 0 > $d/oracle_every
+	block stats.oracle stats
+	block verify.oracle verify
+	block tt.frag sh -c "echo 'frag $tt_mib' > $tt; echo tt_rc=\$?; cat $tt"
+	block ki.frag cat $d/ki
+	block verify.frag verify
+	/bin/v54_stress fill 50 &
+	fillpid=$!
+	sleep 5
+	/bin/v54_stress churn $tt_s 384 64 128 > /tmp/churn.log 2>&1 &
+	cpid=$!
+	block tt.press sh -c "echo 'rand 4 $tt_s $tt_mib 10' > $tt; echo tt_rc=\$?; cat $tt"
+	wait $cpid
+	echo "churn_rc=$?"
+	tail -3 /tmp/churn.log
+	block stats.press stats
+	block verify.press verify
+	block ki.press cat $d/ki
+	kill $fillpid; wait $fillpid 2>/dev/null
+	block tt.iso sh -c "echo 'contig 64' > $tt; echo tt_rc=\$?; echo 'takeoff 512' > $tt; echo tt_rc=\$?; echo 'lastres 2048' > $tt; echo tt_rc=\$?; cat $tt"
+	block verify.iso verify
+	# profile off/on while the torture keeps allocating and freeing
+	(echo "rand 2 75 128 6" > $tt) &
+	tpid=$!
+	for c in 1 2 3 4 5; do
+		sleep 6
+		echo 0 > $d/profile
+		block verify.off$c verify
+		sleep 2
+		echo 1 > $d/profile
+		sleep 1
+		block verify.on$c verify
+	done
+	wait $tpid
+	# PCP mode (ki_strict=0): refills still best fit, frees reach Ki on drain
+	echo 0 > $d/ki_strict
+	block tt.pcp sh -c "echo 'rand 4 60 $tt_mib 10' > $tt; echo tt_rc=\$?; cat $tt"
+	echo 1 > $d/ki_strict
+	block verify.pcp verify
+	block tt.final cat $tt
+	block ki.post cat $d/ki
+	block stats.post stats
+	block verify.post verify
+	;;
 t6)
 	# invariants under compaction, reclaim, THP and contiguous allocation,
 	# with profile off/on cycles while unmovable churn runs
@@ -241,7 +298,7 @@ rm -f /tmp/sampling
 sleep 2
 block vmstat grep -E '^(oom_kill|allocstall|compact_|pgmigrate_|thp_fault)' /proc/vmstat
 block meminfo cat /proc/meminfo
-block oom sh -c "dmesg | grep -E 'invoked oom-killer|Out of memory|Killed process|page allocation failure|BUG:|WARNING:|circular locking|inconsistent lock state|Bad page' | head -40"
+block oom sh -c "dmesg | grep -E 'invoked oom-killer|Out of memory|Killed process|page allocation failure|BUG:|WARNING:|circular locking|inconsistent lock state|Bad page|KASAN|list_add corruption|list_del corruption|general protection|Oops|soft lockup|rcu.*stall|ki_torture' | head -40"
 block dmesg_tail sh -c 'dmesg | tail -60'
 block final sh -c 'echo taint=$(cat /proc/sys/kernel/tainted)'
 echo "=== GUEST COMPLETE"

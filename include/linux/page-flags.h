@@ -947,6 +947,7 @@ enum pagetype {
 	PGTY_slab	= 0xf5,
 	PGTY_zsmalloc	= 0xf6,
 	PGTY_unaccepted	= 0xf7,
+	PGTY_ki		= 0xf8,
 
 	PGTY_mapcount_underflow = 0xff
 };
@@ -1089,6 +1090,16 @@ PAGE_TYPE_OPS(Zsmalloc, zsmalloc, zsmalloc)
  * Serialized with zone lock.
  */
 PAGE_TYPE_OPS(Unaccepted, unaccepted, unaccepted)
+
+/*
+ * PageKi() marks a free page owned by the Madoki Ki free list: every free
+ * page inside the Madoki window carries it while it sits in Ki's address-
+ * and size-ordered red-black trees instead of the buddy free lists (see
+ * mm/madoki_v54.inc).  Such pages have a zero refcount and no PageBuddy.
+ *
+ * Serialized with zone lock.
+ */
+PAGE_TYPE_OPS(Ki, ki, ki)
 
 /**
  * PageHuge - Determine if the page belongs to hugetlbfs

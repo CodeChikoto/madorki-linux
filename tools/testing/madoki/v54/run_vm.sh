@@ -6,6 +6,8 @@
 #   e.g. run_vm.sh bzImage out v54=on v54_test=t1
 # env:   QEMU, QEMU_BIOS, LD_LIBRARY_PATH (source qemu.env), BUSYBOX,
 #        VM_MEM (default 6G), VM_CPUS (default 4), VM_TIMEOUT_S (default 900),
+#        VM_MACHINE (default q35; e.g. q35,max-ram-below-4g=1G moves all
+#        but 1 GiB of guest RAM above 4 GiB, into ZONE_NORMAL),
 #        VM_EXTRA_APPEND (replaces the default "page_owner=on"),
 #        VM_EXTRA_FILES ("host_path:/guest/path ..." copied into the initramfs)
 set -euo pipefail
@@ -15,6 +17,7 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 : "${QEMU:?source qemu.env first}" "${BUSYBOX:?path to a static busybox}"
 mem=${VM_MEM:-6G} cpus=${VM_CPUS:-4} limit=${VM_TIMEOUT_S:-900}
+machine=${VM_MACHINE:-q35}
 
 mkdir -p "$out"
 test -z "$(ls -A "$out")" || { echo "refusing non-empty $out" >&2; exit 2; }
@@ -43,7 +46,7 @@ append="console=ttyS0 panic=-1 loglevel=6 nokaslr ${VM_EXTRA_APPEND-page_owner=o
 		echo "extra_file=${spec#*:} sha256=$(sha256sum "${spec%%:*}" | cut -d' ' -f1) src=${spec%%:*}"
 	done
 	echo "qemu=$("$QEMU" --version | head -1)"
-	echo "mem=$mem cpus=$cpus timeout_s=$limit"
+	echo "mem=$mem cpus=$cpus timeout_s=$limit machine=$machine"
 	echo "append=$append"
 	echo "host_boot_id=$(cat /proc/sys/kernel/random/boot_id)"
 	echo "start=$(date -Iseconds)"
@@ -52,7 +55,7 @@ append="console=ttyS0 panic=-1 loglevel=6 nokaslr ${VM_EXTRA_APPEND-page_owner=o
 set +e
 sudo env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
 	timeout --kill-after=10 "$limit" nice -n 10 "$QEMU" \
-	-machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mem" \
+	-machine "$machine",accel=kvm -cpu host -smp "$cpus" -m "$mem" \
 	-L "$QEMU_BIOS" -L "$(dirname "$QEMU")/../share/qemu" \
 	-kernel "$image" -initrd "$out/initramfs.cpio.gz" -append "$append" \
 	-display none -monitor none -serial "file:$out/serial.log" \

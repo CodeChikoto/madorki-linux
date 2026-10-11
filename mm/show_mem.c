@@ -384,6 +384,7 @@ static void show_free_areas(unsigned int filter, nodemask_t *nodemask, int max_z
 				show_migration_types(types[order]);
 		}
 		printk(KERN_CONT "= %lukB\n", K(total));
+		madoki_v54_show_ki(zone);
 	}
 
 	for_each_online_node(nid) {

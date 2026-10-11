@@ -1796,10 +1796,9 @@ static inline bool madoki_v54_emergency(gfp_t gfp_mask,
 					unsigned int alloc_flags);
 static void madoki_v54_note_add(struct zone *zone, struct page *page,
 				unsigned int order, int migratetype);
-static void madoki_v54_note_del(struct zone *zone, struct page *page,
-				unsigned int order, int migratetype);
-static void madoki_v54_note_move(struct zone *zone, struct page *page,
-				 unsigned int order, int old_mt, int new_mt);
+static bool madoki_v54_ki_free(struct zone *zone, struct page *page,
+			       unsigned long pfn, unsigned int order,
+			       int migratetype, fpi_t fpi_flags);
 static bool madoki_v54_merge_barrier(struct zone *zone, unsigned long pfn,
 				     unsigned long buddy_pfn);
 static void madoki_v54_note_retype(struct page *page, int new_mt);
@@ -14607,9 +14606,6 @@ static inline void move_to_free_list(struct page *page, struct zone *zone,
 
 	account_freepages(zone, -(1 << order), old_mt);
 	account_freepages(zone, 1 << order, new_mt);
-#ifdef CONFIG_MADOKI
-	madoki_v54_note_move(zone, page, order, old_mt, new_mt);
-#endif
 }
 
 static inline void __del_page_from_free_list(struct page *page, struct zone *zone,
@@ -14627,9 +14623,6 @@ static inline void __del_page_from_free_list(struct page *page, struct zone *zon
 	__ClearPageBuddy(page);
 	set_page_private(page, 0);
 	zone->free_area[order].nr_free--;
-#ifdef CONFIG_MADOKI
-	madoki_v54_note_del(zone, page, order, migratetype);
-#endif
 }
 
 static inline void del_page_from_free_list(struct page *page, struct zone *zone,
@@ -14747,6 +14740,11 @@ static inline void __free_one_page(struct page *page,
 	VM_BUG_ON_PAGE(pfn & ((1 << order) - 1), page);
 	VM_BUG_ON_PAGE(bad_range(zone, page), page);
 
+#ifdef CONFIG_MADOKI
+	/* Inside the Madoki window the Ki trees are the free list. */
+	if (madoki_v54_ki_free(zone, page, pfn, order, migratetype, fpi_flags))
+		return;
+#endif
 	account_freepages(zone, 1 << order, migratetype);
 
 	while (order < MAX_PAGE_ORDER) {
@@ -16058,6 +16056,12 @@ bool move_freepages_block_isolate(struct zone *zone, struct page *page,
 				  int migratetype)
 {
 	unsigned long start_pfn, pfn;
+#ifdef CONFIG_MADOKI
+	int ki = madoki_v54_isolate_block(zone, page, migratetype);
+
+	if (ki >= 0)
+		return ki;
+#endif
 
 	if (!prep_move_freepages_block(zone, page, &start_pfn, NULL, NULL))
 		return false;
@@ -33765,7 +33769,12 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 		}
 	}
 
+#ifdef CONFIG_MADOKI
+	return madoki_v54_rmqueue_last(zone, order, migratetype, alloc_flags,
+				       fix1);
+#else
 	return NULL;
+#endif
 }
 
 /*
@@ -34282,6 +34291,13 @@ void free_unref_page(struct page *page, unsigned int order)
 	}
 
 	zone = page_zone(page);
+#ifdef CONFIG_MADOKI
+	if (madoki_v54_pcp_bypass(zone, migratetype)) {
+		atomic_long_inc(&v54.strict_free_bypass);
+		free_one_page(zone, page, pfn, order, FPI_NONE);
+		return;
+	}
+#endif
 	pcp_trylock_prepare(UP_flags);
 	pcp = pcp_spin_trylock(zone->per_cpu_pageset);
 	if (pcp) {
@@ -34335,14 +34351,18 @@ void free_unref_folios(struct folio_batch *folios)
 		struct zone *zone = folio_zone(folio);
 		unsigned long pfn = folio_pfn(folio);
 		unsigned int order = (unsigned long)folio->private;
+		bool bypass = false;
 		int migratetype;
 
 		folio->private = NULL;
 		migratetype = get_pfnblock_migratetype(&folio->page, pfn);
+#ifdef CONFIG_MADOKI
+		bypass = madoki_v54_pcp_bypass(zone, migratetype);
+#endif
 
 		/* Different zone requires a different pcp lock */
 		if (zone != locked_zone ||
-		    is_migrate_isolate(migratetype)) {
+		    is_migrate_isolate(migratetype) || bypass) {
 			if (pcp) {
 				pcp_spin_unlock(pcp);
 				pcp_trylock_finish(UP_flags);
@@ -34353,8 +34373,13 @@ void free_unref_folios(struct folio_batch *folios)
 			/*
 			 * Free isolated pages directly to the
 			 * allocator, see comment in free_unref_page.
+			 * So do Madoki ki_strict UNMOVABLE pages.
 			 */
-			if (is_migrate_isolate(migratetype)) {
+			if (is_migrate_isolate(migratetype) || bypass) {
+#ifdef CONFIG_MADOKI
+				if (bypass)
+					atomic_long_inc(&v54.strict_free_bypass);
+#endif
 				free_one_page(zone, &folio->page, pfn,
 					      order, FPI_NONE);
 				continue;
@@ -34958,7 +34983,8 @@ struct page *rmqueue(struct zone *preferred_zone,
 #endif
 #ifdef CONFIG_MADOKI
 	if (likely(pcp_allowed_order(order)) &&
-	    !madoki_fix1_should_skip_pcp(fix1)) {
+	    !madoki_fix1_should_skip_pcp(fix1) &&
+	    !madoki_v54_pcp_bypass(zone, migratetype)) {
 #else
 	if (likely(pcp_allowed_order(order))) {
 #endif
@@ -34984,6 +35010,10 @@ struct page *rmqueue(struct zone *preferred_zone,
 				       MADOKI_UNMOVABLE_PRESSURE_DIRECT);
 #endif
 
+#ifdef CONFIG_MADOKI
+	if (pcp_allowed_order(order) && madoki_v54_pcp_bypass(zone, migratetype))
+		atomic_long_inc(&v54.strict_alloc_bypass);
+#endif
 	page = rmqueue_buddy(preferred_zone, zone, order, gfp_flags,
 			     alloc_flags, migratetype,
 			     madoki_pre_fallback_signal, fix1);
@@ -35113,6 +35143,12 @@ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
 	/* If this is an order-0 request then the watermark is fine */
 	if (!order)
 		return true;
+
+#ifdef CONFIG_MADOKI
+	/* Free window memory is in the Ki trees, on no free_area list. */
+	if (madoki_v54_ki_fits(z, order, alloc_flags))
+		return true;
+#endif
 
 	/* For a high-order request, check at least one suitable page is free */
 	for (o = order; o < NR_PAGE_ORDERS; o++) {
@@ -36716,6 +36752,9 @@ retry_this_zone:
 	 * the required top-level summary.
 	 */
 	madoki_fix1_bind_zone(&madoki_fix1, zone, alloc_flags);
+	/* ki_strict: one page at a time through the size tree */
+	if (madoki_v54_pcp_bypass(zone, ac.migratetype))
+		goto failed;
 #endif
 
 	/* spin_trylock may fail due to a parallel drain or IRQ reentrancy. */
@@ -39008,6 +39047,10 @@ bool is_free_buddy_page(const struct page *page)
 	unsigned long pfn = page_to_pfn(page);
 	unsigned int order;
 
+	/* A free page of the Madoki Ki free list (window) */
+	if (PageKi(page))
+		return true;
+
 	for (order = 0; order < NR_PAGE_ORDERS; order++) {
 		const struct page *head = page - (pfn & ((1 << order) - 1));
 
@@ -39071,6 +39114,13 @@ bool take_page_off_buddy(struct page *page)
 	bool ret = false;
 
 	spin_lock_irqsave(&zone->lock, flags);
+#ifdef CONFIG_MADOKI
+	if (madoki_v54_ki_take_off(zone, page)) {
+		SetPageHWPoisonTakenOff(page);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		return true;
+	}
+#endif
 	for (order = 0; order < NR_PAGE_ORDERS; order++) {
 		struct page *page_head = page - (pfn & ((1 << order) - 1));
 		int page_order = buddy_order(page_head);
