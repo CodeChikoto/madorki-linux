@@ -4,9 +4,17 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t4|t5|t6|t7|t8   t1: fill + churn + release; t5: pressure run;
+#   v54_test=t1|t4|t5|t6|t7|t8|t9   t1: fill + churn + release; t5: pressure run;
 #                     t7: long soak (v54_soak seconds, default 3600);
-#                     t8: #56 Ki free-list torture (ki_torture) under pressure
+#                     t8: #56 Ki free-list torture (ki_torture) under pressure;
+#                     t9: #56 memory offline next to and inside the window;
+#                     t10: #56 re-verification: t7 soak with adjustable intensity,
+#                     Ki tree sizes sampled, optional CoreMark-PRO pause
+#   v56_unmov=<pct>   t10 unmovable wave peak, % of MemTotal (default 25)
+#   v56_floor=<pct>   t10 movable floor, % of starting MemAvailable (default 2)
+#   v56_cm=<s>        t10: pause the soak at this second and run CoreMark-PRO
+#                     (/cm/*.exe, certify-all command lines; 0 = never)
+#   v56_cmctx=<n>     t10 CoreMark-PRO "best" contexts (default 4)
 #   v56_tt=<s>        t8 seconds of the main torture phase (default 300)
 #   v56_mib=<mib>     t8 live MiB held by the torture threads (default 512)
 #   v54_si=<s>        sampler interval in seconds (default 1)
@@ -35,6 +43,10 @@ si=$(arg v54_si); test -n "$si" || si=1
 soak_s=$(arg v54_soak); test -n "$soak_s" || soak_s=3600
 tt_s=$(arg v56_tt); test -n "$tt_s" || tt_s=300
 tt_mib=$(arg v56_mib); test -n "$tt_mib" || tt_mib=512
+unmov_pct=$(arg v56_unmov); test -n "$unmov_pct" || unmov_pct=25
+floor_pct=$(arg v56_floor); test -n "$floor_pct" || floor_pct=2
+cm_at=$(arg v56_cm); test -n "$cm_at" || cm_at=0
+cm_ctx=$(arg v56_cmctx); test -n "$cm_ctx" || cm_ctx=4
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -254,6 +266,121 @@ t8)
 	block ki.post cat $d/ki
 	block stats.post stats
 	block verify.post verify
+	;;
+t9)
+	# #56: memory offline with the Ki window active.  MEMORY_OFFLINE never
+	# isolates a window block (has_unmovable_pages), so offlining a memory
+	# block that overlaps the window must fail; blocks outside it may go
+	# offline and come back online.  A Ki torture keeps the window busy.
+	m=/sys/devices/system/memory
+	bs=$(printf '%d' 0x$(cat $m/block_size_bytes))
+	ws=$(awk '/^v54.win_start /{print $2}' $d/stats)
+	we=$(awk '/^v54.win_end /{print $2}' $d/stats)
+	echo "block_bytes=$bs window_pfn=$ws-$we"
+	(echo "rand 2 150 128 6" > $d/ki_torture) &
+	tpid=$!
+	n_out=0
+	for b in $m/memory*; do
+		i=${b##*memory}
+		test "$(cat $b/state 2>/dev/null)" = online || continue
+		case "$(cat $b/valid_zones 2>/dev/null)" in *Normal*) ;; *) continue ;; esac
+		s=$((i * (bs / 4096))); e=$(((i + 1) * (bs / 4096)))
+		ws=$(awk '/^v54.win_start /{print $2}' $d/stats)
+		we=$(awk '/^v54.win_end /{print $2}' $d/stats)
+		if test $e -gt $ws && test $s -lt $we; then
+			where=in
+		else
+			where=out
+			test $n_out -lt 6 || continue
+			n_out=$((n_out + 1))
+		fi
+		echo offline > $b/state 2>/dev/null
+		rc=$?
+		echo "OFFLINE memory$i pfn=$s-$e window=$ws-$we where=$where rc=$rc state=$(cat $b/state)"
+		if test "$(cat $b/state)" = offline; then
+			echo online_kernel > $b/state 2>/dev/null
+			echo "ONLINE memory$i rc=$? state=$(cat $b/state) zones=$(cat $b/valid_zones)"
+		fi
+		block verify.mem$i verify
+	done
+	wait $tpid
+	block tt.final cat $d/ki_torture
+	block stats.post stats
+	block verify.post verify
+	;;
+t10)
+	# #56 re-verification soak: the t7 workload with adjustable intensity;
+	# verify every 60 s; every 180 s a snapshot (pbcscan, stats, window
+	# blocks, attribution, Ki tree summary); optionally the soak is paused
+	# once (all workers SIGSTOPped) and CoreMark-PRO runs with the
+	# certify-all command lines: per workload one -v1 verification run and
+	# three -v0 performance runs, single (-c1 -w1 -c4) and best (-c<n>)
+	for m in /lib/modules/*.ko; do insmod $m && echo "insmod $m ok"; done
+	dd if=/dev/zero of=/tmp/disk.img bs=1M count=192 2>/dev/null
+	losetup /dev/loop0 /tmp/disk.img && mke2fs -q /dev/loop0 &&
+		mkdir -p /mnt && mount -t ext4 /dev/loop0 /mnt &&
+		echo "bdev ready"
+	snap() {
+		echo "snap $1 uptime=$(cut -d' ' -f1 /proc/uptime)"
+		echo "=== BEGIN pbc.$1"
+		cat /sys/kernel/debug/pbcscan/blocks
+		echo "=== END"
+		block stats.s$1 stats
+		block winblocks.$1 cat $d/blocks
+		block attr.$1 cat $d/window_attr
+		block ki.s$1 cat $d/ki
+	}
+	coremark() {
+		echo "cm start uptime=$(cut -d' ' -f1 /proc/uptime) contexts=$cm_ctx"
+		for ct in single best; do
+			if test $ct = single; then fl="-c1 -w1 -c$cm_ctx"; else fl="-c$cm_ctx"; fi
+			for w in /cm/*.exe; do
+				n=$(basename $w .exe)
+				echo "=== BEGIN cm.$ct.$n.verify"
+				(cd /cm && $w $fl -v1)
+				echo "=== END"
+				for i in 1 2 3; do
+					echo "=== BEGIN cm.$ct.$n.perf$i"
+					(cd /cm && $w $fl -v0)
+					echo "=== END"
+				done
+			done
+		done
+		echo "cm end uptime=$(cut -d' ' -f1 /proc/uptime)"
+	}
+	echo "t10 soak_s=$soak_s unmov_pct=$unmov_pct floor_pct=$floor_pct cm_at=$cm_at"
+	snap 0
+	/bin/v54_stress soak $soak_s /dev/loop0 /mnt $unmov_pct $floor_pct &
+	spid=$!
+	k=0
+	el=0
+	cm_done=0
+	while kill -0 $spid 2>/dev/null; do
+		sleep 60
+		k=$((k+1))
+		el=$((el+60))
+		test -r $d/verify && block verify.m$k verify
+		test $((k % 3)) -eq 0 && snap $((k / 3))
+		if test $cm_at -gt 0 && test $cm_done = 0 && test $el -ge $cm_at; then
+			cm_done=1
+			kill -USR1 $spid
+			sleep 20
+			snap cmpre
+			block verify.cmpre verify
+			coremark
+			block stats.cmpost stats
+			block ki.cmpost cat $d/ki
+			block verify.cmpost verify
+			kill -USR2 $spid
+		fi
+	done
+	wait $spid
+	echo "soak_rc=$?"
+	snap end
+	umount /mnt; losetup -d /dev/loop0
+	block stats.post stats
+	block verify.post verify
+	block ki.post cat $d/ki
 	;;
 t6)
 	# invariants under compaction, reclaim, THP and contiguous allocation,

@@ -17,6 +17,13 @@
  *   v54_stress pressure <pct> <seconds>
  *	Movable pressure that ramps MemAvailable down to <pct>% and churns
  *	(touch/release 64 MiB slices) for <seconds>; reports OOM survival.
+ *
+ *   v54_stress soak <seconds> <dev> <mnt> [unmov_pct] [floor_pct]
+ *	Long mixed soak (movable slices, unmovable waves, block I/O, THP).
+ *	unmov_pct: unmovable wave peak in % of MemTotal (default 15);
+ *	floor_pct: movable floor in % of the starting MemAvailable (default 3).
+ *	SIGUSR1 to the parent pauses every child (SIGSTOP), SIGUSR2 resumes
+ *	them; the soak's end time is not extended.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -36,6 +43,16 @@
 #define PMD	(2UL << 20)
 
 static volatile sig_atomic_t stop;
+static volatile sig_atomic_t pause_req, resume_req;
+static int soak_unmov_pct = 15, soak_floor_pct = 3;
+
+static void on_usr(int sig)
+{
+	if (sig == SIGUSR1)
+		pause_req = 1;
+	else
+		resume_req = 1;
+}
 
 static void on_term(int sig)
 {
@@ -280,7 +297,7 @@ static void soak_movable(struct soak_progress *pg, double end)
 {
 	size_t slice = 16 * MIB, cap = 4096;
 	char **sl = calloc(cap, sizeof(char *));
-	long floor_kib = mem_available_kib() * 3 / 100;
+	long floor_kib = mem_available_kib() * soak_floor_pct / 100;
 	unsigned long n = 0, i = 0;
 
 	while (now_s() < end) {
@@ -317,7 +334,7 @@ static void soak_movable(struct soak_progress *pg, double end)
 
 static void soak_unmovable(struct soak_progress *pg, double end)
 {
-	long peak_mib = mem_total_kib() / 1024 * 15 / 100;
+	long peak_mib = mem_total_kib() / 1024 * soak_unmov_pct / 100;
 	int pipe_mib = peak_mib * 70 / 100, pt_mib = peak_mib * 20 / 100;
 	int socks = 128, npipes = 0, nsocks = 0;
 	int *pipes = calloc(2 * pipe_mib + 2, sizeof(int));
@@ -491,9 +508,13 @@ static int soak(int seconds, const char *dev, const char *mnt)
 	if (pg == MAP_FAILED)
 		return 2;
 	memset((void *)pg, 0, sizeof(*pg));
+	signal(SIGUSR1, on_usr);
+	signal(SIGUSR2, on_usr);
 	for (i = 0; i < 4; i++) {
 		kids[i] = fork();
 		if (kids[i] == 0) {
+			signal(SIGUSR1, SIG_DFL);
+			signal(SIGUSR2, SIG_DFL);
 			if (i == 0)
 				soak_movable(pg, end);
 			else if (i == 1)
@@ -510,6 +531,21 @@ static int soak(int seconds, const char *dev, const char *mnt)
 				    pg->waves + pg->unmov_mib;
 		double t = now_s();
 
+		if (pause_req) {
+			pause_req = 0;
+			for (i = 0; i < 4; i++)
+				kill(kids[i], SIGSTOP);
+			printf("SOAK paused t=%.0f\n", t - t0);
+			while (!resume_req)
+				usleep(100000);
+		}
+		if (resume_req) {
+			resume_req = 0;
+			for (i = 0; i < 4; i++)
+				kill(kids[i], SIGCONT);
+			last_change = t = now_s();
+			printf("SOAK resumed t=%.0f\n", t - t0);
+		}
 		sleep(10);
 		printf("SOAK t=%.0f avail_kib=%ld slices=%lu held_mib=%lu backoffs=%lu unmov_mib=%lu waves=%lu fileops=%lu rawreads_mib=%lu io_errors=%lu thp_faults=%lu\n",
 		       now_s() - t0, mem_available_kib(), pg->slices,
@@ -549,8 +585,13 @@ int main(int argc, char **argv)
 		return pressure(atoi(argv[2]), atoi(argv[3]));
 	if (argc >= 3 && !strcmp(argv[1], "thp"))
 		return thp(atoi(argv[2]));
-	if (argc >= 5 && !strcmp(argv[1], "soak"))
+	if (argc >= 5 && !strcmp(argv[1], "soak")) {
+		if (argc >= 6)
+			soak_unmov_pct = atoi(argv[5]);
+		if (argc >= 7)
+			soak_floor_pct = atoi(argv[6]);
 		return soak(atoi(argv[2]), argv[3], argv[4]);
+	}
 	fprintf(stderr, "usage: v54_stress fill <pct> | churn <s> <pipe_mib> <pt_mib> <socks> | pressure <pct> <s>\n");
 	return 1;
 }
