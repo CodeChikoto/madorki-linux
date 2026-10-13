@@ -677,6 +677,10 @@ defer_init(int nid, unsigned long pfn, unsigned long end_pfn)
 	if (early_page_ext_enabled())
 		return false;
 
+	/* Madoki (madoki_v54=early) owns node 0 from the memblock hand-over */
+	if (madoki_v54_boot_no_defer(nid))
+		return false;
+
 	/* Always populate low zones for address-constrained allocations */
 	if (end_pfn < pgdat_end_pfn(NODE_DATA(nid)))
 		return false;

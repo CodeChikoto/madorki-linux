@@ -4,12 +4,16 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t4|t5|t6|t7|t8|t9   t1: fill + churn + release; t5: pressure run;
+#   v54_test=t1|t4|t5|t6|t7|t8|t9|t10|t11
+#                     t1: fill + churn + release; t5: pressure run;
 #                     t7: long soak (v54_soak seconds, default 3600);
 #                     t8: #56 Ki free-list torture (ki_torture) under pressure;
 #                     t9: #56 memory offline next to and inside the window;
 #                     t10: #56 re-verification: t7 soak with adjustable intensity,
 #                     Ki tree sizes sampled, optional CoreMark-PRO pause
+#                     t11: #57 Ki operation cost (ki_timing) under the in-kernel
+#                     torture: v57_reps x (rand v56_tt s, frag v56_mib)
+#   v57_reps=<n>      t11 repetitions (default 3)
 #   v56_unmov=<pct>   t10 unmovable wave peak, % of MemTotal (default 25)
 #   v56_floor=<pct>   t10 movable floor, % of starting MemAvailable (default 2)
 #   v56_cm=<s>        t10: pause the soak at this second and run CoreMark-PRO
@@ -47,6 +51,7 @@ unmov_pct=$(arg v56_unmov); test -n "$unmov_pct" || unmov_pct=25
 floor_pct=$(arg v56_floor); test -n "$floor_pct" || floor_pct=2
 cm_at=$(arg v56_cm); test -n "$cm_at" || cm_at=0
 cm_ctx=$(arg v56_cmctx); test -n "$cm_ctx" || cm_ctx=4
+reps=$(arg v57_reps); test -n "$reps" || reps=3
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -54,6 +59,10 @@ verify() { test -r $d/verify && cat $d/verify; }
 
 block identity sh -c 'uname -a; cat /proc/cmdline; cat /proc/sys/kernel/random/boot_id; echo taint=$(cat /proc/sys/kernel/tainted)'
 block zoneinfo sh -c "grep -E '^Node|start_pfn|present|managed|min |low |high ' /proc/zoneinfo"
+# #57: placement since the profile started (memblock hand-over with
+# madoki_v54=early), then a snapshot at the start of userspace
+test -w $d/boot && echo userspace > $d/boot
+test -r $d/boot && block boot.start cat $d/boot
 
 # THP profile of #51-#53 (madvise, no direct defrag)
 t=/sys/kernel/mm/transparent_hugepage
@@ -242,7 +251,7 @@ t8)
 	block verify.press verify
 	block ki.press cat $d/ki
 	kill $fillpid; wait $fillpid 2>/dev/null
-	block tt.iso sh -c "echo 'contig 64' > $tt; echo tt_rc=\$?; echo 'takeoff 512' > $tt; echo tt_rc=\$?; echo 'lastres 2048' > $tt; echo tt_rc=\$?; cat $tt"
+	block tt.iso sh -c "echo 'contig 64' > $tt; echo tt_rc=\$?; echo 'takeoff 512' > $tt; echo tt_rc=\$?; echo 'lastres 2048' > $tt; echo tt_rc=\$?; echo 'hmap 1000000' > $tt; echo tt_rc=\$?; cat $tt"
 	block verify.iso verify
 	# profile off/on while the torture keeps allocating and freeing
 	(echo "rand 2 75 128 6" > $tt) &
@@ -382,6 +391,57 @@ t10)
 	block verify.post verify
 	block ki.post cat $d/ki
 	;;
+t11)
+	# #57: cost of Ki operations in TSC cycles (ki_timing) under the
+	# in-kernel torture -- the same phases on the #57 kernel and on the
+	# #56 timing reference -- repeated v57_reps times
+	tt=$d/ki_torture
+	echo 1 > $d/ki_timing
+	r=1
+	while test $r -le $reps; do
+		echo 0 > $d/ki_tstat
+		block tt.rand$r sh -c "echo 'rand 4 $tt_s $tt_mib 10' > $tt; echo tt_rc=\$?; cat $tt"
+		block tstat.rand$r cat $d/ki_tstat
+		block ki.rand$r cat $d/ki
+		echo 0 > $d/ki_tstat
+		block tt.frag$r sh -c "echo 'frag $tt_mib' > $tt; echo tt_rc=\$?; cat $tt"
+		block tstat.frag$r cat $d/ki_tstat
+		r=$((r + 1))
+	done
+	echo 0 > $d/ki_timing
+	block stats.post stats
+	block verify.post verify
+	;;
+t12)
+	# #57: profile off/on cycles (window release and re-seed) while THP
+	# faults, unmovable churn, compaction and the Ki torture run; stops at
+	# the first stray buddy chunk in the window
+	printf 'always\n' > $t/enabled
+	printf '1\n' > $t/khugepaged/defrag
+	/bin/v54_stress thp 512 &
+	thppid=$!
+	/bin/v54_stress churn 600 384 64 128 > /tmp/churn.log 2>&1 &
+	cpid=$!
+	(echo "rand 2 600 128 6" > $d/ki_torture) &
+	tpid=$!
+	c=1
+	while test $c -le ${reps:-40}; do
+		echo 1 > /proc/sys/vm/compact_memory
+		sleep 2
+		echo 0 > $d/profile
+		block verify.off$c verify
+		echo 1 > $d/profile
+		sleep 2
+		block verify.on$c verify
+		grep -q '^v54.stray_buddy [1-9]' $d/stats && break
+		c=$((c + 1))
+	done
+	echo "t12 cycles=$c"
+	kill $cpid $thppid 2>/dev/null; wait $cpid $thppid 2>/dev/null
+	wait $tpid
+	block stats.post stats
+	block verify.post verify
+	;;
 t6)
 	# invariants under compaction, reclaim, THP and contiguous allocation,
 	# with profile off/on cycles while unmovable churn runs
@@ -423,6 +483,10 @@ esac
 
 rm -f /tmp/sampling
 sleep 2
+test -w $d/boot && echo end > $d/boot
+test -r $d/boot && block boot.end cat $d/boot
+test -r $d/resize_log && block rlog cat $d/resize_log
+test -r $d/ki_tstat && block tstat.end cat $d/ki_tstat
 block vmstat grep -E '^(oom_kill|allocstall|compact_|pgmigrate_|thp_fault)' /proc/vmstat
 block meminfo cat /proc/meminfo
 block oom sh -c "dmesg | grep -E 'invoked oom-killer|Out of memory|Killed process|page allocation failure|BUG:|WARNING:|circular locking|inconsistent lock state|Bad page|KASAN|list_add corruption|list_del corruption|general protection|Oops|soft lockup|rcu.*stall|ki_torture' | head -40"

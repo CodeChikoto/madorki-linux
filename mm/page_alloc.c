@@ -34969,6 +34969,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 #ifdef CONFIG_MADOKI
 	enum madoki_attribution_path madoki_attr_path =
 		MADOKI_ATTR_PATH_UNKNOWN;
+	unsigned long madoki_v54_gen0 = READ_ONCE(v54.gen);
 
 	if (fix1) {
 		fix1->causal_last_gfp = (u32)gfp_flags;
@@ -35054,7 +35055,8 @@ out:
 					     madoki_attr_path);
 	madoki_v54_note_placement(preferred_zone, zone, page, order,
 				  migratetype, fix1,
-				  madoki_attr_path == MADOKI_ATTR_PATH_PCP);
+				  madoki_attr_path == MADOKI_ATTR_PATH_PCP,
+				  madoki_v54_gen0);
 	madoki_v54_kick();
 #endif
 

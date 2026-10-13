@@ -73,8 +73,17 @@ bool madoki_v54_pfn_in_window(struct zone *zone, unsigned long pfn);
 bool madoki_v54_compaction_target_refused(struct zone *zone,
 					  unsigned long pfn);
 void madoki_v54_show_ki(struct zone *zone);
+bool madoki_v54_boot_no_defer(int nid);
+void madoki_v54_memblock_init(void);
 #else
 static inline void madoki_v54_show_ki(struct zone *zone)
+{
+}
+static inline bool madoki_v54_boot_no_defer(int nid)
+{
+	return false;
+}
+static inline void madoki_v54_memblock_init(void)
 {
 }
 static inline bool madoki_v54_pfn_in_window(struct zone *zone,

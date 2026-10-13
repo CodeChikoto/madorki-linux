@@ -2264,6 +2264,8 @@ void __init memblock_free_all(void)
 	unsigned long pages;
 
 	free_unused_memmap();
+	/* Madoki: set the window up before any page reaches the free lists */
+	madoki_v54_memblock_init();
 	reset_all_zones_managed_pages();
 
 	pages = free_low_memory_core_early();

@@ -741,6 +741,10 @@ static void init_pages_in_zone(pg_data_t *pgdat, struct zone *zone)
 				continue;
 			}
 
+			/* A free page of the Madoki Ki free list */
+			if (PageKi(page))
+				continue;
+
 			if (PageReserved(page))
 				continue;
 
