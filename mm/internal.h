@@ -75,8 +75,19 @@ bool madoki_v54_compaction_target_refused(struct zone *zone,
 void madoki_v54_show_ki(struct zone *zone);
 bool madoki_v54_boot_no_defer(int nid);
 void madoki_v54_memblock_init(void);
+void madoki_v58_note_pagecache(struct address_space *mapping,
+			       struct folio *folio);
+unsigned long madoki_v58_memavail_holdback(void);
 #else
+static inline unsigned long madoki_v58_memavail_holdback(void)
+{
+	return 0;
+}
 static inline void madoki_v54_show_ki(struct zone *zone)
+{
+}
+static inline void madoki_v58_note_pagecache(struct address_space *mapping,
+					     struct folio *folio)
 {
 }
 static inline bool madoki_v54_boot_no_defer(int nid)

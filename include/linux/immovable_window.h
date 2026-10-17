@@ -13,10 +13,17 @@
 #define MADOKI_BOUNDARY_RESIDUAL_CLASSES 16
 #define MADOKI_BOUNDS_EVENT_SLOTS 64
 #define MADOKI_BOUNDS_EVENT_SUMMARY_MAX_PAGEBLOCKS 64
-#define MADOKI_73AC_REAL_PATH_EVENT_SLOTS 4096
-#define MADOKI_73AC_BESTFIT_EVENT_SLOTS 256
+/*
+ * #58: the #51-#53 event logs below live in every struct zone of every
+ * node (struct immobile_window); at their old sizes they took 12 MB per
+ * zone, 60 MB of each node's memory (memblock, in ZONE_NORMAL).  Since #54
+ * they only record legacy paths that are off, so they keep a few entries.
+ * Every log wraps or drops on overflow and its reader walks 0..count.
+ */
+#define MADOKI_73AC_REAL_PATH_EVENT_SLOTS 64	/* was 4096 */
+#define MADOKI_73AC_BESTFIT_EVENT_SLOTS 16	/* was 256 */
 #define MADOKI_73AC_BESTFIT_CANDIDATE_SLOTS 16
-#define MADOKI_FIX1_REQUEST_SUMMARY_SLOTS 128
+#define MADOKI_FIX1_REQUEST_SUMMARY_SLOTS 32	/* was 128 */
 
 /*
  * Forward declarations to avoid heavy include dependencies.
@@ -465,8 +472,8 @@ enum madoki_policy_candidate_reason {
 	MADOKI_POLICY_REASON_STALE_GENERATION,
 };
 
-#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	32768U
-#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	1024U
+#define MADOKI_BOUNDARY_WORKER_EVENTLOG_SLOTS	64U	/* #58: was 32768 */
+#define MADOKI_BOUNDARY_WORKER_CYCLE_SLOTS	64U	/* #58: was 1024 */
 #define MADOKI_POLICY_CANDIDATE_SLOTS		512U
 
 struct madoki_policy_candidate_record {
@@ -650,7 +657,7 @@ struct madoki_bounds_event {
 	u32 changed_summary_truncated;
 };
 
-#define MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS 512
+#define MADOKI_UNMOVABLE_PRESSURE_EVENT_SLOTS 64	/* #58: was 512 */
 
 enum madoki_unmovable_pressure_event_type {
 	MADOKI_UPRESSURE_EVENT_NONE = 0,

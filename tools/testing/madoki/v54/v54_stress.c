@@ -24,6 +24,13 @@
  *	floor_pct: movable floor in % of the starting MemAvailable (default 3).
  *	SIGUSR1 to the parent pauses every child (SIGSTOP), SIGUSR2 resumes
  *	them; the soak's end time is not extended.
+ *	#58 environment (all optional):
+ *	  V58_RESPAWN=1      re-fork a child killed by a signal (OOM) 2 s later,
+ *	                     so one run can show several OOM kills;
+ *	  V58_RAMP=<a>+<b>   edge ramp: wave w peaks at a + b*w % of MemTotal
+ *	                     (overrides unmov_pct, capped at 95);
+ *	  V58_RECL=<pct>     fifth child: reclaimable waves of negative dentries
+ *	                     up to <pct>% of MemTotal.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -35,6 +42,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -45,6 +53,7 @@
 static volatile sig_atomic_t stop;
 static volatile sig_atomic_t pause_req, resume_req;
 static int soak_unmov_pct = 15, soak_floor_pct = 3;
+static int v58_respawn, v58_ramp_start, v58_ramp_step, v58_recl_pct;
 
 static void on_usr(int sig)
 {
@@ -276,7 +285,30 @@ struct soak_progress {
 	volatile unsigned long unmov_mib, waves;
 	volatile unsigned long fileops, rawreads_mib, io_errors;
 	volatile unsigned long thp_faults;
+	volatile unsigned long unmov_pct, recl_k, recl_waves;	/* #58 */
 };
+
+/* #58: memory PSI totals (us) */
+static void psi_mem(unsigned long long *some, unsigned long long *full)
+{
+	char line[256];
+	FILE *f = fopen("/proc/pressure/memory", "r");
+
+	*some = *full = 0;
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f)) {
+		char *t = strstr(line, "total=");
+
+		if (!t)
+			continue;
+		if (!strncmp(line, "some", 4))
+			*some = strtoull(t + 6, NULL, 10);
+		else if (!strncmp(line, "full", 4))
+			*full = strtoull(t + 6, NULL, 10);
+	}
+	fclose(f);
+}
 
 static long mem_total_kib(void)
 {
@@ -334,12 +366,14 @@ static void soak_movable(struct soak_progress *pg, double end)
 
 static void soak_unmovable(struct soak_progress *pg, double end)
 {
-	long peak_mib = mem_total_kib() / 1024 * soak_unmov_pct / 100;
-	int pipe_mib = peak_mib * 70 / 100, pt_mib = peak_mib * 20 / 100;
+	long total_mib = mem_total_kib() / 1024;
+	int ramp = v58_ramp_start || v58_ramp_step;
+	long max_mib = total_mib * (ramp ? 95 : soak_unmov_pct) / 100;
+	int pipe_mib, pt_mib;
 	int socks = 128, npipes = 0, nsocks = 0;
-	int *pipes = calloc(2 * pipe_mib + 2, sizeof(int));
+	int *pipes = calloc(2 * (max_mib * 70 / 100) + 2, sizeof(int));
 	int *sv = calloc(2 * socks + 2, sizeof(int));
-	size_t pt_span = (size_t)pt_mib * MIB / 4096 * PMD;
+	size_t pt_span;
 	char *buf = malloc(MIB), *sparse = NULL;
 	struct rlimit rl = { 65536, 65536 };
 	size_t pt_done = 0, off;
@@ -348,7 +382,20 @@ static void soak_unmovable(struct soak_progress *pg, double end)
 	memset(buf, 0x5a, MIB);
 	while (now_s() < end) {
 		double w0 = now_s();
-		int step;
+		int step, pct = soak_unmov_pct;
+		long peak_mib;
+
+		/* #58 edge ramp: every wave a little higher */
+		if (ramp) {
+			pct = v58_ramp_start + v58_ramp_step * (int)pg->waves;
+			if (pct > 95)
+				pct = 95;
+		}
+		pg->unmov_pct = pct;
+		peak_mib = total_mib * pct / 100;
+		pipe_mib = peak_mib * 70 / 100;
+		pt_mib = peak_mib * 20 / 100;
+		pt_span = (size_t)pt_mib * MIB / 4096 * PMD;
 
 		sparse = mmap(NULL, pt_span, PROT_READ | PROT_WRITE,
 			      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
@@ -496,13 +543,86 @@ static void soak_thp(struct soak_progress *pg, double end)
 	}
 }
 
+/*
+ * #58 reclaimable: waves of negative dentries.  The dentry cache is a
+ * SLAB_RECLAIM_ACCOUNT cache, so its slabs are RECLAIMABLE allocations.
+ * stat() names that do not exist in a fresh directory of <mnt> (ext4 keeps
+ * negative dentries; tmpfs does not) up to V58_RECL % of MemTotal over
+ * 120 s, hold 60 s, rmdir (which prunes them), rest 60 s.
+ */
+static void soak_reclaimable(struct soak_progress *pg, double end,
+			     const char *mnt)
+{
+	unsigned long target = (unsigned long)mem_total_kib() / 100 *
+			       v58_recl_pct * 1024 / 192;
+	char dir[256], path[320];
+	unsigned long w = 0, n;
+	struct stat st;
+	int step;
+
+	while (now_s() < end) {
+		double w0 = now_s();
+
+		snprintf(dir, sizeof(dir), "%s/recl%lu", mnt, w++ % 1000);
+		if (mkdir(dir, 0755) && errno != EEXIST) {
+			pg->io_errors++;
+			sleep(10);
+			continue;
+		}
+		n = 0;
+		for (step = 1; step <= 12 && now_s() < end; step++) {
+			unsigned long want = target * step / 12;
+
+			for (; n < want; n++) {
+				snprintf(path, sizeof(path), "%s/n%lu", dir, n);
+				stat(path, &st);
+			}
+			pg->recl_k = n / 1000;
+			sleep(10);
+		}
+		while (now_s() < w0 + 180 && now_s() < end)
+			sleep(5);
+		rmdir(dir);
+		pg->recl_k = 0;
+		pg->recl_waves++;
+		while (now_s() < w0 + 240 && now_s() < end)
+			sleep(5);
+	}
+}
+
+static pid_t soak_spawn(int i, struct soak_progress *pg, double end,
+			const char *dev, const char *mnt)
+{
+	pid_t p = fork();
+
+	if (p)
+		return p;
+	signal(SIGUSR1, SIG_DFL);
+	signal(SIGUSR2, SIG_DFL);
+	if (i == 0)
+		soak_movable(pg, end);
+	else if (i == 1)
+		soak_unmovable(pg, end);
+	else if (i == 2)
+		soak_bdev(pg, end, dev, mnt);
+	else if (i == 3)
+		soak_thp(pg, end);
+	else
+		soak_reclaimable(pg, end, mnt);
+	_exit(0);
+}
+
 static int soak(int seconds, const char *dev, const char *mnt)
 {
 	struct soak_progress *pg = mmap(NULL, sizeof(*pg), PROT_READ | PROT_WRITE,
 					MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	double t0 = now_s(), end = t0 + seconds, last_change = t0;
-	unsigned long last_sum = 0;
-	pid_t kids[4];
+	double respawn_at[5] = { 0 }, last_line = t0;
+	unsigned long last_sum = 0, respawns = 0;
+	unsigned long long psi_some, psi_full;
+	int kills[5] = { 0 }, final[5] = { 0 }, done[5] = { 0 };
+	int nkids = v58_recl_pct > 0 ? 5 : 4;
+	pid_t kids[5] = { 0 }, p;
 	int i, status, rc = 0;
 
 	if (pg == MAP_FAILED)
@@ -510,48 +630,72 @@ static int soak(int seconds, const char *dev, const char *mnt)
 	memset((void *)pg, 0, sizeof(*pg));
 	signal(SIGUSR1, on_usr);
 	signal(SIGUSR2, on_usr);
-	for (i = 0; i < 4; i++) {
-		kids[i] = fork();
-		if (kids[i] == 0) {
-			signal(SIGUSR1, SIG_DFL);
-			signal(SIGUSR2, SIG_DFL);
-			if (i == 0)
-				soak_movable(pg, end);
-			else if (i == 1)
-				soak_unmovable(pg, end);
-			else if (i == 2)
-				soak_bdev(pg, end, dev, mnt);
-			else
-				soak_thp(pg, end);
-			_exit(0);
-		}
-	}
+	printf("SOAK start unmov_pct=%d floor_pct=%d respawn=%d ramp=%d+%d recl_pct=%d\n",
+	       soak_unmov_pct, soak_floor_pct, v58_respawn, v58_ramp_start,
+	       v58_ramp_step, v58_recl_pct);
+	for (i = 0; i < nkids; i++)
+		kids[i] = soak_spawn(i, pg, end, dev, mnt);
 	while (now_s() < end + 5) {
 		unsigned long sum = pg->slices + pg->fileops + pg->thp_faults +
-				    pg->waves + pg->unmov_mib;
+				    pg->waves + pg->unmov_mib + pg->recl_k;
 		double t = now_s();
 
 		if (pause_req) {
 			pause_req = 0;
-			for (i = 0; i < 4; i++)
-				kill(kids[i], SIGSTOP);
+			for (i = 0; i < nkids; i++)
+				if (kids[i] > 0)
+					kill(kids[i], SIGSTOP);
 			printf("SOAK paused t=%.0f\n", t - t0);
 			while (!resume_req)
 				usleep(100000);
 		}
 		if (resume_req) {
 			resume_req = 0;
-			for (i = 0; i < 4; i++)
-				kill(kids[i], SIGCONT);
+			for (i = 0; i < nkids; i++)
+				if (kids[i] > 0)
+					kill(kids[i], SIGCONT);
 			last_change = t = now_s();
 			printf("SOAK resumed t=%.0f\n", t - t0);
 		}
-		sleep(10);
-		printf("SOAK t=%.0f avail_kib=%ld slices=%lu held_mib=%lu backoffs=%lu unmov_mib=%lu waves=%lu fileops=%lu rawreads_mib=%lu io_errors=%lu thp_faults=%lu\n",
+		/* #58: reap; a child killed before the end may be re-forked */
+		while ((p = waitpid(-1, &status, WNOHANG)) > 0) {
+			for (i = 0; i < nkids && kids[i] != p; i++)
+				;
+			if (i == nkids)
+				continue;
+			kids[i] = 0;
+			if (WIFSIGNALED(status)) {
+				kills[i]++;
+				printf("SOAK killed child=%d t=%.0f signal=%d\n", i,
+				       now_s() - t0, WTERMSIG(status));
+				if (v58_respawn && now_s() < end - 15) {
+					respawn_at[i] = now_s() + 2;
+					continue;
+				}
+			}
+			final[i] = status;
+			done[i] = 1;
+		}
+		for (i = 0; i < nkids; i++)
+			if (!kids[i] && !done[i] && respawn_at[i] &&
+			    now_s() >= respawn_at[i]) {
+				respawn_at[i] = 0;
+				kids[i] = soak_spawn(i, pg, end, dev, mnt);
+				respawns++;
+				printf("SOAK respawn child=%d t=%.0f\n", i,
+				       now_s() - t0);
+			}
+		sleep(1);
+		if (now_s() - last_line < 10)
+			continue;
+		last_line = now_s();
+		psi_mem(&psi_some, &psi_full);
+		printf("SOAK t=%.0f avail_kib=%ld slices=%lu held_mib=%lu backoffs=%lu unmov_mib=%lu waves=%lu fileops=%lu rawreads_mib=%lu io_errors=%lu thp_faults=%lu unmov_pct=%lu recl_k=%lu recl_waves=%lu respawns=%lu psi_some_us=%llu psi_full_us=%llu\n",
 		       now_s() - t0, mem_available_kib(), pg->slices,
 		       pg->held_mib, pg->backoffs, pg->unmov_mib, pg->waves,
 		       pg->fileops, pg->rawreads_mib, pg->io_errors,
-		       pg->thp_faults);
+		       pg->thp_faults, pg->unmov_pct, pg->recl_k,
+		       pg->recl_waves, respawns, psi_some, psi_full);
 		if (sum != last_sum) {
 			last_sum = sum;
 			last_change = t;
@@ -560,16 +704,22 @@ static int soak(int seconds, const char *dev, const char *mnt)
 			       t - last_change);
 		}
 	}
-	for (i = 0; i < 4; i++) {
-		if (waitpid(kids[i], &status, 0) < 0 ||
-		    !WIFEXITED(status) || WEXITSTATUS(status))
+	for (i = 0; i < nkids; i++) {
+		if (kids[i] > 0) {
+			if (waitpid(kids[i], &status, 0) < 0)
+				status = 0x7f00;	/* unknown: counts as failure */
+			final[i] = status;
+			if (WIFSIGNALED(status))
+				kills[i]++;
+		}
+		if (kills[i] || !WIFEXITED(final[i]) || WEXITSTATUS(final[i]))
 			rc = 3;
-		printf("SOAK child=%d %s=%d\n", i,
-		       WIFSIGNALED(status) ? "signal" : "exit",
-		       WIFSIGNALED(status) ? WTERMSIG(status) :
-		       WEXITSTATUS(status));
+		printf("SOAK child=%d %s=%d kills=%d\n", i,
+		       WIFSIGNALED(final[i]) ? "signal" : "exit",
+		       WIFSIGNALED(final[i]) ? WTERMSIG(final[i]) :
+		       WEXITSTATUS(final[i]), kills[i]);
 	}
-	printf("SOAK done rc=%d\n", rc);
+	printf("SOAK done rc=%d respawns=%lu\n", rc, respawns);
 	return rc;
 }
 
@@ -590,6 +740,14 @@ int main(int argc, char **argv)
 			soak_unmov_pct = atoi(argv[5]);
 		if (argc >= 7)
 			soak_floor_pct = atoi(argv[6]);
+		if (getenv("V58_RESPAWN"))
+			v58_respawn = atoi(getenv("V58_RESPAWN"));
+		/* "a+b"; guest_init's arg() hands it over as "a b" */
+		if (getenv("V58_RAMP"))
+			sscanf(getenv("V58_RAMP"), "%d%*[+ ]%d",
+			       &v58_ramp_start, &v58_ramp_step);
+		if (getenv("V58_RECL"))
+			v58_recl_pct = atoi(getenv("V58_RECL"));
 		return soak(atoi(argv[2]), argv[3], argv[4]);
 	}
 	fprintf(stderr, "usage: v54_stress fill <pct> | churn <s> <pipe_mib> <pt_mib> <socks> | pressure <pct> <s>\n");

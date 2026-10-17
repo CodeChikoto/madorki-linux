@@ -33675,7 +33675,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 	switch (*mode) {
 	case RMQUEUE_NORMAL:
 #ifdef CONFIG_MADOKI
-		if (migratetype == MIGRATE_UNMOVABLE) {
+		/* #58 M6: RECLAIMABLE too, unless steer_reclaimable=0 */
+		if (madoki_v58_steered(migratetype)) {
 			page = madoki_v54_rmqueue_unmovable(zone, order);
 			if (page)
 				return page;
@@ -33690,6 +33691,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 					 madoki_73ac_refill_blockedp, fix1);
 		if (page) {
 #ifdef CONFIG_MADOKI
+			madoki_v58_leave(zone, migratetype, order,
+					 MADOKI_V58_LEAVE_SMALLEST);
 			madoki_paths_path(fix1, MADOKI_PATH_BUDDY_REQUESTED);
 			if (!(migratetype == MIGRATE_MOVABLE &&
 			      madoki_boundary_consume_active(zone)))
@@ -33740,6 +33743,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			/* Replenished preferred freelist, back to normal mode. */
 			*mode = RMQUEUE_NORMAL;
 #ifdef CONFIG_MADOKI
+			madoki_v58_leave(zone, migratetype, order,
+					 MADOKI_V58_LEAVE_CLAIM);
 			madoki_paths_path(fix1, MADOKI_PATH_BUDDY_CLAIM);
 #endif
 			return page;
@@ -33759,6 +33764,8 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			if (page) {
 				*mode = RMQUEUE_STEAL;
 #ifdef CONFIG_MADOKI
+				madoki_v58_leave(zone, migratetype, order,
+						 MADOKI_V58_LEAVE_STEAL);
 				madoki_paths_path(fix1, MADOKI_PATH_BUDDY_STEAL);
 #endif
 				return page;
@@ -33770,8 +33777,13 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 	}
 
 #ifdef CONFIG_MADOKI
-	return madoki_v54_rmqueue_last(zone, order, migratetype, alloc_flags,
+	page = madoki_v54_rmqueue_last(zone, order, migratetype, alloc_flags,
 				       fix1);
+	madoki_v58_leave(zone, migratetype, order,
+			 page ? MADOKI_V58_LEAVE_LAST :
+			 (alloc_flags & ALLOC_NOFRAGMENT) ?
+			 MADOKI_V58_LEAVE_SPILL : MADOKI_V58_LEAVE_FAIL);
+	return page;
 #else
 	return NULL;
 #endif
@@ -34566,13 +34578,23 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 #endif
 		spin_lock_irqsave(&zone->lock, flags);
 		if (alloc_flags & ALLOC_HIGHATOMIC) {
+#ifdef CONFIG_MADOKI
+			/* #58 M7: the window first, the reserve after */
+			if (madoki_v58_ki_before_highatomic(zone, migratetype))
+				page = madoki_v54_rmqueue_unmovable(zone, order);
+			if (!page)
+#endif
 			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC,
 						  false, false, NULL,
 						  MADOKI_SRC_UNKNOWN, NULL, NULL,
 						  fix1);
 #ifdef CONFIG_MADOKI
-			if (page)
+			if (page && !madoki_v54_pfn_in_window(zone,
+							     page_to_pfn(page))) {
+				madoki_v58_leave(zone, migratetype, order,
+						 MADOKI_V58_LEAVE_HA_FIRST);
 				madoki_paths_path(fix1, MADOKI_PATH_HIGHATOMIC);
+			}
 #endif
 		}
 		if (!page) {
@@ -34606,8 +34628,12 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 							  MADOKI_SRC_UNKNOWN,
 							  NULL, NULL, fix1);
 #ifdef CONFIG_MADOKI
-				if (page)
+				if (page) {
+					madoki_v58_leave(zone, migratetype,
+							 order,
+							 MADOKI_V58_LEAVE_HA_AFTER);
 					madoki_paths_path(fix1, MADOKI_PATH_HIGHATOMIC);
+				}
 #endif
 			}
 
@@ -34985,7 +35011,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 #ifdef CONFIG_MADOKI
 	if (likely(pcp_allowed_order(order)) &&
 	    !madoki_fix1_should_skip_pcp(fix1) &&
-	    !madoki_v54_pcp_bypass(zone, migratetype)) {
+	    !madoki_v58_alloc_bypass(zone, migratetype)) {
 #else
 	if (likely(pcp_allowed_order(order))) {
 #endif
@@ -35012,7 +35038,7 @@ struct page *rmqueue(struct zone *preferred_zone,
 #endif
 
 #ifdef CONFIG_MADOKI
-	if (pcp_allowed_order(order) && madoki_v54_pcp_bypass(zone, migratetype))
+	if (pcp_allowed_order(order) && madoki_v58_alloc_bypass(zone, migratetype))
 		atomic_long_inc(&v54.strict_alloc_bypass);
 #endif
 	page = rmqueue_buddy(preferred_zone, zone, order, gfp_flags,
@@ -35425,6 +35451,9 @@ check_alloc_wmark:
 				       gfp_mask)) {
 			int ret;
 
+#ifdef CONFIG_MADOKI
+			madoki_v58_wmark_fail(zone, order, mark, ac, alloc_flags);
+#endif
 			if (cond_accept_memory(zone, order))
 				goto try_this_zone;
 
@@ -35594,6 +35623,7 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 		.order = order,
 	};
 	struct page *page;
+	bool oom_ret;
 
 	*did_some_progress = 0;
 
@@ -35681,8 +35711,16 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 	}
 #endif
 
+#ifdef CONFIG_MADOKI
+	/* #58: the state the decision is made in, kept if a task is killed */
+	madoki_v58_oom_stage(gfp_mask, order, ac);
+	oom_ret = out_of_memory(&oc);
+	madoki_v58_oom_commit(oc.chosen && oc.chosen != (void *)-1UL);
+#else
+	oom_ret = out_of_memory(&oc);
+#endif
 	/* Exhausted what can be done so it's blame time */
-	if (out_of_memory(&oc) ||
+	if (oom_ret ||
 	    WARN_ON_ONCE_GFP(gfp_mask & __GFP_NOFAIL, gfp_mask)) {
 		*did_some_progress = 1;
 
@@ -36755,7 +36793,7 @@ retry_this_zone:
 	 */
 	madoki_fix1_bind_zone(&madoki_fix1, zone, alloc_flags);
 	/* ki_strict: one page at a time through the size tree */
-	if (madoki_v54_pcp_bypass(zone, ac.migratetype))
+	if (madoki_v58_alloc_bypass(zone, ac.migratetype))
 		goto failed;
 #endif
 

@@ -45,6 +45,8 @@ long si_mem_available(void)
 	 * without causing swapping or OOM.
 	 */
 	available = global_zone_page_state(NR_FREE_PAGES) - totalreserve_pages;
+	/* Madoki: free window pages kept back from user (movable) memory */
+	available -= madoki_v58_memavail_holdback();
 
 	/*
 	 * Not all the page cache can be freed, otherwise the system will

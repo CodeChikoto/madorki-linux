@@ -22,6 +22,9 @@
 #   v56_tt=<s>        t8 seconds of the main torture phase (default 300)
 #   v56_mib=<mib>     t8 live MiB held by the torture threads (default 512)
 #   v54_si=<s>        sampler interval in seconds (default 1)
+#   v58_respawn=1     t10: re-fork soak children killed by the OOM killer
+#   v58_ramp=<a>+<b>  t10: edge ramp, wave w peaks at a + b*w % of MemTotal
+#   v58_recl=<pct>    t10: reclaimable (negative dentry) waves, % of MemTotal
 #   v54_fill=<pct>    t1 movable fill, % of MemAvailable left (default 60)
 #   v54_churn="s+pipe_mib+pt_mib+socks"   (t1, default 40+384+96+256)
 #   v54_pressure="pct+seconds"            (t5, default 85+90)
@@ -52,6 +55,9 @@ floor_pct=$(arg v56_floor); test -n "$floor_pct" || floor_pct=2
 cm_at=$(arg v56_cm); test -n "$cm_at" || cm_at=0
 cm_ctx=$(arg v56_cmctx); test -n "$cm_ctx" || cm_ctx=4
 reps=$(arg v57_reps); test -n "$reps" || reps=3
+v58_respawn=$(arg v58_respawn); test -n "$v58_respawn" || v58_respawn=0
+v58_ramp=$(arg v58_ramp)
+v58_recl=$(arg v58_recl); test -n "$v58_recl" || v58_recl=0
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -104,15 +110,19 @@ block verify.base verify
 test -r $d/layout && block layout cat $d/layout
 block bootlog sh -c "dmesg | grep 'madoki_v54:'"
 
+# #58: free pages and min watermark of Normal and DMA32, memory PSI totals
+zn() { awk '/^Node .* zone/{z=$4} /^ +pages free/{f=$3} /^ +min /{if (z=="Normal"||z=="DMA32") printf "%s_free=%s %s_min=%s ", z, f, z, $2}' /proc/zoneinfo; }
+psi() { awk '{for (i=2;i<=NF;i++) if ($i ~ /^total=/) {sub("total=","",$i); printf "psi_%s=%s ", $1, $i}}' /proc/pressure/memory 2>/dev/null; }
+
 # 1 Hz sampler (compact): window bounds, free, Ki and resize counters
 touch /tmp/sampling
 (
 	n=0
 	while test -e /tmp/sampling; do
 		if test -r $d/stats; then
-			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)) ' $d/stats | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)|v58\.[a-z_]+) ' $d/stats | grep -v '^v58\.loan_skip' | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		else
-			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		fi
 		n=$((n+si))
 		sleep $si
@@ -357,9 +367,10 @@ t10)
 		done
 		echo "cm end uptime=$(cut -d' ' -f1 /proc/uptime)"
 	}
-	echo "t10 soak_s=$soak_s unmov_pct=$unmov_pct floor_pct=$floor_pct cm_at=$cm_at"
+	echo "t10 soak_s=$soak_s unmov_pct=$unmov_pct floor_pct=$floor_pct cm_at=$cm_at respawn=$v58_respawn ramp=$v58_ramp recl=$v58_recl"
 	snap 0
-	/bin/v54_stress soak $soak_s /dev/loop0 /mnt $unmov_pct $floor_pct &
+	V58_RESPAWN=$v58_respawn V58_RAMP=$v58_ramp V58_RECL=$v58_recl \
+		/bin/v54_stress soak $soak_s /dev/loop0 /mnt $unmov_pct $floor_pct &
 	spid=$!
 	k=0
 	el=0
@@ -487,6 +498,8 @@ test -w $d/boot && echo end > $d/boot
 test -r $d/boot && block boot.end cat $d/boot
 test -r $d/resize_log && block rlog cat $d/resize_log
 test -r $d/ki_tstat && block tstat.end cat $d/ki_tstat
+test -r $d/oom && block v58oom cat $d/oom
+test -r $d/ticks && block v58ticks cat $d/ticks
 block vmstat grep -E '^(oom_kill|allocstall|compact_|pgmigrate_|thp_fault)' /proc/vmstat
 block meminfo cat /proc/meminfo
 block oom sh -c "dmesg | grep -E 'invoked oom-killer|Out of memory|Killed process|page allocation failure|BUG:|WARNING:|circular locking|inconsistent lock state|Bad page|KASAN|list_add corruption|list_del corruption|general protection|Oops|soft lockup|rcu.*stall|ki_torture' | head -40"

@@ -986,6 +986,7 @@ int filemap_add_folio(struct address_space *mapping, struct folio *folio,
 		if (!(gfp & __GFP_WRITE) && shadow)
 			workingset_refault(folio, shadow);
 		folio_add_lru(folio);
+		madoki_v58_note_pagecache(mapping, folio);
 	}
 	return ret;
 }
