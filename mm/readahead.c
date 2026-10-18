@@ -207,7 +207,8 @@ void page_cache_ra_unbounded(struct readahead_control *ractl,
 {
 	struct address_space *mapping = ractl->mapping;
 	unsigned long ra_folio_index, index = readahead_index(ractl);
-	gfp_t gfp_mask = readahead_gfp_mask(mapping);
+	gfp_t gfp_mask = madoki_v58_pagecache_gfp(mapping,
+						  readahead_gfp_mask(mapping));
 	unsigned long mark, i = 0;
 	unsigned int min_nrpages = mapping_min_folio_nrpages(mapping);
 
@@ -459,7 +460,8 @@ void page_cache_ra_order(struct readahead_control *ractl,
 	pgoff_t mark = index + ra->size - ra->async_size;
 	unsigned int nofs;
 	int err = 0;
-	gfp_t gfp = readahead_gfp_mask(mapping);
+	gfp_t gfp = madoki_v58_pagecache_gfp(mapping,
+					     readahead_gfp_mask(mapping));
 	unsigned int min_ra_size = max(4, mapping_min_folio_nrpages(mapping));
 
 	/*
@@ -737,7 +739,8 @@ void readahead_expand(struct readahead_control *ractl,
 	struct address_space *mapping = ractl->mapping;
 	struct file_ra_state *ra = ractl->ra;
 	pgoff_t new_index, new_nr_pages;
-	gfp_t gfp_mask = readahead_gfp_mask(mapping);
+	gfp_t gfp_mask = madoki_v58_pagecache_gfp(mapping,
+						  readahead_gfp_mask(mapping));
 	unsigned long min_nrpages = mapping_min_folio_nrpages(mapping);
 	unsigned int min_order = mapping_min_folio_order(mapping);
 

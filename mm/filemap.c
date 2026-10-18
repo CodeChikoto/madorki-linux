@@ -2482,7 +2482,8 @@ static int filemap_create_folio(struct file *file,
 	unsigned int min_order = mapping_min_folio_order(mapping);
 	pgoff_t index;
 
-	folio = filemap_alloc_folio(mapping_gfp_mask(mapping), min_order);
+	folio = filemap_alloc_folio(madoki_v58_pagecache_gfp(mapping,
+					mapping_gfp_mask(mapping)), min_order);
 	if (!folio)
 		return -ENOMEM;
 

@@ -289,6 +289,9 @@ static struct {
 	/* #58 M1: Ki packs toward the high end (size tree order, carve side) */
 	bool pack_right;
 	unsigned long pack_resorts;
+	/* #58 F4, F5b, M5 */
+	unsigned long grow_guard_stops, evac_target_refused;
+	atomic_long_t oom_drains, oom_drain_rescues, bdev_movable;
 } v54 = { .max_fit = -1, .size_root = RB_ROOT_CACHED, .pack_right = true };
 
 /* debugfs knobs */
@@ -327,6 +330,16 @@ static bool madoki_v58_pack_anchor = true;	/* M1: pack toward the anchor */
 static bool madoki_v58_steer_reclaimable = true; /* M6 (user decision) */
 static bool madoki_v58_highatomic_ki_first = true; /* M7 */
 static u32 madoki_v58_soft_open_mark;		/* M2: 0 low, 1 min watermark */
+/*
+ * #58 fixes decided by the observation round (0: #57).  oom_drain is on:
+ * in 33 of 43 Madorki debug kills (and in the upstream control) a zone
+ * would have met min with its per-cpu pages.  No kill showed a worker
+ * swing (grow_guard) or a reserve that kept soft-open shut (reserve_cap).
+ */
+static bool madoki_v58_oom_drain = true;	/* F5b */
+static bool madoki_v58_grow_guard;		/* F4 */
+static u32 madoki_v58_reserve_cap;		/* F6: pages, 0 = no cap */
+static bool madoki_v58_bdev_movable = true;	/* M5 */
 static DEFINE_MUTEX(madoki_v54_profile_mutex);
 
 #define MADOKI_V54_KICK_MISS		0
@@ -349,8 +362,14 @@ static bool madoki_v54_worker_context(void)
 /* Free window memory kept for unmovable demand even under pressure. */
 static unsigned long madoki_v54_reserve(void)
 {
+	unsigned long peak = READ_ONCE(v54.demand_peak);
+	u32 cap = READ_ONCE(madoki_v58_reserve_cap);
+
+	/* #58 F6: a burst's peak may not hold more than reserve_cap back */
+	if (cap && peak > cap)
+		peak = cap;
 	return ((unsigned long)READ_ONCE(madoki_v54_slack_low) <<
-		pageblock_order) + READ_ONCE(v54.demand_peak);
+		pageblock_order) + peak;
 }
 
 /*
@@ -2767,6 +2786,64 @@ static void madoki_v58_oom_commit(bool killed)
 }
 
 /*
+ * #58 F5b (oom_drain): __alloc_pages_may_oom(), oom_lock held, the loan
+ * failed and a task is about to be killed.  Per-cpu pages are not in
+ * NR_FREE_PAGES; the slowpath drains them once after direct reclaim, but
+ * the lists refill before the decision (POST57 Q3: Normal 368 kB below
+ * min with 17.9 MB on its per-cpu lists).  If some zone the request may
+ * use would meet its min watermark with them, drain and retry once before
+ * killing (movable requests as a loan, see below).  Sleepable context:
+ * the OOM path is reached only with direct reclaim.
+ */
+static struct page *madoki_v58_oom_drain_retry(gfp_t gfp, unsigned int order,
+						const struct alloc_context *ac)
+{
+	struct zoneref *z;
+	struct zone *zone;
+	struct page *page;
+	bool worth = false;
+
+	if (!READ_ONCE(madoki_v58_oom_drain) || !READ_ONCE(v54.active))
+		return NULL;
+	for_each_zone_zonelist_nodemask(zone, z, ac->zonelist,
+					ac->highest_zoneidx, ac->nodemask) {
+		unsigned long pcp = 0;
+		int cpu;
+
+		for_each_online_cpu(cpu)
+			pcp += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset,
+						     cpu)->count);
+		if (zone_page_state_snapshot(zone, NR_FREE_PAGES) + pcp >
+		    min_wmark_pages(zone) +
+		    zone->lowmem_reserve[ac->highest_zoneidx]) {
+			worth = true;
+			break;
+		}
+	}
+	if (!worth)
+		return NULL;
+	atomic_long_inc(&v54.oom_drains);
+	drain_all_pages(NULL);
+	/*
+	 * A movable request retries as a counted loan (all of Ki at the min
+	 * watermark): the zone may meet min only with the window's reserve
+	 * counted -- 17 of 72 #58 debug kills (O2, O3) -- and a loan is what
+	 * the window gives before a kill.  Others retry with their own flags.
+	 */
+	if (ac->migratetype == MIGRATE_MOVABLE)
+		page = madoki_v54_try_loan(gfp | __GFP_HARDWALL, order,
+					   ALLOC_CPUSET, ac);
+	else
+		page = get_page_from_freelist((gfp | __GFP_HARDWALL) &
+					      ~__GFP_DIRECT_RECLAIM, order,
+					      ALLOC_WMARK_MIN | ALLOC_CPUSET |
+					      madoki_v54_alloc_flags(gfp), ac);
+	if (page)
+		atomic_long_inc(&v54.oom_drain_rescues);
+	return page;
+}
+
+/*
  * get_page_from_freelist(): the managed zone failed the watermark @mark.
  * Movable: would it have passed with Ki counted (memory withheld)?
  * Non-movable: the request leaves the zone (its Ki may still fit it).
@@ -2826,6 +2903,28 @@ void madoki_v58_note_pagecache(struct address_space *mapping,
 	atomic_long_add(folio_nr_pages(folio),
 			&v54.pagecache[bdev][madoki_v54_in_window(
 						folio_pfn(folio))]);
+}
+
+/*
+ * #58 M5: block-device page cache is allocated with the mapping's GFP_USER
+ * (block/bdev.c), unmovable by label although it is LRU, reclaimable and
+ * migratable (def_blk_aops.migrate_folio), so Ki served it as unmovable:
+ * in the #58 debug smoke 54 % of the window's unmovable pages were raw
+ * block-device reads.  While Madorki is on, the read-side allocations of
+ * such mappings (readahead, filemap_create_folio) get __GFP_MOVABLE.
+ * Metadata read through getblk keeps its own gfp (sb_bread_unmovable is
+ * untouched), and the mapping's gfp is not changed.  Knob bdev_movable.
+ */
+gfp_t madoki_v58_pagecache_gfp(struct address_space *mapping, gfp_t gfp)
+{
+	struct inode *host = mapping->host;
+
+	if (!READ_ONCE(madoki_v58_bdev_movable) || !READ_ONCE(v54.active) ||
+	    (gfp & __GFP_MOVABLE) || !host || !S_ISBLK(host->i_mode) ||
+	    !mapping->a_ops->migrate_folio)
+		return gfp;
+	atomic_long_inc(&v54.bdev_movable);
+	return gfp | __GFP_MOVABLE;
 }
 
 static const char * const madoki_v58_leave_name[MADOKI_V58_LEAVE_NR] = {
@@ -2908,6 +3007,23 @@ static int madoki_v58_oom_show(struct seq_file *m, void *v)
 DEFINE_SHOW_ATTRIBUTE(madoki_v58_oom);
 
 /*
+ * #58 F4 (grow_guard): evacuation moves free memory from the outside into
+ * the window (a target outside, the source page freed to Ki).  Under
+ * pressure (outside below its high watermark) that takes memory movable
+ * requests need now, so no target is allocated then; migrate_range()
+ * stops at the -ENOMEM and the pages stay for a later tick.
+ */
+static struct folio *madoki_v58_evac_target(struct folio *src,
+					    unsigned long private)
+{
+	if (READ_ONCE(madoki_v58_grow_guard) && madoki_v54_pressure(v54.zone)) {
+		v54.evac_target_refused++;
+		return NULL;
+	}
+	return alloc_migration_target(src, private);
+}
+
+/*
  * Migrate the movable pages of [start, end) out of the window.  Targets
  * come from the normal movable path (never the window) without direct
  * reclaim: maintenance only uses memory that is already free.
@@ -2962,7 +3078,7 @@ static int madoki_v54_migrate_range(struct zone *zone, unsigned long start,
 			break;
 		}
 		succeeded = 0;
-		ret = migrate_pages(&cc.migratepages, alloc_migration_target,
+		ret = migrate_pages(&cc.migratepages, madoki_v58_evac_target,
 				    NULL, (unsigned long)&mtc, cc.mode,
 				    MR_COMPACTION, &succeeded);
 		*migrated += succeeded;
@@ -3374,6 +3490,7 @@ static void madoki_v54_workfn(struct work_struct *work)
 	unsigned long low, missed, delay = MADOKI_V54_TICK_MS;
 	unsigned long grown[MADOKI_V54_MAX_GROW_PER_TICK];
 	unsigned long grown_mov[MADOKI_V54_MAX_GROW_PER_TICK];
+	unsigned long absorbed0;
 	unsigned long last_block;
 	bool pressure, miss;
 	int i, n_grown = 0;
@@ -3422,11 +3539,26 @@ static void madoki_v54_workfn(struct work_struct *work)
 	      v54.demand_ewma + missed;
 	if (pressure && !miss)
 		low = 0;
+	absorbed0 = v54.grow_free_pages;
 	for (i = 0; i < MADOKI_V54_MAX_GROW_PER_TICK; i++) {
 		unsigned long mov = 0, pick;
 
 		if (READ_ONCE(v54.nr_free) >= low)
 			break;
+		/*
+		 * #58 F4 (grow_guard): growth moves the new blocks' free pages
+		 * out of the movable side.  Stop once that has pushed the
+		 * outside under pressure, unless Ki missed demand this tick,
+		 * and never absorb more than the missed demand plus the slack.
+		 */
+		if (READ_ONCE(madoki_v58_grow_guard) && i &&
+		    ((!miss && madoki_v54_pressure(zone)) ||
+		     v54.grow_free_pages - absorbed0 >
+		     missed + ((unsigned long)madoki_v54_slack_low <<
+			       pageblock_order))) {
+			v54.grow_guard_stops++;
+			break;
+		}
 		pick = madoki_v54_try_grow(zone, pressure, &mov);
 		if (pick == ULONG_MAX)
 			break;
@@ -4612,10 +4744,19 @@ static int madoki_v54_stats_show(struct seq_file *m, void *v)
 	seq_printf(m, "v58.pack_resorts %lu\n", v54.pack_resorts);
 	seq_printf(m, "v58.reclaimable_out_pages %ld\n",
 		   atomic_long_read(&v54.reclaimable_out_pages));
-	seq_printf(m, "knobs58 memavail_holdback=%d pack_anchor=%d steer_reclaimable=%d highatomic_ki_first=%d soft_open_mark=%u\n",
+	seq_printf(m, "v58.grow_guard_stops %lu\n", v54.grow_guard_stops);
+	seq_printf(m, "v58.evac_target_refused %lu\n", v54.evac_target_refused);
+	seq_printf(m, "v58.oom_drains %ld\n", atomic_long_read(&v54.oom_drains));
+	seq_printf(m, "v58.oom_drain_rescues %ld\n",
+		   atomic_long_read(&v54.oom_drain_rescues));
+	seq_printf(m, "v58.bdev_movable %ld\n",
+		   atomic_long_read(&v54.bdev_movable));
+	seq_printf(m, "knobs58 memavail_holdback=%d pack_anchor=%d steer_reclaimable=%d highatomic_ki_first=%d soft_open_mark=%u oom_drain=%d grow_guard=%d reserve_cap=%u bdev_movable=%d\n",
 		   madoki_v58_memavail, madoki_v58_pack_anchor,
 		   madoki_v58_steer_reclaimable,
-		   madoki_v58_highatomic_ki_first, madoki_v58_soft_open_mark);
+		   madoki_v58_highatomic_ki_first, madoki_v58_soft_open_mark,
+		   madoki_v58_oom_drain, madoki_v58_grow_guard,
+		   madoki_v58_reserve_cap, madoki_v58_bdev_movable);
 	seq_printf(m, "ki_timing %d\n", READ_ONCE(madoki_v57_timing));
 	seq_printf(m, "knobs grow_highatomic=%d shrink_hysteresis=%d shrink_min_age_ms=%u soft_refill_cap=%u worker_guard=%d ki_tiebreak=%d soft_edge=%d evac_capacity=%d seed_cluster=%d seed_max=%u\n",
 		   madoki_v54_grow_highatomic, madoki_v54_shrink_hysteresis,
@@ -4741,8 +4882,8 @@ static void madoki_v54_verify_locked(struct zone *zone,
 
 		e = rb_entry(n, struct madoki_v54_ext, size_rb);
 		r->size_nodes++;
-		if (prev && (prev->len > e->len ||
-			     (prev->len == e->len && prev->start >= e->start)))
+		/* strictly increasing in the tree's own order (#58: pack side) */
+		if (prev && !madoki_v57_size_less(prev, e))
 			r->bad_order++;
 		want = madoki_v54_fit(e->start, e->len);
 		if (e->fit != want)
@@ -5952,6 +6093,10 @@ static int __init madoki_v54_debugfs_init(void)
 			    &madoki_v58_highatomic_ki_first);
 	debugfs_create_u32("soft_open_mark", 0600, d,
 			   &madoki_v58_soft_open_mark);
+	debugfs_create_bool("oom_drain", 0600, d, &madoki_v58_oom_drain);
+	debugfs_create_bool("grow_guard", 0600, d, &madoki_v58_grow_guard);
+	debugfs_create_u32("reserve_cap", 0600, d, &madoki_v58_reserve_cap);
+	debugfs_create_bool("bdev_movable", 0600, d, &madoki_v58_bdev_movable);
 	debugfs_create_file("oom", 0400, d, NULL, &madoki_v58_oom_fops);
 	debugfs_create_file("ticks", 0400, d, NULL, &madoki_v58_ticks_fops);
 	return 0;

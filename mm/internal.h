@@ -78,10 +78,16 @@ void madoki_v54_memblock_init(void);
 void madoki_v58_note_pagecache(struct address_space *mapping,
 			       struct folio *folio);
 unsigned long madoki_v58_memavail_holdback(void);
+gfp_t madoki_v58_pagecache_gfp(struct address_space *mapping, gfp_t gfp);
 #else
 static inline unsigned long madoki_v58_memavail_holdback(void)
 {
 	return 0;
+}
+static inline gfp_t madoki_v58_pagecache_gfp(struct address_space *mapping,
+					     gfp_t gfp)
+{
+	return gfp;
 }
 static inline void madoki_v54_show_ki(struct zone *zone)
 {
