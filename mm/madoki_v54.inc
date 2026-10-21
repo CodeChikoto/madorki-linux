@@ -76,16 +76,19 @@
  * (the early window's zone end, a runtime seed's first or last block) is
  * its anchor: it never shrinks and the window grows only at the other
  * edge, so the window cannot slide inward and divide the movable side.
- * #59 knob grow_minimal (default 1): growth migrates only the shortfall.
- * The worker extends the window only until the new blocks' free and
- * movable pages cover what Ki lacks, absorbs their free pages, and then
- * migrates just the pages still missing -- aligned 8-page chunks with the
- * fewest movable pages first -- from the free edge inward; the movable
- * pages left in the window stay until a later shortfall needs them (no
- * purify on idle ticks).  Its target covers the next burst: the slowly
- * decaying peak of the net pages steered requests took from Ki (or
- * missed) in one tick, instead of misses alone.  0 is #58: extend until the free pages alone
- * cover the target, then evacuate every grown block.  #59 knob
+ * #59 knob grow_minimal (default 0, the #58 growth: extend until the free
+ * pages alone cover the target, then evacuate every grown block).  1:
+ * growth migrates only the shortfall.  The worker extends the window only
+ * until the new blocks' free and movable pages cover what Ki lacks,
+ * absorbs their free pages, and then migrates just the pages still
+ * missing -- aligned 8-page chunks with the fewest movable pages first --
+ * from the free edge inward; the movable pages left in the window stay
+ * until a later shortfall needs them (no purify on idle ticks).  Its
+ * target covers the next burst: the slowly decaying peak of the net pages
+ * steered requests took from Ki (or missed) in one tick, instead of
+ * misses alone.  This is not the extension the user confirmed on
+ * 2026-10-22 (per request, the fewest whole pageblocks, all their movable
+ * pages migrated, no ahead-of-demand headroom), so it stays off.  #59 knob
  * headroom_floor (default 1): the growth target keeps the fixed slack_low
  * floor; 0 drops it (demand-derived headroom only; the reserve keeps it).
  */
@@ -396,7 +399,7 @@ static bool madoki_v58_bdev_movable = true;	/* M5 */
 /* #59 */
 static bool madoki_v59_anchor_hold = true;
 static bool madoki_v59_oom_loan = true;		/* 0: no loan (controls) */
-static bool madoki_v59_grow_minimal = true;	/* C */
+static bool madoki_v59_grow_minimal;		/* C: off, see the header */
 static bool madoki_v59_headroom_floor = true;	/* D: A/B knob */
 static DEFINE_MUTEX(madoki_v54_profile_mutex);
 
