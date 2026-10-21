@@ -35712,6 +35712,8 @@ __alloc_pages_may_oom(gfp_t gfp_mask, unsigned int order,
 #endif
 
 #ifdef CONFIG_MADOKI
+	/* #59: what this OOM-path entry would be decided by */
+	madoki_v59_oom_entry(gfp_mask, order, ac);
 	/* #58 F5b: free pages parked on per-cpu lists, before any kill */
 	page = madoki_v58_oom_drain_retry(gfp_mask, order, ac);
 	if (page)
