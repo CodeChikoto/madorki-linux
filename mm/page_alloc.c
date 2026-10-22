@@ -1779,6 +1779,8 @@ struct madoki_fix1_request_ctx {
 	bool oom_rescue;
 	bool progress_shrink_requested;
 	bool v54_soft;			/* entered the window while soft-open */
+	bool v60_tried;			/* #60: extended (or may not) itself */
+	bool v60_claimed;		/* #60: tried a claim before rmqueue */
 };
 
 #include "madoki_causal.inc"
@@ -33677,7 +33679,7 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 #ifdef CONFIG_MADOKI
 		/* #58 M6: RECLAIMABLE too, unless steer_reclaimable=0 */
 		if (madoki_v58_steered(migratetype)) {
-			page = madoki_v54_rmqueue_unmovable(zone, order);
+			page = madoki_v54_rmqueue_unmovable(zone, order, fix1);
 			if (page)
 				return page;
 		}
@@ -34581,7 +34583,7 @@ struct page *rmqueue_buddy(struct zone *preferred_zone, struct zone *zone,
 #ifdef CONFIG_MADOKI
 			/* #58 M7: the window first, the reserve after */
 			if (madoki_v58_ki_before_highatomic(zone, migratetype))
-				page = madoki_v54_rmqueue_unmovable(zone, order);
+				page = madoki_v54_rmqueue_unmovable(zone, order, fix1);
 			if (!page)
 #endif
 			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC,
@@ -35425,6 +35427,15 @@ retry:
 		}
 
 		cond_accept_memory(zone, order);
+
+#ifdef CONFIG_MADOKI
+		/*
+		 * #60: a steered request Ki cannot fit extends the window
+		 * first, before the watermark test looks for an order-sized
+		 * chunk.
+		 */
+		madoki_v60_request(zone, order, gfp_mask, alloc_flags, ac);
+#endif
 
 		/*
 		 * Detect whether the number of free pages is below high

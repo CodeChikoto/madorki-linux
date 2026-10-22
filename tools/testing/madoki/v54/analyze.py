@@ -81,6 +81,12 @@ def main(outdir):
             torture[k[len("tt."):]] = t
     kistat = {k[len("ki."):]: v.strip().splitlines() for k, v in b.items()
               if k.startswith("ki.")}
+    # #60: the acceptance test's lines and result, and the extension log
+    xt_body = b.get("ext_test", "")
+    xt_lines = [l for l in xt_body.splitlines() if " => " in l]
+    xt_res = re.search(r"result: (\w+) pass=(\d+) fail=(\d+) skip=(\d+)", xt_body)
+    extlog = [l.split() for l in b.get("extlog", "").splitlines()
+              if l and l[0].isdigit()]
     issues = [l for l in text.splitlines()
               if KERNEL_ISSUE.search(l) and not l.startswith("knob ")]
     keys = ["v54.expand_sync", "v54.expand_async", "v54.expand_reject_cost",
@@ -148,6 +154,16 @@ def main(outdir):
             if torture else None,
         "ki": kistat,
         "max_nr_ext": max([v.get("v54.max_nr_ext", 0) for v in stats.values()] or [0]),
+        "ext_test": {"result": xt_res.group(1), "pass": int(xt_res.group(2)),
+                     "fail": int(xt_res.group(3)), "skip": int(xt_res.group(4)),
+                     "failed": [l for l in xt_lines if l.endswith("FAIL")]}
+            if xt_res else None,
+        "ext_log": {"records": len(extlog),
+                    "by_kind": {k: sum(1 for r in extlog if r[4] == k)
+                                for k in ("sync", "claim", "worker")},
+                    "blocks": sum(int(r[8]) for r in extlog),
+                    "fit": sum(int(r[7]) for r in extlog)},
+        "v60": {k: v for k, v in last.items() if k.startswith("v60.")},
         "samples": len(samples),
         "workload": re.findall(r"^(?:FILL|CHURN|PRESSURE) .*$", text, re.M)[-6:],
     }

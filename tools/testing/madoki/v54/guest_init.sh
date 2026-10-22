@@ -4,7 +4,7 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t4|t5|t6|t7|t8|t9|t10|t11
+#   v54_test=t1|t4|t5|t6|t7|t8|t9|t10|t11|t12|t13
 #                     t1: fill + churn + release; t5: pressure run;
 #                     t7: long soak (v54_soak seconds, default 3600);
 #                     t8: #56 Ki free-list torture (ki_torture) under pressure;
@@ -13,7 +13,10 @@
 #                     Ki tree sizes sampled, optional CoreMark-PRO pause
 #                     t11: #57 Ki operation cost (ki_timing) under the in-kernel
 #                     torture: v57_reps x (rand v56_tt s, frag v56_mib)
+#                     t13: #60 per-request extension acceptance (ext_test)
+#                     after a movable tmpfs fill of v60_fill % of MemAvailable
 #   v57_reps=<n>      t11 repetitions (default 3)
+#   v60_fill=<pct>    t13 tmpfs fill, % of MemAvailable (default 55)
 #   v56_unmov=<pct>   t10 unmovable wave peak, % of MemTotal (default 25)
 #   v56_floor=<pct>   t10 movable floor, % of starting MemAvailable (default 2)
 #   v56_cm=<s>        t10: pause the soak at this second and run CoreMark-PRO
@@ -58,6 +61,7 @@ reps=$(arg v57_reps); test -n "$reps" || reps=3
 v58_respawn=$(arg v58_respawn); test -n "$v58_respawn" || v58_respawn=0
 v58_ramp=$(arg v58_ramp)
 v58_recl=$(arg v58_recl); test -n "$v58_recl" || v58_recl=0
+v60_fill=$(arg v60_fill); test -n "$v60_fill" || v60_fill=55
 
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
@@ -120,7 +124,7 @@ touch /tmp/sampling
 	n=0
 	while test -e /tmp/sampling; do
 		if test -r $d/stats; then
-			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)|v58\.[a-z_]+) ' $d/stats | grep -v '^v58\.loan_skip' | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)|v58\.[a-z_]+|v60\.(sync_runs|sync_blocks|sync_fail|claim_runs|claim_blocks|worker_runs|worker_blocks|worker_fail|migrated|migrated_req|blocked|pend|queued|req_ns_sum|req_ns_max)) ' $d/stats | grep -v '^v58\.loan_skip' | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		else
 			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		fi
@@ -453,6 +457,26 @@ t12)
 	block stats.post stats
 	block verify.post verify
 	;;
+t13)
+	# #60: per-request extension, checked against a brute-force oracle of
+	# the fewest blocks (ext_test): in-window fit, minimal and aligned
+	# extensions, full evacuation, occupants, requests that cannot wait,
+	# shrink.  Movable memory first fills the blocks next to the window.
+	mib=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) * v60_fill / 100 / 1024 ))
+	mkdir -p /fill && mount -t tmpfs -o size=${mib}m fill /fill &&
+		dd if=/dev/zero of=/fill/f bs=1M count=$mib 2>/dev/null
+	echo "t13 fill_mib=$mib rc=$?"
+	sleep 3
+	block stats.filled stats
+	block verify.filled verify
+	block ext_test sh -c "echo run > $d/ext_test; echo xt_rc=\$?; cat $d/ext_test"
+	block stats.tested stats
+	block verify.tested verify
+	rm -f /fill/f; umount /fill
+	sleep 5
+	block stats.post stats
+	block verify.post verify
+	;;
 t6)
 	# invariants under compaction, reclaim, THP and contiguous allocation,
 	# with profile off/on cycles while unmovable churn runs
@@ -497,6 +521,7 @@ sleep 2
 test -w $d/boot && echo end > $d/boot
 test -r $d/boot && block boot.end cat $d/boot
 test -r $d/resize_log && block rlog cat $d/resize_log
+test -r $d/ext_log && block extlog cat $d/ext_log
 test -r $d/ki_tstat && block tstat.end cat $d/ki_tstat
 test -r $d/oom && block v58oom cat $d/oom
 test -r $d/ticks && block v58ticks cat $d/ticks
