@@ -876,6 +876,7 @@ isolate_migratepages_block(struct compact_control *cc, unsigned long low_pfn,
 	 * still migrate their movable pages.
 	 */
 	if (!cc->alloc_contig && pb_page &&
+	    pageblock_hybrid_compaction_skip(cc->order) &&
 	    pageblock_is_hybrid_tracked(pb_page)) {
 		cc->migrate_pfn = end_pfn;
 		return 0;

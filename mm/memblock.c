@@ -2270,6 +2270,8 @@ void __init memblock_free_all(void)
 
 	pages = free_low_memory_core_early();
 	totalram_pages_add(pages);
+	/* what memblock keeps is unmovable memory the page allocator never saw */
+	pageblock_tracking_seed_reserved();
 }
 
 /* Keep a table to reserve named memory */

@@ -123,11 +123,18 @@ struct free_area {
 struct pglist_data;
 
 #ifdef CONFIG_COMPACTION
+/*
+ * Side table of a zone.  page_bits: one bit per page of the span, set while
+ * the page is allocated by a non-movable request or is boot-reserved;
+ * nr_unmovable: how many bits a pageblock has set; bitmap: pageblocks Linux
+ * labels movable that held both kinds of pages when last looked at.
+ */
 struct pageblock_hybrid_tracking {
 	unsigned long		start_pfn;
 	unsigned long		nr_pageblocks;
 	unsigned long		*bitmap;
 	atomic_t		*nr_unmovable;
+	unsigned long		*page_bits;
 	bool			dynamic;
 };
 #endif

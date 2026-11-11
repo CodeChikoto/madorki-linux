@@ -1553,7 +1553,12 @@ void __init init_pageblock_hybrid_tracking(struct zone *zone);
 void setup_pageblock_hybrid_tracking(struct zone *zone);
 void pageblock_mark_unmovable_alloc(struct page *page, unsigned int order);
 void pageblock_mark_unmovable_free(struct page *page, unsigned int order);
+void pageblock_mark_unmovable_range(unsigned long pfn, unsigned long nr_pages);
 bool pageblock_is_hybrid_tracked(struct page *page);
+bool pageblock_hybrid_compaction_skip(int order);
+unsigned int pageblock_unmovable_pages(struct zone *zone, unsigned long pfn);
+unsigned int pageblock_unmovable_content(struct zone *zone, unsigned long pfn);
+void __init pageblock_tracking_seed_reserved(void);
 #else
 static inline void init_pageblock_hybrid_tracking(struct zone *zone)
 {
@@ -1573,9 +1578,35 @@ static inline void pageblock_mark_unmovable_free(struct page *page,
 {
 }
 
+static inline void pageblock_mark_unmovable_range(unsigned long pfn,
+						  unsigned long nr_pages)
+{
+}
+
 static inline bool pageblock_is_hybrid_tracked(struct page *page)
 {
 	return false;
+}
+
+static inline bool pageblock_hybrid_compaction_skip(int order)
+{
+	return false;
+}
+
+static inline unsigned int pageblock_unmovable_pages(struct zone *zone,
+						     unsigned long pfn)
+{
+	return 0;
+}
+
+static inline unsigned int pageblock_unmovable_content(struct zone *zone,
+						       unsigned long pfn)
+{
+	return 0;
+}
+
+static inline void pageblock_tracking_seed_reserved(void)
+{
 }
 #endif
 

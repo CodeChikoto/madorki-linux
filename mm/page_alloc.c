@@ -13269,6 +13269,18 @@ static bool pageblock_tracking_should_mark_alloc(gfp_t gfp_flags)
 	return gfp_migratetype(gfp_flags) != MIGRATE_MOVABLE;
 }
 
+/*
+ * Whether migration can move the allocated page @head (a head or an
+ * order-0 page).  Slab and page table pages never: a full slab's list
+ * poison overlays page->mapping and can read as movable_ops.
+ */
+static bool pageblock_page_movable(struct page *head)
+{
+	if (PageSlab(head) || PageTable(head))
+		return false;
+	return PageLRU(head) || __PageMovable(head);
+}
+
 static void pageblock_scan_allocated_mobility(struct page *page,
 					      bool *saw_movable,
 					      bool *saw_unmovable)
@@ -13312,7 +13324,7 @@ static void pageblock_scan_allocated_mobility(struct page *page,
 			unsigned long head_pfn = page_to_pfn(head);
 
 			if (head_pfn < start_pfn && head_pfn != last_external_head) {
-				if (PageLRU(head) || __PageMovable(head))
+				if (pageblock_page_movable(head))
 					*saw_movable = true;
 				else
 					*saw_unmovable = true;
@@ -13332,7 +13344,7 @@ static void pageblock_scan_allocated_mobility(struct page *page,
 			continue;
 		}
 
-		if (PageLRU(iter) || __PageMovable(iter))
+		if (pageblock_page_movable(iter))
 			*saw_movable = true;
 		else
 			*saw_unmovable = true;
@@ -13377,6 +13389,49 @@ static bool pageblock_hybrid_tracking_index(
 
 	*idx = (block_pfn - tracking->start_pfn) >> pageblock_order;
 	return *idx < tracking->nr_pageblocks;
+}
+
+/* The page bits of pageblock @idx: BITS_TO_LONGS(pageblock_nr_pages) words. */
+static inline unsigned long *
+pageblock_page_bits(const struct pageblock_hybrid_tracking *tracking,
+		    unsigned long idx)
+{
+	return tracking->page_bits +
+	       idx * BITS_TO_LONGS(pageblock_nr_pages);
+}
+
+/*
+ * Set or clear the page bits [@start, @start + @nr) and return how many
+ * changed.  Word by word and atomic: allocations and frees of other pages
+ * update the same words without a common lock.  Clearing reads first, so
+ * a free of unmarked pages writes nothing.
+ */
+static unsigned int pageblock_change_page_bits(unsigned long *map,
+					       unsigned long start,
+					       unsigned long nr, bool set)
+{
+	unsigned int changed = 0;
+
+	while (nr) {
+		unsigned long off = start % BITS_PER_LONG;
+		unsigned long k = min(nr, BITS_PER_LONG - off);
+		unsigned long mask = (k == BITS_PER_LONG ? ~0UL :
+				      (BIT(k) - 1)) << off;
+		unsigned long *word = &map[start / BITS_PER_LONG];
+		unsigned long old;
+
+		if (set) {
+			old = atomic_long_fetch_or(mask, (atomic_long_t *)word);
+			changed += hweight_long(mask & ~old);
+		} else if (READ_ONCE(*word) & mask) {
+			old = atomic_long_fetch_andnot(mask,
+						       (atomic_long_t *)word);
+			changed += hweight_long(mask & old);
+		}
+		start += k;
+		nr -= k;
+	}
+	return changed;
 }
 
 #ifdef CONFIG_MADOKI
@@ -14001,18 +14056,47 @@ madoki_note_unmovable_alloc_pb_observation(struct page *page, unsigned int order
 }
 #endif
 
+/*
+ * One allocation holds the hybrid bitmap, the page bits (both arrays of
+ * long) and the counters.
+ */
+static bool pageblock_hybrid_tracking_layout(unsigned long nr_pageblocks,
+					     size_t *bitmap_bytes,
+					     size_t *bits_bytes,
+					     size_t *total_bytes)
+{
+	size_t counts_bytes = array_size(nr_pageblocks, sizeof(atomic_t));
+
+	*bitmap_bytes = BITS_TO_LONGS(nr_pageblocks) * sizeof(unsigned long);
+	*bits_bytes = array_size(BITS_TO_LONGS(nr_pageblocks << pageblock_order),
+				 sizeof(unsigned long));
+	/* a pageblock's page bits are whole words */
+	if (pageblock_nr_pages % BITS_PER_LONG || *bits_bytes == SIZE_MAX ||
+	    nr_pageblocks > (ULONG_MAX >> pageblock_order))
+		return false;
+	return !check_add_overflow(*bitmap_bytes, *bits_bytes, total_bytes) &&
+	       !check_add_overflow(*total_bytes, counts_bytes, total_bytes);
+}
+
+static void pageblock_hybrid_tracking_attach(
+		struct pageblock_hybrid_tracking *tracking, void *storage,
+		size_t bitmap_bytes, size_t bits_bytes)
+{
+	tracking->bitmap = storage;
+	tracking->page_bits = (unsigned long *)((char *)storage + bitmap_bytes);
+	tracking->nr_unmovable = (atomic_t *)((char *)storage + bitmap_bytes +
+					      bits_bytes);
+}
+
 static bool alloc_pageblock_hybrid_tracking_runtime(
 		unsigned long nr_pageblocks, int nid,
 		struct pageblock_hybrid_tracking *tracking)
 {
-	size_t bitmap_bytes = BITS_TO_LONGS(nr_pageblocks) *
-			      sizeof(*tracking->bitmap);
-	size_t counts_bytes = array_size(nr_pageblocks,
-					 sizeof(*tracking->nr_unmovable));
-	size_t total_bytes;
+	size_t bitmap_bytes, bits_bytes, total_bytes;
 	void *storage;
 
-	if (check_add_overflow(bitmap_bytes, counts_bytes, &total_bytes))
+	if (!pageblock_hybrid_tracking_layout(nr_pageblocks, &bitmap_bytes,
+					      &bits_bytes, &total_bytes))
 		return false;
 
 	storage = kvzalloc_node(total_bytes, GFP_KERNEL, nid);
@@ -14021,8 +14105,8 @@ static bool alloc_pageblock_hybrid_tracking_runtime(
 	if (!storage)
 		return false;
 
-	tracking->bitmap = storage;
-	tracking->nr_unmovable = (atomic_t *)((char *)storage + bitmap_bytes);
+	pageblock_hybrid_tracking_attach(tracking, storage, bitmap_bytes,
+					 bits_bytes);
 	return true;
 }
 
@@ -14030,14 +14114,11 @@ static bool __init alloc_pageblock_hybrid_tracking_boot(
 		unsigned long nr_pageblocks, int nid,
 		struct pageblock_hybrid_tracking *tracking)
 {
-	size_t bitmap_bytes = BITS_TO_LONGS(nr_pageblocks) *
-			      sizeof(*tracking->bitmap);
-	size_t counts_bytes = array_size(nr_pageblocks,
-					 sizeof(*tracking->nr_unmovable));
-	size_t total_bytes;
+	size_t bitmap_bytes, bits_bytes, total_bytes;
 	void *storage;
 
-	if (check_add_overflow(bitmap_bytes, counts_bytes, &total_bytes))
+	if (!pageblock_hybrid_tracking_layout(nr_pageblocks, &bitmap_bytes,
+					      &bits_bytes, &total_bytes))
 		return false;
 
 	storage = memblock_alloc_node(total_bytes, SMP_CACHE_BYTES, nid);
@@ -14046,8 +14127,8 @@ static bool __init alloc_pageblock_hybrid_tracking_boot(
 
 	memset(storage, 0, total_bytes);
 	tracking->dynamic = false;
-	tracking->bitmap = storage;
-	tracking->nr_unmovable = (atomic_t *)((char *)storage + bitmap_bytes);
+	pageblock_hybrid_tracking_attach(tracking, storage, bitmap_bytes,
+					 bits_bytes);
 	return true;
 }
 
@@ -14065,8 +14146,8 @@ static void copy_pageblock_hybrid_tracking(
 {
 	unsigned long start_pfn, end_pfn, pfn;
 
-	if (!dst->bitmap || !dst->nr_unmovable ||
-	    !src->bitmap || !src->nr_unmovable)
+	if (!dst->bitmap || !dst->nr_unmovable || !dst->page_bits ||
+	    !src->bitmap || !src->nr_unmovable || !src->page_bits)
 		return;
 
 	start_pfn = max(dst->start_pfn, src->start_pfn);
@@ -14081,6 +14162,9 @@ static void copy_pageblock_hybrid_tracking(
 
 		atomic_set(&dst->nr_unmovable[dst_idx],
 			   atomic_read(&src->nr_unmovable[src_idx]));
+		memcpy(pageblock_page_bits(dst, dst_idx),
+		       pageblock_page_bits(src, src_idx),
+		       BITS_TO_LONGS(pageblock_nr_pages) * sizeof(long));
 		if (test_bit(src_idx, src->bitmap))
 			__set_bit(dst_idx, dst->bitmap);
 	}
@@ -14098,7 +14182,8 @@ void __init init_pageblock_hybrid_tracking(struct zone *zone)
 	if (zone->pageblock_hybrid.start_pfn == start_pfn &&
 	    zone->pageblock_hybrid.nr_pageblocks == nr_pageblocks &&
 	    zone->pageblock_hybrid.bitmap &&
-	    zone->pageblock_hybrid.nr_unmovable)
+	    zone->pageblock_hybrid.nr_unmovable &&
+	    zone->pageblock_hybrid.page_bits)
 		return;
 
 	if (!alloc_pageblock_hybrid_tracking_boot(nr_pageblocks,
@@ -14134,7 +14219,7 @@ void setup_pageblock_hybrid_tracking(struct zone *zone)
 
 	if (old.start_pfn == start_pfn &&
 	    old.nr_pageblocks == nr_pageblocks &&
-	    old.bitmap && old.nr_unmovable)
+	    old.bitmap && old.nr_unmovable && old.page_bits)
 		return;
 
 	if (!alloc_pageblock_hybrid_tracking_runtime(nr_pageblocks,
@@ -14152,6 +14237,16 @@ void setup_pageblock_hybrid_tracking(struct zone *zone)
 	free_pageblock_hybrid_tracking(&old);
 }
 
+/*
+ * Every page a non-movable request holds is marked, whatever the label of
+ * its pageblock: a block that is relabelled later (a HIGHATOMIC reserve
+ * handed back, an UNMOVABLE block claimed by a movable request) keeps its
+ * marks.  The counter of a pageblock is the number of its marked pages --
+ * exact, because a free clears the bits of the pages it frees and
+ * subtracts only those.  A free in a pageblock without marked pages costs
+ * the read of its counter: the freed page was marked before its allocation
+ * returned, so a counter of zero means it is not.
+ */
 static void update_pageblock_hybrid_tracking(struct page *page,
 					     unsigned int order, bool alloc)
 {
@@ -14164,74 +14259,57 @@ static void update_pageblock_hybrid_tracking(struct page *page,
 
 	zone = page_zone(page);
 	tracking = &zone->pageblock_hybrid;
-	if (!tracking->bitmap || !tracking->nr_unmovable)
+	if (!tracking->bitmap || !tracking->nr_unmovable || !tracking->page_bits)
 		return;
 
 	start_pfn = page_to_pfn(page);
 	end_pfn = start_pfn + (1UL << order);
 
 	for (pfn = start_pfn; pfn < end_pfn; ) {
-		unsigned long idx, next_pfn, block_pfn, nr_pages;
-		struct page *block_page;
-		bool was_hybrid;
+		unsigned long idx, next_pfn, block_pfn;
+		atomic_t *counter;
+		unsigned int nr;
 
 		next_pfn = min(pageblock_end_pfn(pfn), end_pfn);
-		nr_pages = next_pfn - pfn;
-		block_pfn = max(pageblock_start_pfn(pfn), zone->zone_start_pfn);
-		block_page = pfn_to_page(block_pfn);
 
 		if (!pageblock_hybrid_tracking_index(tracking, pfn, &idx))
 			goto next;
 
-		was_hybrid = test_bit(idx, tracking->bitmap);
+		counter = &tracking->nr_unmovable[idx];
 
 		if (alloc) {
-			if (!pageblock_tracking_migratetype(
-					get_pageblock_migratetype(block_page)))
-				goto next;
+			nr = pageblock_change_page_bits(tracking->page_bits,
+						pfn - tracking->start_pfn,
+						next_pfn - pfn, true);
+			if (nr)
+				atomic_add(nr, counter);
 
-			atomic_add(nr_pages, &tracking->nr_unmovable[idx]);
-			set_bit(idx, tracking->bitmap);
-			if (!was_hybrid)
+			block_pfn = max(pageblock_start_pfn(pfn),
+					zone->zone_start_pfn);
+			if (pageblock_tracking_migratetype(get_pageblock_migratetype(
+						pfn_to_page(block_pfn))) &&
+			    !test_and_set_bit(idx, tracking->bitmap))
 				immobile_window_set_pageblock_hybrid(zone, idx, true);
 		} else {
-			atomic_t *counter = &tracking->nr_unmovable[idx];
-			int old, new;
+			int new;
 
-			do {
-				old = atomic_read(counter);
-				if (!old)
-					goto next;
-				new = max(old - (int)nr_pages, 0);
-			} while (atomic_cmpxchg(counter, old, new) != old);
+			if (!atomic_read(counter))
+				goto next;
 
+			nr = pageblock_change_page_bits(tracking->page_bits,
+						pfn - tracking->start_pfn,
+						next_pfn - pfn, false);
+			if (!nr)
+				goto next;
+
+			new = atomic_sub_return(nr, counter);
 			madoki_note_unmovable_free_pb_observation(zone, idx, pfn,
-								  next_pfn, old,
-								  new);
+								  next_pfn,
+								  new + nr, new);
 
-			if (!new) {
-				bool saw_movable, saw_unmovable;
-				bool is_hybrid = false;
-
-				pageblock_scan_allocated_mobility(block_page,
-								 &saw_movable,
-								 &saw_unmovable);
-				if (saw_unmovable) {
-					atomic_set(counter, 1);
-					if (saw_movable) {
-						set_bit(idx, tracking->bitmap);
-						is_hybrid = true;
-					} else {
-						clear_bit(idx, tracking->bitmap);
-					}
-				} else {
-					clear_bit(idx, tracking->bitmap);
-				}
-
-				if (is_hybrid != was_hybrid)
-					immobile_window_set_pageblock_hybrid(zone, idx,
-									     is_hybrid);
-			}
+			if (new <= 0 && test_and_clear_bit(idx, tracking->bitmap))
+				immobile_window_set_pageblock_hybrid(zone, idx,
+								     false);
 		}
 next:
 		pfn = next_pfn;
@@ -14246,6 +14324,352 @@ void pageblock_mark_unmovable_alloc(struct page *page, unsigned int order)
 void pageblock_mark_unmovable_free(struct page *page, unsigned int order)
 {
 	update_pageblock_hybrid_tracking(page, order, false);
+}
+
+/*
+ * alloc_contig_range() takes its pages off the free lists itself and hands
+ * them to post_alloc_hook() as movable ones; the range a non-movable
+ * request keeps is marked here.
+ */
+void pageblock_mark_unmovable_range(unsigned long pfn, unsigned long nr_pages)
+{
+	unsigned long end = pfn + nr_pages;
+
+	while (pfn < end) {
+		unsigned int order = min_t(unsigned int, MAX_PAGE_ORDER,
+					   pfn ? __ffs(pfn) : MAX_PAGE_ORDER);
+
+		while (pfn + (1UL << order) > end)
+			order--;
+		update_pageblock_hybrid_tracking(pfn_to_page(pfn), order, true);
+		pfn += 1UL << order;
+	}
+}
+
+/*
+ * Pages of the pageblock holding @pfn that a non-movable request holds or
+ * the boot reserved (the side table's counter).
+ */
+unsigned int pageblock_unmovable_pages(struct zone *zone, unsigned long pfn)
+{
+	const struct pageblock_hybrid_tracking *tracking = &zone->pageblock_hybrid;
+	unsigned long idx;
+	int nr;
+
+	if (!tracking->page_bits ||
+	    !pageblock_hybrid_tracking_index(tracking, pfn, &idx))
+		return 0;
+	nr = atomic_read(&tracking->nr_unmovable[idx]);
+	return nr > 0 ? nr : 0;
+}
+
+/*
+ * Of those pages, the ones migration cannot move: a marked page counts
+ * unless it sits on the LRU, has movable_ops or is a hugetlb page (page
+ * cache of a block device allocated with GFP_USER, ...).  Slab and page
+ * table pages always count: a full slab's list poison overlays
+ * page->mapping and can look like movable_ops.  The tails of a
+ * non-compound allocation are marked page by page and count too, which no
+ * scan of page flags can tell from per-cpu free pages.  Lockless: a
+ * snapshot, like every content scan.
+ */
+unsigned int pageblock_unmovable_content(struct zone *zone, unsigned long pfn)
+{
+	const struct pageblock_hybrid_tracking *tracking = &zone->pageblock_hybrid;
+	unsigned long idx, bit, base;
+	unsigned int nr = 0;
+
+	if (!tracking->page_bits ||
+	    !pageblock_hybrid_tracking_index(tracking, pfn, &idx) ||
+	    atomic_read(&tracking->nr_unmovable[idx]) <= 0)
+		return 0;
+
+	base = tracking->start_pfn + (idx << pageblock_order);
+	for_each_set_bit(bit, pageblock_page_bits(tracking, idx),
+			 pageblock_nr_pages) {
+		struct page *page = pfn_to_online_page(base + bit), *head;
+
+		if (!page)
+			continue;
+		head = compound_head(page);
+		if (!PageSlab(head) && !PageTable(page) &&
+		    (PageLRU(head) || PageHuge(head) || __PageMovable(head)))
+			continue;
+		nr++;
+	}
+	return nr;
+}
+
+/*
+ * A census of a zone's side table and a check of it against the pages
+ * (debugfs, tests).  [0]: pageblocks outside [@ws, @we), [1]: inside.
+ * Lockless, so every suspect is looked at again before it counts; on a
+ * busy system a few may still be transient.
+ */
+struct pageblock_tracking_census {
+	unsigned long blocks;
+	unsigned long marked_blocks[2], marked_pages[2];
+	/* marked pages migration cannot move, and their blocks */
+	unsigned long content_blocks[2], content_pages[2];
+	/* ... of those blocks, the ones that also hold movable pages */
+	unsigned long mixed_blocks[2];
+	/* ... and the ones with nothing else (a reserved block: cannot mix) */
+	unsigned long full_blocks[2];
+	/* blocks with unmovable content by pageblock label */
+	unsigned long label_blocks[2][MIGRATE_TYPES];
+	unsigned long hybrid_bits;	/* blocks with the hybrid bit set */
+	/* verification */
+	unsigned long bad_counter;	/* counter != marked pages */
+	unsigned long stale_free;	/* a free page is marked */
+	unsigned long unmarked_kernel;	/* slab or page table, not marked */
+	unsigned long unmarked_reserved;	/* boot-reserved, not marked */
+	unsigned long owner_checked;	/* pages with a page_owner record */
+	unsigned long unmarked_owner;	/* non-movable gfp, cannot move, not marked */
+	unsigned long owner_migrated;	/* non-movable gfp on record, movable page, not marked */
+	unsigned long marked_owner_movable;	/* marked, record says movable */
+	unsigned long first_bad_pfn;
+};
+
+/* What a lockless look at @page finds wrong with its mark; 0: nothing. */
+enum {
+	PBT_OK,
+	PBT_STALE_FREE,
+	PBT_UNMARKED_KERNEL,
+	PBT_UNMARKED_RESERVED,
+	PBT_UNMARKED_OWNER,
+	PBT_OWNER_MIGRATED,
+	PBT_MARKED_OWNER_MOVABLE,
+};
+
+static int pageblock_tracking_check_page(struct page *page, bool marked,
+					 bool *owned)
+{
+	struct page *head = compound_head(page);
+	bool movable_content;
+	gfp_t gfp = 0;
+
+	*owned = false;
+	if (PageBuddy(page) || PageKi(page))
+		return marked ? PBT_STALE_FREE : PBT_OK;
+	movable_content = !PageSlab(head) && !PageTable(page) &&
+			  (PageLRU(head) || PageHuge(head) || __PageMovable(head));
+	if (!marked && (PageSlab(head) || PageTable(page)))
+		return PBT_UNMARKED_KERNEL;
+	/* gfp 0: page_owner's record for pages older than itself */
+	if (page_owner_gfp(page, &gfp) && gfp) {
+		bool nonmov = gfp_migratetype(gfp) != MIGRATE_MOVABLE;
+
+		*owned = true;
+		if (marked)
+			return nonmov ? PBT_OK : PBT_MARKED_OWNER_MOVABLE;
+		if (!nonmov || !page_ref_count(head))
+			return PBT_OK;
+		return movable_content ? PBT_OWNER_MIGRATED : PBT_UNMARKED_OWNER;
+	}
+	if (!marked && PageReserved(page))
+		return PBT_UNMARKED_RESERVED;
+	return PBT_OK;
+}
+
+static void __maybe_unused
+pageblock_tracking_census(struct zone *zone, unsigned long ws,
+				      unsigned long we,
+				      struct pageblock_tracking_census *c)
+{
+	const struct pageblock_hybrid_tracking *tracking = &zone->pageblock_hybrid;
+	unsigned long idx;
+
+	memset(c, 0, sizeof(*c));
+	if (!tracking->page_bits || !tracking->nr_unmovable)
+		return;
+	for (idx = 0; idx < tracking->nr_pageblocks; idx++) {
+		unsigned long base = tracking->start_pfn + (idx << pageblock_order);
+		unsigned long *bits = pageblock_page_bits(tracking, idx);
+		unsigned long first = max(base, zone->zone_start_pfn);
+		unsigned long last = min(base + pageblock_nr_pages,
+					 zone_end_pfn(zone));
+		unsigned long pfn, w = 0, content;
+		struct page *bpage;
+		int in = base >= ws && base < we, try, mt;
+
+		bpage = first < last ? pfn_to_online_page(first) : NULL;
+		if (!bpage || page_zone(bpage) != zone)
+			continue;
+		c->blocks++;
+		for (try = 0; try < 4; try++) {
+			w = bitmap_weight(bits, pageblock_nr_pages);
+			if ((unsigned long)atomic_read(
+					&tracking->nr_unmovable[idx]) == w)
+				break;
+			cpu_relax();
+		}
+		if (try == 4) {
+			c->bad_counter++;
+			if (!c->first_bad_pfn)
+				c->first_bad_pfn = base;
+		}
+		if (test_bit(idx, tracking->bitmap))
+			c->hybrid_bits++;
+		if (w) {
+			c->marked_blocks[in]++;
+			c->marked_pages[in] += w;
+			content = pageblock_unmovable_content(zone, first);
+			if (content) {
+				bool saw_movable, saw_unmovable;
+
+				c->content_blocks[in]++;
+				c->content_pages[in] += content;
+				if (content >= pageblock_nr_pages)
+					c->full_blocks[in]++;
+				mt = get_pageblock_migratetype(bpage);
+				if (mt >= 0 && mt < MIGRATE_TYPES)
+					c->label_blocks[in][mt]++;
+				pageblock_scan_allocated_mobility(bpage,
+						&saw_movable, &saw_unmovable);
+				if (saw_movable)
+					c->mixed_blocks[in]++;
+			}
+		}
+		for (pfn = first; pfn < last; pfn++) {
+			struct page *page = pfn_to_online_page(pfn);
+			int what = PBT_OK;
+			bool owned = false;
+
+			if (!page || page_zone(page) != zone)
+				continue;
+			for (try = 0; try < 3; try++) {
+				what = pageblock_tracking_check_page(page,
+					test_bit(pfn - tracking->start_pfn,
+						 tracking->page_bits), &owned);
+				if (what == PBT_OK || what == PBT_OWNER_MIGRATED ||
+				    what == PBT_MARKED_OWNER_MOVABLE)
+					break;
+				cpu_relax();
+				if (try == 1)
+					cond_resched();
+			}
+			if (owned)
+				c->owner_checked++;
+			switch (what) {
+			case PBT_STALE_FREE:
+				c->stale_free++;
+				break;
+			case PBT_UNMARKED_KERNEL:
+				c->unmarked_kernel++;
+				break;
+			case PBT_UNMARKED_RESERVED:
+				c->unmarked_reserved++;
+				break;
+			case PBT_UNMARKED_OWNER:
+				c->unmarked_owner++;
+				break;
+			case PBT_OWNER_MIGRATED:
+				c->owner_migrated++;
+				continue;
+			case PBT_MARKED_OWNER_MOVABLE:
+				c->marked_owner_movable++;
+				continue;
+			default:
+				continue;
+			}
+			if (!c->first_bad_pfn)
+				c->first_bad_pfn = pfn;
+		}
+		cond_resched();
+	}
+}
+
+/* Mark the PageReserved pages of [@pfn, @end); @holes: not memblock memory. */
+static unsigned long __init pageblock_tracking_seed_range(unsigned long pfn,
+							  unsigned long end,
+							  bool holes)
+{
+	unsigned long marked = 0;
+
+	for (; pfn < end; pfn++) {
+		struct pageblock_hybrid_tracking *tracking;
+		struct page *page;
+		unsigned long idx;
+
+		if (!pfn_valid(pfn)) {
+			pfn = pageblock_end_pfn(pfn) - 1;
+			continue;
+		}
+		if (holes) {
+			struct zone *zone;
+			bool spanned = false;
+
+			/* only a hole inside a zone has its memmap set up */
+			for_each_populated_zone(zone)
+				if (zone_spans_pfn(zone, pfn))
+					spanned = true;
+			if (!spanned)
+				continue;
+		}
+		page = pfn_to_page(pfn);
+		if (!PageReserved(page))
+			continue;
+		tracking = &page_zone(page)->pageblock_hybrid;
+		if (!tracking->page_bits ||
+		    !pageblock_hybrid_tracking_index(tracking, pfn, &idx))
+			continue;
+		if (!test_and_set_bit(pfn - tracking->start_pfn,
+				      tracking->page_bits)) {
+			atomic_inc(&tracking->nr_unmovable[idx]);
+			marked++;
+		}
+	}
+	return marked;
+}
+
+/*
+ * memblock_free_all(), once the free memory is on the free lists: what
+ * memblock still holds (the kernel image, the memmap, every boot
+ * allocation), NOMAP memory and the holes inside the zones never came
+ * from the page allocator and never move, so they are marked here.  What
+ * is freed later (free_initmem(), memblock_free_late()) passes
+ * free_pages_prepare() like any page.  Regions whose struct pages are not
+ * initialised yet (MEMBLOCK_RSRV_NOINIT: boot-time gigantic pages) are
+ * left out.  Single-threaded.
+ */
+void __init pageblock_tracking_seed_reserved(void)
+{
+	unsigned long marked = 0, holes = 0, prev_end = 0;
+	struct memblock_region *r;
+
+	for_each_reserved_mem_region(r)
+		if (!memblock_is_reserved_noinit(r))
+			marked += pageblock_tracking_seed_range(PFN_DOWN(r->base),
+						PFN_UP(r->base + r->size), false);
+	for_each_mem_region(r) {
+		unsigned long start = PFN_UP(r->base);
+		unsigned long end = PFN_DOWN(r->base + r->size);
+
+		if (start > prev_end)
+			holes += pageblock_tracking_seed_range(prev_end, start,
+							       true);
+		if (memblock_is_nomap(r))
+			marked += pageblock_tracking_seed_range(start, end,
+								false);
+		prev_end = max(prev_end, end);
+	}
+	pr_info("pageblock side table: %lu boot-reserved pages and %lu hole pages marked\n",
+		marked, holes);
+}
+
+/*
+ * Compaction skips a tracked hybrid pageblock as a migration source when it
+ * works for an order of at least pageblock_hybrid_skip_min_order, or for
+ * the whole zone (order -1).  0, the default, skips at every order;
+ * pageblock_order gives the rule of the Illuminator paper, which skips
+ * hybrid blocks only for huge page compaction.
+ */
+unsigned int pageblock_hybrid_skip_min_order __read_mostly;
+
+bool pageblock_hybrid_compaction_skip(int order)
+{
+	return order < 0 ||
+	       order >= (int)READ_ONCE(pageblock_hybrid_skip_min_order);
 }
 
 bool pageblock_is_hybrid_tracked(struct page *page)
@@ -38857,6 +39281,9 @@ int alloc_contig_range_noprof(unsigned long start, unsigned long end,
 			free_contig_range(outer_start, start - outer_start);
 		if (end != outer_end)
 			free_contig_range(end, outer_end - end);
+		/* split_free_pages() prepared the pages as movable ones */
+		if (pageblock_tracking_should_mark_alloc(gfp_mask))
+			pageblock_mark_unmovable_range(start, end - start);
 	} else if (start == outer_start && end == outer_end && is_power_of_2(end - start)) {
 		struct page *head = pfn_to_page(start);
 		int order = ilog2(end - start);
