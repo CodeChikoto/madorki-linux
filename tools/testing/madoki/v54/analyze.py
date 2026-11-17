@@ -41,6 +41,18 @@ def kv(body):
     return d
 
 
+def pairs(s):
+    """'name 1 name 2 ...' as a dict.  Stops at the first value that is not a
+    number: the console may print a kernel message into a dump line."""
+    out = {}
+    f = s.split()
+    for k, v in zip(f[0::2], f[1::2]):
+        if not v.isdigit():
+            break
+        out[k] = int(v)
+    return out
+
+
 def main(outdir):
     text = open(f"{outdir}/serial.log", errors="replace").read()
     b = blocks(text)
@@ -87,6 +99,24 @@ def main(outdir):
     xt_res = re.search(r"result: (\w+) pass=(\d+) fail=(\d+) skip=(\d+)", xt_body)
     extlog = [l.split() for l in b.get("extlog", "").splitlines()
               if l and l[0].isdigit()]
+    # #61: cover_test (the compaction step re-prints the whole report) and
+    # the side table's own verification, per dump
+    ct_body = b.get("cover_test.compact") or b.get("cover_test", "")
+    ct_lines = [l for l in ct_body.splitlines() if " => " in l]
+    ct_res = re.findall(r"result: (\w+) pass=(\d+) fail=(\d+) skip=(\d+)", ct_body)
+    ct_res = ct_res[-1] if ct_res else None
+    sidetable = {}
+    for k, v in b.items():
+        if k.startswith("sidetable."):
+            m = re.search(r"^result: (\w+)", v, re.M)
+            zones = {}
+            for zm in re.finditer(r"^(\S+)\.verify (.*) => (\w+)$", v, re.M):
+                zones[zm.group(1)] = dict(pairs(zm.group(2)), result=zm.group(3))
+            for zm in re.finditer(r"^(\S+)\.(outside|inside) marked_blocks (.*)$", v, re.M):
+                zones.setdefault(zm.group(1), {})[zm.group(2)] = \
+                    pairs("marked_blocks " + zm.group(3))
+            sidetable[k[len("sidetable."):]] = {
+                "result": m.group(1) if m else "MISSING", "zones": zones}
     issues = [l for l in text.splitlines()
               if KERNEL_ISSUE.search(l) and not l.startswith("knob ")]
     keys = ["v54.expand_sync", "v54.expand_async", "v54.expand_reject_cost",
@@ -158,9 +188,19 @@ def main(outdir):
                      "fail": int(xt_res.group(3)), "skip": int(xt_res.group(4)),
                      "failed": [l for l in xt_lines if l.endswith("FAIL")]}
             if xt_res else None,
+        "cover_test": {"result": ct_res[0], "pass": int(ct_res[1]),
+                       "fail": int(ct_res[2]), "skip": int(ct_res[3]),
+                       "failed": [l for l in ct_lines if l.endswith("FAIL")],
+                       "skipped": [l for l in ct_body.splitlines()
+                                   if "skipped" in l or "not applicable" in l]}
+            if ct_res else None,
+        "sidetable": sidetable,
+        "sidetable_all_pass": all(v["result"] == "PASS" for v in sidetable.values())
+            if sidetable else None,
+        "v61": {k: v for k, v in last.items() if k.startswith("v61.")},
         "ext_log": {"records": len(extlog),
                     "by_kind": {k: sum(1 for r in extlog if r[4] == k)
-                                for k in ("sync", "claim", "worker")},
+                                for k in ("sync", "claim", "worker", "cover")},
                     "blocks": sum(int(r[8]) for r in extlog),
                     "fit": sum(int(r[7]) for r in extlog)},
         "v60": {k: v for k, v in last.items() if k.startswith("v60.")},

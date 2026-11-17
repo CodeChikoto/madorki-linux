@@ -94,6 +94,35 @@
  * slack_low floor plus the demand EWMA; #59 grow_minimal and
  * headroom_floor); slack_low now only sizes the reserve and the boot
  * window's free blocks.
+ *
+ * #61.  The pageblock side table (page_alloc.c) marks every page a
+ * non-movable request holds, so "this block holds unmovable pages" is
+ * known for any block at the cost of a counter.  On top of it:
+ *  - near_reach (default 4 blocks, 0: off): a steered request Ki and a
+ *    claim cannot serve takes the nearest free chunk within that many
+ *    blocks beyond the free edge before the Linux fallback looks anywhere
+ *    in the zone;
+ *  - near_claim_reach (default 32 blocks, 0: off): when the free lists of
+ *    its own type outside the window fail too, a block the Linux rules
+ *    let the request claim is looked for within that many blocks of the
+ *    free edge before the Linux fallback claims one anywhere, so the next
+ *    block of unmovable pages outside the window lies where the window
+ *    grows to;
+ *  - cover (default 1): the worker extends the window over the blocks
+ *    within near_reach of the free edge up to one that holds unmovable
+ *    pages and evacuates their movable pages -- the only growth without a
+ *    request, and only over memory that is polluted already;
+ *  - the shrinker keeps an edge block the side table shows unmovable pages
+ *    in (the tail of a non-compound allocation has no other trace);
+ *  - cover_init_pct (default 25, 0: the #60 seed): a late start
+ *    (madoki_v54=on, debugfs) covers the blocks with unmovable pages from
+ *    one zone end, within that share of the zone (blocks that are reserved
+ *    as a whole are taken in without counting toward it);
+ *  - highatomic_reserve (default 0): while the profile is on the managed
+ *    zone gets no new HIGHATOMIC reserve; Ki is what atomic requests are
+ *    served from first, and movable requests cannot use it;
+ *  - compact_skip_window (default 1): compaction takes no migration source
+ *    inside the window.
  */
 
 #ifdef CONFIG_MADOKI
@@ -133,6 +162,8 @@ enum {
 	MADOKI_V58_LEAVE_FAIL,		/* nothing at all */
 	MADOKI_V58_LEAVE_HA_FIRST,	/* HIGHATOMIC list before Ki */
 	MADOKI_V58_LEAVE_HA_AFTER,	/* HIGHATOMIC list after a failure */
+	MADOKI_V58_LEAVE_NEAR,		/* #61: free chunk next to the window */
+	MADOKI_V58_LEAVE_NEAR_CLAIM,	/* #61: block claimed near the window */
 	MADOKI_V58_LEAVE_NR
 };
 
@@ -145,10 +176,11 @@ enum {
 	MADOKI_V60_X_SYNC,
 	MADOKI_V60_X_CLAIM,
 	MADOKI_V60_X_WORKER,
+	MADOKI_V60_X_COVER,	/* #61: the worker, over blocks with unmovable pages */
 	MADOKI_V60_X_NR
 };
 static const char * const madoki_v60_kind_name[MADOKI_V60_X_NR] = {
-	"sync", "claim", "worker",
+	"sync", "claim", "worker", "cover",
 };
 #define MADOKI_V60_MAX_BLOCKS	MADOKI_V54_MAX_GROW_PER_TICK	/* to migrate */
 #define MADOKI_V60_CLAIM_BLOCKS	4	/* order 10 and its alignment */
@@ -391,6 +423,22 @@ static struct {
 	unsigned long pend_left;	/* movable pages left at the last retry */
 	/* the allocation hook, lockless */
 	atomic_long_t x_nested, x_skip_wmark, x_skip_ctx, x_skip_busy, x_wait_fit;
+	/* #61: near-edge fallback (zone->lock) */
+	unsigned long near_try, near_hit, near_pages;
+	unsigned long near_dist[MADOKI_V60_CLAIM_BLOCKS];	/* blocks out */
+	unsigned long near_claim_try, near_claim_hit, near_claim_pages;
+	unsigned long near_claim_dist;		/* blocks out, summed */
+	/* #61: worker only */
+	unsigned long cover_race, cover_reject, cover_pressure;
+	unsigned long shrink_hold_table;
+	unsigned long outside_table_blocks, outside_table_pages;
+	/* #61: late-start cover (profile mutex) */
+	unsigned long cover_init_found, cover_init_covered, cover_init_blocks;
+	unsigned long cover_init_limit, cover_init_reserved;
+	int cover_init_side;		/* 0 high end, 1 low end, -1 none */
+	bool building;			/* the enable builds the initial window */
+	/* #61: lockless */
+	atomic_long_t compact_source_refused, highatomic_zone_refused;
 } v54 = { .max_fit = -1, .size_root = RB_ROOT_CACHED, .pack_right = true,
 	  .x_fail_order = ULONG_MAX };
 
@@ -442,6 +490,14 @@ static bool madoki_v58_bdev_movable = true;	/* M5 */
 /* #59 */
 static bool madoki_v59_anchor_hold = true;
 static bool madoki_v59_oom_loan = true;		/* 0: no loan (controls) */
+/* #61; near_reach=0 near_claim_reach=0 cover=0 cover_init_pct=0
+ * highatomic_reserve=1 compact_skip_window=0 restore #60 */
+static u32 madoki_v61_near_reach = MADOKI_V60_CLAIM_BLOCKS;
+static u32 madoki_v61_near_claim_reach = 32;
+static bool madoki_v61_cover = true;
+static u32 madoki_v61_cover_init_pct = 25;
+static bool madoki_v61_highatomic_reserve;
+static bool madoki_v61_compact_skip = true;
 static DEFINE_MUTEX(madoki_v54_profile_mutex);
 
 #define MADOKI_V54_KICK_MISS		0
@@ -587,6 +643,19 @@ bool madoki_v54_compaction_target_refused(struct zone *zone, unsigned long pfn)
 	if (!madoki_v54_pfn_in_window(zone, pfn))
 		return false;
 	atomic_long_inc(&v54.compaction_target_refused);
+	return true;
+}
+
+/*
+ * #61: nor take its sources there.  A window block cannot become a free
+ * huge page, and the worker evacuates the window's movable pages itself.
+ */
+bool madoki_v61_compaction_source_refused(struct zone *zone, unsigned long pfn)
+{
+	if (!READ_ONCE(madoki_v61_compact_skip) ||
+	    !madoki_v54_pfn_in_window(zone, pfn))
+		return false;
+	atomic_long_inc(&v54.compact_source_refused);
 	return true;
 }
 
@@ -2824,6 +2893,16 @@ static bool madoki_v54_refuse_highatomic(struct zone *zone, struct page *page)
 		v54.highatomic_refused++;
 		return true;
 	}
+	/*
+	 * #61: no new reserve in the managed zone.  A reserve is a block of
+	 * unmovable pages outside the window; atomic high-order requests are
+	 * served from Ki first (highatomic_ki_first), and Ki is kept from
+	 * movable requests as a reserve is.
+	 */
+	if (!READ_ONCE(madoki_v61_highatomic_reserve)) {
+		atomic_long_inc(&v54.highatomic_zone_refused);
+		return true;
+	}
 	if (!READ_ONCE(madoki_v54_grow_highatomic))
 		return false;
 	/* nor right next to it, where it would wall the window in again */
@@ -3007,6 +3086,188 @@ static unsigned long madoki_v54_large_buddy(struct zone *zone,
 			return head;
 	}
 	return ULONG_MAX;
+}
+
+/*
+ * #61: the fallback of a steered request starts next to the window.  Ki
+ * and a claim could not serve it; before the Linux fallback takes a free
+ * page anywhere in the zone, look at the near_reach blocks beyond the free
+ * edge, nearest first, for a free chunk of at least the order (the
+ * smallest one of a block).  Only blocks whose free lists such a request
+ * may use anyway are taken from -- its own type or a fallback type, never
+ * CMA, an isolated block or a HIGHATOMIC reserve -- and a block the window
+ * cannot grow over ends the search.  The block keeps its type: the side
+ * table marks the page, and the worker extends the window over the block
+ * (madoki_v61_cover_step()).  ALLOC_NOFRAGMENT does not apply: the page is
+ * about to be inside the unmovable region.  zone->lock held.
+ */
+static struct page *madoki_v61_rmqueue_near(struct zone *zone,
+					    unsigned int order)
+{
+	u32 reach = READ_ONCE(madoki_v61_near_reach);
+	unsigned long j;
+	int side;
+
+	if (!reach || !madoki_v54_tracking(zone) || v54.disabling ||
+	    order > MAX_PAGE_ORDER || v54.win_start >= v54.win_end)
+		return NULL;
+	v54.near_try++;
+	for (side = 0; side < 2; side++) {
+		unsigned long edge = side ? v54.win_start : v54.win_end;
+
+		if (madoki_v59_anchored(side))
+			continue;
+		for (j = 0; j < reach; j++) {
+			unsigned long blk, pfn, end, best = ULONG_MAX;
+			unsigned int best_order = NR_PAGE_ORDERS;
+			struct page *page;
+			int mt;
+
+			if (side && edge < ((j + 1) << pageblock_order))
+				break;
+			blk = madoki_v60_block(side, edge, j);
+			if (!madoki_v54_block_ok(zone, blk))
+				break;
+			mt = get_pfnblock_migratetype(pfn_to_page(blk), blk);
+			if (!madoki_v54_grow_type_ok(mt))
+				break;
+			if (!madoki_v54_block_type_ok(mt))
+				continue;	/* a HIGHATOMIC reserve */
+			pfn = madoki_v54_large_buddy(zone, blk);
+			if (pfn != ULONG_MAX) {
+				/* a chunk above pageblock order covers the block */
+				best = pfn;
+				best_order = buddy_order(pfn_to_page(pfn));
+				if (best_order < order)
+					best = ULONG_MAX;
+			} else {
+				end = blk + pageblock_nr_pages;
+				for (pfn = blk; pfn < end;) {
+					unsigned int o;
+
+					page = pfn_to_page(pfn);
+					if (!PageBuddy(page)) {
+						pfn++;
+						continue;
+					}
+					o = buddy_order(page);
+					if (o >= order && o < best_order) {
+						best = pfn;
+						best_order = o;
+						if (o == order)
+							break;
+					}
+					pfn += 1UL << o;
+				}
+			}
+			if (best == ULONG_MAX)
+				continue;
+			page = pfn_to_page(best);
+			mt = get_pfnblock_migratetype(page, best);
+			if (!madoki_v54_block_type_ok(mt))
+				continue;
+			page_del_and_expand(zone, page, order, best_order, mt);
+			v54.near_hit++;
+			v54.near_pages += 1UL << order;
+			v54.near_dist[min_t(unsigned long, j,
+					    ARRAY_SIZE(v54.near_dist) - 1)]++;
+			return page;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * #61: the block the fallback claims lies next to the window.  The free
+ * lists of the request's own type outside the window had nothing either,
+ * so the Linux fallback is about to claim a block of another type -- the
+ * one holding the largest free chunk, wherever it is -- and later misses
+ * are then served from that block for as long as it lives.  Look within
+ * near_claim_reach blocks of the free edge first: the block there with the
+ * largest free chunk that the Linux rules let the request claim
+ * (try_to_steal_block(): a whole free block always, else one of which at
+ * least half is free or already unmovable; under ALLOC_NOFRAGMENT only
+ * whole free blocks), the nearest among equals.  Nothing is claimed that
+ * Linux would not claim, and no single page is stolen here: if no block
+ * in reach qualifies, the Linux fallback goes on as before.  (Claiming
+ * the nearest block whatever it holds was tried in development: it fired
+ * 0 to 3 times per 15-minute soak and changed nothing.)  zone->lock held.
+ */
+static struct page *madoki_v61_claim_near(struct zone *zone, unsigned int order,
+					  int migratetype,
+					  unsigned int alloc_flags,
+					  enum madoki_alloc_source source)
+{
+	u32 reach = READ_ONCE(madoki_v61_near_claim_reach);
+	unsigned int min_order = order, best_order = 0;
+	unsigned long j, best = ULONG_MAX, best_j = 0;
+	struct page *page;
+	int side;
+
+	if (!reach || !madoki_v54_tracking(zone) || v54.disabling ||
+	    order > MAX_PAGE_ORDER || v54.win_start >= v54.win_end)
+		return NULL;
+	if (order < pageblock_order && (alloc_flags & ALLOC_NOFRAGMENT))
+		min_order = pageblock_order;
+	v54.near_claim_try++;
+	for (side = 0; side < 2 && best_order < pageblock_order; side++) {
+		unsigned long edge = side ? v54.win_start : v54.win_end;
+
+		if (madoki_v59_anchored(side))
+			continue;
+		for (j = 0; j < reach && best_order < pageblock_order; j++) {
+			unsigned long blk, pfn, end;
+			unsigned int o;
+			int mt;
+
+			if (side && edge < ((j + 1) << pageblock_order))
+				break;
+			blk = madoki_v60_block(side, edge, j);
+			if (!madoki_v54_block_ok(zone, blk))
+				break;
+			mt = get_pfnblock_migratetype(pfn_to_page(blk), blk);
+			if (!madoki_v54_grow_type_ok(mt))
+				break;
+			/* its own type was tried; a reserve is not for it */
+			if (!madoki_v54_block_type_ok(mt) || mt == migratetype)
+				continue;
+			pfn = madoki_v54_large_buddy(zone, blk);
+			if (pfn != ULONG_MAX) {
+				o = buddy_order(pfn_to_page(pfn));
+				if (o >= min_order && o > best_order) {
+					best = pfn;
+					best_order = o;
+					best_j = j;
+				}
+				continue;
+			}
+			end = blk + pageblock_nr_pages;
+			for (pfn = blk; pfn < end;) {
+				page = pfn_to_page(pfn);
+				if (!PageBuddy(page)) {
+					pfn++;
+					continue;
+				}
+				o = buddy_order(page);
+				if (o >= min_order && o > best_order) {
+					best = pfn;
+					best_order = o;
+					best_j = j;
+				}
+				pfn += 1UL << o;
+			}
+		}
+	}
+	if (best == ULONG_MAX)
+		return NULL;
+	page = try_to_steal_block(zone, pfn_to_page(best), best_order, order,
+				  migratetype, alloc_flags, source);
+	if (!page)
+		return NULL;
+	v54.near_claim_hit++;
+	v54.near_claim_pages += 1UL << order;
+	v54.near_claim_dist += best_j + 1;
+	return page;
 }
 
 /*
@@ -3680,7 +3941,7 @@ gfp_t madoki_v58_pagecache_gfp(struct address_space *mapping, gfp_t gfp)
 
 static const char * const madoki_v58_leave_name[MADOKI_V58_LEAVE_NR] = {
 	"smallest", "claim", "steal", "last", "spill", "fail", "ha_first",
-	"ha_after",
+	"ha_after", "near", "near_claim",
 };
 
 static const char * const madoki_v58_ls_name[MADOKI_V58_LS_NR] = {
@@ -4447,6 +4708,15 @@ static bool madoki_v54_try_shrink(struct zone *zone, bool pressure)
 				v54.shrink_hold_reserved++;
 			continue;
 		}
+		/*
+		 * #61: the tail pages of a non-compound allocation have no
+		 * reference count and look like per-cpu free pages to the
+		 * scan; the side table has them marked.
+		 */
+		if (pageblock_unmovable_content(zone, edge[i])) {
+			v54.shrink_hold_table++;
+			continue;
+		}
 		/* #59: releasable, but the anchored edge stays */
 		if (madoki_v59_anchored(i)) {
 			v54.shrink_hold_anchor++;
@@ -4455,6 +4725,7 @@ static bool madoki_v54_try_shrink(struct zone *zone, bool pressure)
 		spin_lock_irqsave(&zone->lock, flags);
 		madoki_v54_scan_block(edge[i], &b);
 		if (v54.active && !b.unmovable && !b.reserved &&
+		    !pageblock_unmovable_content(zone, edge[i]) &&
 		    madoki_v54_window_blocks() > 1 &&
 		    (edge[i] == v54.win_start ||
 		     edge[i] + pageblock_nr_pages == v54.win_end) &&
@@ -4548,7 +4819,7 @@ static void madoki_v57_init_evacuate(struct zone *zone)
  */
 static void madoki_v54_outside_gauge(struct zone *zone)
 {
-	unsigned long pfn, holes = 0, blocks = 0;
+	unsigned long pfn, holes = 0, blocks = 0, tab_blocks = 0, tab_pages = 0;
 	struct madoki_v54_blkscan b;
 
 	if (++v54.outside_tick % 25)
@@ -4556,6 +4827,8 @@ static void madoki_v54_outside_gauge(struct zone *zone)
 	for (pfn = ALIGN(zone->zone_start_pfn, pageblock_nr_pages);
 	     pfn + pageblock_nr_pages <= zone_end_pfn(zone);
 	     pfn += pageblock_nr_pages) {
+		unsigned int content;
+
 		if (madoki_v54_in_window(pfn) || !madoki_v54_block_ok(zone, pfn))
 			continue;
 		madoki_v54_scan_block(pfn, &b);
@@ -4563,10 +4836,18 @@ static void madoki_v54_outside_gauge(struct zone *zone)
 			blocks++;
 			holes += b.free;
 		}
+		/* #61: what the side table knows to be unmovable out there */
+		content = pageblock_unmovable_content(zone, pfn);
+		if (content) {
+			tab_blocks++;
+			tab_pages += content;
+		}
 		cond_resched();
 	}
 	WRITE_ONCE(v54.outside_polluted_free, holes);
 	WRITE_ONCE(v54.outside_live_u_blocks, blocks);
+	WRITE_ONCE(v54.outside_table_blocks, tab_blocks);
+	WRITE_ONCE(v54.outside_table_pages, tab_pages);
 }
 
 /* Re-impose the v54 window if a legacy path rewrote the mirror. */
@@ -4622,6 +4903,109 @@ static void madoki_v58_pack_update(struct zone *zone)
 	spin_unlock_irqrestore(&zone->lock, flags);
 }
 
+/*
+ * #61: whether the block at @blk holds pages that will not move: marked in
+ * the side table and not movable by content, or reserved.  The side table
+ * is the gate -- a movable page off the LRU for a moment looks unmovable
+ * to a content scan.
+ */
+static bool madoki_v61_block_unmovable(struct zone *zone, unsigned long blk)
+{
+	return pageblock_unmovable_pages(zone, blk) &&
+	       pageblock_unmovable_content(zone, blk);
+}
+
+/*
+ * #61: cover.  If a block within near_reach beyond the free edge holds
+ * unmovable pages -- a near-edge fallback put them there, or anything else
+ * did -- the window takes the blocks up to it, and every movable page of
+ * them is migrated out, as for an extension; what stays goes on the
+ * pending list.  One step per tick: the next tick looks from the new edge.
+ * Not under pressure (the blocks' free pages leave the movable side).
+ * Returns whether the window grew.  Worker only.
+ */
+static bool madoki_v61_cover_step(struct zone *zone, bool pressure)
+{
+	u32 reach = READ_ONCE(madoki_v61_near_reach);
+	bool grew = false;
+	int side;
+
+	if (!reach || !READ_ONCE(madoki_v61_cover))
+		return false;
+	for (side = 0; side < 2; side++) {
+		struct madoki_v60_xrec r = {
+			.ns = local_clock(),
+			.pid = current->pid,
+			.kind = MADOKI_V60_X_COVER,
+			.side = side,
+			.passes = 1,
+			.fit = 1,
+		};
+		struct madoki_v60_plan p = { .side = side };
+		unsigned long flags, edge, blk, j, k = 0, lo, hi;
+		bool ok;
+
+		if (madoki_v59_anchored(side))
+			continue;
+		spin_lock_irqsave(&zone->lock, flags);
+		edge = side ? v54.win_start : v54.win_end;
+		ok = v54.active && !v54.disabling && v54.win_start < v54.win_end;
+		spin_unlock_irqrestore(&zone->lock, flags);
+		if (!ok)
+			continue;
+		for (j = 0; j < reach; j++) {
+			if (side && edge < ((j + 1) << pageblock_order))
+				break;
+			blk = madoki_v60_block(side, edge, j);
+			if (!madoki_v54_block_ok(zone, blk) ||
+			    !madoki_v54_grow_type_ok(get_pfnblock_migratetype(
+						pfn_to_page(blk), blk)))
+				break;
+			if (madoki_v61_block_unmovable(zone, blk))
+				k = j + 1;
+		}
+		if (!k)
+			continue;
+		if (pressure) {
+			v54.cover_pressure++;
+			continue;
+		}
+		if (madoki_v54_window_blocks() + k > madoki_v54_max_pageblocks ||
+		    !madoki_v60_pool_ensure(zone, k, false)) {
+			v54.cover_reject++;
+			continue;
+		}
+		p.edge = edge;
+		p.blocks = k;
+		spin_lock_irqsave(&zone->lock, flags);
+		ok = madoki_v60_commit_locked(zone, &p, MADOKI_V57_EV_ASYNC);
+		if (ok)
+			v54.expand_async += k;
+		spin_unlock_irqrestore(&zone->lock, flags);
+		if (!ok) {
+			v54.cover_race++;	/* the edge moved: next tick */
+			continue;
+		}
+		lo = side ? edge - (k << pageblock_order) : edge;
+		hi = lo + (k << pageblock_order);
+		drain_all_pages(zone);
+		for (blk = lo; blk < hi; blk += pageblock_nr_pages)
+			r.movable += madoki_v60_movable(blk, NULL);
+		if (r.movable)
+			r.migrated = madoki_v54_evacuate(zone, lo, hi);
+		madoki_v60_note_left(zone, lo, hi, &r);
+		r.edge = edge;
+		r.run = side ? lo : hi - pageblock_nr_pages;
+		r.blocks = k;
+		r.us = div_u64(local_clock() - r.ns, NSEC_PER_USEC);
+		spin_lock_irqsave(&zone->lock, flags);
+		madoki_v60_log_locked(&r);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		grew = true;
+	}
+	return grew;
+}
+
 static void madoki_v54_workfn(struct work_struct *work)
 {
 	struct zone *zone = v54.zone;
@@ -4630,6 +5014,10 @@ static void madoki_v54_workfn(struct work_struct *work)
 	int i;
 
 	if (!READ_ONCE(v54.active) || READ_ONCE(v54.disabling))
+		return;
+	/* #61: the enable builds the window; it queues the worker at its end */
+	smp_rmb();			/* pairs with the enable's smp_wmb() */
+	if (READ_ONCE(v54.building))
 		return;
 	v54.worker_ticks++;
 	madoki_v54_pool_maintain(zone);
@@ -4671,7 +5059,16 @@ static void madoki_v54_workfn(struct work_struct *work)
 			      v54.demand_ewma + missed);
 	/* #60: extend for the misses of requests that could not wait */
 	grew = madoki_v60_worker_extend(zone);
+	/* #61: and over the blocks next to the edge that hold unmovable pages */
+	if (!atomic_read(&v54.x_active) && madoki_v61_cover_step(zone, pressure))
+		grew = true;
 	madoki_v60_pend_retry(zone);
+	/*
+	 * Movable pages inside the window go out, block by block; that covers
+	 * a block that has lost its last unmovable page (#61 had a second
+	 * pass for those, clean_evac: it moved 0 to 4 blocks per 15-minute
+	 * soak and is gone).
+	 */
 	if (!pressure)
 		madoki_v54_purify(zone);
 	madoki_v54_outside_gauge(zone);
@@ -4885,6 +5282,105 @@ static void madoki_v54_grow_seed_cluster(struct zone *zone)
 	}
 }
 
+/*
+ * #61: a block the initial cover should take in: unmovable content, and
+ * not reserved as a whole (nothing in such a block can mix).
+ */
+static bool madoki_v61_block_harmful(struct zone *zone, unsigned long blk)
+{
+	struct madoki_v54_blkscan b;
+
+	if (!madoki_v61_block_unmovable(zone, blk))
+		return false;
+	madoki_v54_scan_block(blk, &b);
+	return b.reserved < pageblock_nr_pages;
+}
+
+/*
+ * #61: the initial window of a late start (madoki_v54=on, the debugfs
+ * gate).  Pages were allocated before Madorki ran, so blocks with
+ * unmovable pages lie anywhere -- typically the boot's own allocations at
+ * the bottom of the zone and the memmap at its top -- and one window
+ * cannot hold both ends.  The window starts at a zone boundary (its
+ * anchor): it is a prefix or a suffix of the zone, of at most
+ * cover_init_pct percent of its blocks.  A block that is reserved as a
+ * whole does not count toward that limit: it holds nothing to evacuate and
+ * no page Ki could hand out, so taking it in costs nothing (a debug kernel
+ * has some 237 such blocks at the top of the zone, which used up the whole
+ * limit before the blocks worth covering were reached).  Of the two sides,
+ * the one that takes in more blocks with unmovable content, then the
+ * shorter one; a block the window cannot take ends a side.  Returns the
+ * number of blocks (0: no such block within the limit, the #60 seed is
+ * used) and in *@low whether the window starts at the low end.  The blocks
+ * left outside stay marked in the side table.
+ */
+static unsigned long madoki_v61_cover_init_plan(struct zone *zone, bool *low)
+{
+	unsigned long lo = madoki_v59_zone_low(zone);
+	unsigned long hi = madoki_v59_zone_high(zone);
+	unsigned long len[2] = { 0, 0 }, got[2] = { 0, 0 }, rsv[2] = { 0, 0 };
+	unsigned long total, limit, maxlen, pfn, i, found = 0;
+	u32 pct = min_t(u32, READ_ONCE(madoki_v61_cover_init_pct), 100);
+	int side, pick;
+
+	v54.cover_init_side = -1;
+	v54.cover_init_found = v54.cover_init_covered = 0;
+	v54.cover_init_blocks = v54.cover_init_limit = 0;
+	v54.cover_init_reserved = 0;
+	if (!pct || hi <= lo)
+		return 0;
+	total = (hi - lo) >> pageblock_order;
+	limit = max_t(unsigned long, total * pct / 100,
+		      madoki_v54_seed_pageblocks);
+	maxlen = min_t(unsigned long, madoki_v54_max_pageblocks, total);
+	limit = min(limit, maxlen);
+	v54.cover_init_limit = limit;
+	for (pfn = lo; pfn < hi; pfn += pageblock_nr_pages) {
+		if (madoki_v54_block_ok(zone, pfn) &&
+		    madoki_v61_block_harmful(zone, pfn))
+			found++;
+		cond_resched();
+	}
+	v54.cover_init_found = found;
+	/* side 0: from the high end down; side 1: from the low end up */
+	for (side = 0; side < 2; side++) {
+		unsigned long counted = 0, reserved = 0;
+
+		for (i = 0; i < maxlen; i++) {
+			struct madoki_v54_blkscan b;
+
+			pfn = side ? lo + (i << pageblock_order) :
+				     hi - ((i + 1) << pageblock_order);
+			if (!madoki_v54_block_ok(zone, pfn) ||
+			    !madoki_v54_grow_type_ok(get_pfnblock_migratetype(
+						pfn_to_page(pfn), pfn)))
+				break;
+			madoki_v54_scan_block(pfn, &b);
+			if (b.reserved >= pageblock_nr_pages) {
+				reserved++;	/* taken in, not counted */
+				continue;
+			}
+			if (++counted > limit)
+				break;
+			if (madoki_v61_block_unmovable(zone, pfn)) {
+				got[side]++;
+				len[side] = i + 1;
+				rsv[side] = reserved;
+			}
+			cond_resched();
+		}
+	}
+	pick = got[1] > got[0] || (got[1] == got[0] && len[1] <= len[0]);
+	if (!got[pick])
+		return 0;
+	v54.cover_init_covered = got[pick];
+	v54.cover_init_blocks = len[pick];
+	v54.cover_init_reserved = rsv[pick];
+	v54.cover_init_side = pick;
+	*low = pick;
+	return len[pick];
+}
+
 static void madoki_v54_set_legacy_gates(bool on)
 {
 	/* Strict movable exclusion uses the existing cache-coherent checks. */
@@ -4986,6 +5482,8 @@ static struct madoki_v57_snap {
 	unsigned long u_in_movable_blocks;	/* live unmovable, MOVABLE label */
 	unsigned long m_in_unmovable_blocks;	/* movable, UNMOVABLE label */
 	unsigned long bad_window_blocks;	/* window block not UNMOVABLE */
+	/* #61: by the side table: blocks with unmovable content, its pages */
+	unsigned long c_tab_blocks[2], c_tab_pages[2];
 } madoki_v57_snaps[MADOKI_V57_SNAPS];
 static int madoki_v57_nsnaps;
 static DEFINE_MUTEX(madoki_v57_snap_mutex);
@@ -5020,6 +5518,11 @@ static void madoki_v57_census(struct zone *zone, struct madoki_v57_snap *s)
 			s->m_in_unmovable_blocks += b.movable;
 		if (in && mt != MIGRATE_UNMOVABLE && !is_migrate_isolate(mt))
 			s->bad_window_blocks++;
+		mt = pageblock_unmovable_content(zone, pfn);
+		if (mt) {
+			s->c_tab_blocks[in]++;
+			s->c_tab_pages[in] += mt;
+		}
 		cond_resched();
 	}
 	s->census = true;
@@ -5073,9 +5576,10 @@ static int madoki_v54_enable(void)
 	struct madoki_v54_blkscan b;
 	struct madoki_v54_layout lay;
 	struct madoki_v57_hmap hm;
-	unsigned long seed, flags, blk_base, blk_nr, nodes;
+	unsigned long seed, flags, blk_base, blk_nr, nodes, cover = 0;
+	bool cover_low = false;
 	u16 *blk_free;
-	int ret;
+	int ret, slot;
 	u32 n;
 
 	if (v54.active)
@@ -5107,7 +5611,14 @@ static int madoki_v54_enable(void)
 	madoki_v54_set_legacy_gates(true);
 	/* block_ok() checks the bitmap's coverage; inactive, no hook reads it */
 	v54.heads = hm;
-	seed = madoki_v54_pick_seed(zone);
+	/* #61: the blocks with unmovable pages next to a zone end, if any */
+	if (READ_ONCE(madoki_v59_anchor_hold))
+		cover = madoki_v61_cover_init_plan(zone, &cover_low);
+	if (cover)
+		seed = cover_low ? madoki_v59_zone_low(zone) :
+		       madoki_v59_zone_high(zone) - pageblock_nr_pages;
+	else
+		seed = madoki_v54_pick_seed(zone);
 	if (seed == ULONG_MAX) {
 		kvfree(c);
 		madoki_v57_arrays_put(blk_free, hm.lvl[0]);
@@ -5123,6 +5634,24 @@ static int madoki_v54_enable(void)
 		(long)lay.all_last, lay.all_movable, lay.all_free,
 		(seed - blk_base) >> pageblock_order);
 
+	/*
+	 * #61: from here to the end of the cover the window is being built,
+	 * and at first it lies in memory that is reserved as a whole: Ki has
+	 * no free page.  A request that plans an extension of its own in that
+	 * time plans across all of it, grows the node pool for the plan and
+	 * then loses the race for the edge; the pool chunk, an allocation
+	 * made inside an extension, is served outside the window (4 of 10
+	 * run-time re-enables on a debug guest, 256 or 512 pages each).  With
+	 * an extension slot held here such a request waits for the cover as
+	 * for any extension in flight, and this task's own allocations count
+	 * as an extension's.  The worker, which a kick can start as soon as
+	 * the profile is active, does nothing until the window is built: its
+	 * extensions for queued misses lost the race for the edge pass after
+	 * pass, and its node-pool top-up is an allocation that cannot extend.
+	 */
+	WRITE_ONCE(v54.building, true);
+	smp_wmb();			/* seen before active */
+	slot = madoki_v60_enter();
 	madoki_v54_pool_destroy();	/* inactive: no hook uses the pool */
 	spin_lock_irqsave(&zone->lock, flags);
 	madoki_v54_chunk_link_locked(c);
@@ -5144,8 +5673,41 @@ static int madoki_v54_enable(void)
 	v54.expand_seed++;
 	spin_unlock_irqrestore(&zone->lock, flags);
 
-	if (READ_ONCE(madoki_v54_seed_cluster))
+	if (cover) {
+		/* #61: from the anchor over every block the plan counted */
+		while (madoki_v54_window_blocks() < cover) {
+			unsigned long pfn;
+			bool ok;
+
+			if (!madoki_v54_pool_ensure(zone,
+					madoki_v54_window_blocks() + 1))
+				break;
+			spin_lock_irqsave(&zone->lock, flags);
+			pfn = cover_low ? v54.win_end :
+			      v54.win_start - pageblock_nr_pages;
+			ok = madoki_v54_pool_covers(madoki_v54_window_blocks() + 1) &&
+			     madoki_v54_block_ok(zone, pfn) &&
+			     madoki_v54_grow_type_ok(get_pfnblock_migratetype(
+						pfn_to_page(pfn), pfn));
+			if (ok) {
+				madoki_v54_grow_locked(zone, pfn,
+						       MADOKI_V57_EV_SEED);
+				v54.expand_seed++;
+			}
+			spin_unlock_irqrestore(&zone->lock, flags);
+			if (!ok)
+				break;
+			cond_resched();
+		}
+		pr_info("madoki_v54: cover_init side=%s limit=%lu planned=%lu window_blocks=%lu unmovable_blocks=%lu covered=%lu left_outside=%lu reserved=%lu\n",
+			cover_low ? "low" : "high", v54.cover_init_limit, cover,
+			madoki_v54_window_blocks(), v54.cover_init_found,
+			v54.cover_init_covered,
+			v54.cover_init_found - v54.cover_init_covered,
+			v54.cover_init_reserved);
+	} else if (READ_ONCE(madoki_v54_seed_cluster)) {
 		madoki_v54_grow_seed_cluster(zone);
+	}
 	/* Extend the seed into cheap neighbours, up to seed_pageblocks. */
 	for (n = madoki_v54_window_blocks(); n < madoki_v54_seed_pageblocks;
 	     n++) {
@@ -5180,6 +5742,9 @@ static int madoki_v54_enable(void)
 		}
 		spin_unlock_irqrestore(&zone->lock, flags);
 	}
+	WRITE_ONCE(v54.building, false);
+	if (slot >= 0)
+		madoki_v60_exit(slot);
 	pr_info("madoki_v54: window=[%lu,%lu) anchor=%s\n", v54.win_start,
 		v54.win_end, v54.anchor == MADOKI_V59_ANCHOR_HIGH ? "high" :
 		v54.anchor == MADOKI_V59_ANCHOR_LOW ? "low" : "none");
@@ -5980,6 +6545,36 @@ static int madoki_v54_stats_show(struct seq_file *m, void *v)
 	seq_printf(m, "v60.pend_dropped %lu\n", v54.pend_dropped);
 	seq_printf(m, "v60.pend_overflow %lu\n", v54.pend_overflow);
 	seq_printf(m, "v60.ext_log %lu\n", READ_ONCE(madoki_v60_xlog_n));
+	seq_printf(m, "v61.near_try %lu\n", v54.near_try);
+	seq_printf(m, "v61.near_hit %lu\n", v54.near_hit);
+	seq_printf(m, "v61.near_pages %lu\n", v54.near_pages);
+	seq_printf(m, "v61.near_dist %lu %lu %lu %lu\n", v54.near_dist[0],
+		   v54.near_dist[1], v54.near_dist[2], v54.near_dist[3]);
+	seq_printf(m, "v61.near_claim_try %lu\n", v54.near_claim_try);
+	seq_printf(m, "v61.near_claim_hit %lu\n", v54.near_claim_hit);
+	seq_printf(m, "v61.near_claim_pages %lu\n", v54.near_claim_pages);
+	seq_printf(m, "v61.near_claim_dist %lu\n", v54.near_claim_dist);
+	seq_printf(m, "v61.cover_pressure %lu\n", v54.cover_pressure);
+	seq_printf(m, "v61.cover_reject %lu\n", v54.cover_reject);
+	seq_printf(m, "v61.cover_race %lu\n", v54.cover_race);
+	seq_printf(m, "v61.shrink_hold_table %lu\n", v54.shrink_hold_table);
+	seq_printf(m, "v61.outside_table_blocks %lu\n",
+		   READ_ONCE(v54.outside_table_blocks));
+	seq_printf(m, "v61.outside_table_pages %lu\n",
+		   READ_ONCE(v54.outside_table_pages));
+	seq_printf(m, "v61.compact_source_refused %ld\n",
+		   atomic_long_read(&v54.compact_source_refused));
+	seq_printf(m, "v61.highatomic_zone_refused %ld\n",
+		   atomic_long_read(&v54.highatomic_zone_refused));
+	seq_printf(m, "v61.cover_init side=%d limit=%lu blocks=%lu unmovable_blocks=%lu covered=%lu reserved=%lu\n",
+		   v54.cover_init_side, v54.cover_init_limit,
+		   v54.cover_init_blocks, v54.cover_init_found,
+		   v54.cover_init_covered, v54.cover_init_reserved);
+	seq_printf(m, "knobs61 near_reach=%u near_claim_reach=%u cover=%d cover_init_pct=%u highatomic_reserve=%d compact_skip_window=%d compact_skip_mixed_min_order=%u\n",
+		   madoki_v61_near_reach, madoki_v61_near_claim_reach,
+		   madoki_v61_cover, madoki_v61_cover_init_pct,
+		   madoki_v61_highatomic_reserve, madoki_v61_compact_skip,
+		   pageblock_hybrid_skip_min_order);
 	seq_printf(m, "ki_timing %d\n", READ_ONCE(madoki_v57_timing));
 	seq_printf(m, "knobs grow_highatomic=%d shrink_hysteresis=%d shrink_min_age_ms=%u soft_refill_cap=%u worker_guard=%d ki_tiebreak=%d soft_edge=%d seed_cluster=%d seed_max=%u\n",
 		   madoki_v54_grow_highatomic, madoki_v54_shrink_hysteresis,
@@ -6427,6 +7022,83 @@ static int madoki_v54_window_attr_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(madoki_v54_window_attr);
 
+/*
+ * #61: the pageblock side table of every zone of node 0 -- how many blocks
+ * hold marked pages, how many hold unmovable content (by pageblock label,
+ * outside and inside the window for the managed zone), how many of those
+ * are mixed and how many hold nothing else (entirely reserved: such a block
+ * cannot mix) -- and its verification against the pages themselves
+ * (pageblock_tracking_census()).  A zone's result is PASS when no counter
+ * disagrees with its bits, no free page is marked, and no slab, page
+ * table, boot-reserved or (with page_owner) non-movable page is unmarked.
+ */
+static int madoki_v61_sidetable_show(struct seq_file *m, void *v)
+{
+	static const char * const mtn[MIGRATE_TYPES] = {
+		[MIGRATE_UNMOVABLE] = "unmovable",
+		[MIGRATE_MOVABLE] = "movable",
+		[MIGRATE_RECLAIMABLE] = "reclaimable",
+		[MIGRATE_HIGHATOMIC] = "highatomic",
+#ifdef CONFIG_CMA
+		[MIGRATE_CMA] = "cma",
+#endif
+#ifdef CONFIG_MEMORY_ISOLATION
+		[MIGRATE_ISOLATE] = "isolate",
+#endif
+	};
+	struct pageblock_tracking_census *c;
+	pg_data_t *pgdat = NODE_DATA(0);
+	bool all = true;
+	int zi, in, mt;
+
+	c = kmalloc(sizeof(*c), GFP_KERNEL);
+	if (!c)
+		return -ENOMEM;
+	for (zi = 0; zi < MAX_NR_ZONES; zi++) {
+		struct zone *zone = &pgdat->node_zones[zi];
+		bool managed = madoki_v54_tracking(zone);
+		unsigned long ws = managed ? READ_ONCE(v54.win_start) : 0;
+		unsigned long we = managed ? READ_ONCE(v54.win_end) : 0;
+		unsigned long bad;
+
+		if (!populated_zone(zone))
+			continue;
+		pageblock_tracking_census(zone, ws, we, c);
+		bad = c->bad_counter + c->stale_free + c->unmarked_kernel +
+		      c->unmarked_reserved + c->unmarked_owner;
+		if (bad)
+			all = false;
+		seq_printf(m, "zone %s managed %d window %lu-%lu blocks %lu hybrid_bits %lu\n",
+			   zone->name, managed, ws, we, c->blocks, c->hybrid_bits);
+		for (in = 0; in < 2; in++) {
+			if (in && !managed)
+				break;
+			seq_printf(m, "%s.%s marked_blocks %lu marked_pages %lu unmovable_blocks %lu unmovable_pages %lu mixed_blocks %lu full_blocks %lu\n",
+				   zone->name, in ? "inside" : "outside",
+				   c->marked_blocks[in], c->marked_pages[in],
+				   c->content_blocks[in], c->content_pages[in],
+				   c->mixed_blocks[in], c->full_blocks[in]);
+			seq_printf(m, "%s.%s unmovable_blocks_by_label", zone->name,
+				   in ? "inside" : "outside");
+			for (mt = 0; mt < MIGRATE_TYPES; mt++)
+				if (mtn[mt])
+					seq_printf(m, " %s=%lu", mtn[mt],
+						   c->label_blocks[in][mt]);
+			seq_putc(m, '\n');
+		}
+		seq_printf(m, "%s.verify bad_counter %lu stale_free %lu unmarked_kernel %lu unmarked_reserved %lu unmarked_owner %lu owner_checked %lu owner_migrated %lu marked_owner_movable %lu first_bad_pfn %lu => %s\n",
+			   zone->name, c->bad_counter, c->stale_free,
+			   c->unmarked_kernel, c->unmarked_reserved,
+			   c->unmarked_owner, c->owner_checked, c->owner_migrated,
+			   c->marked_owner_movable, c->first_bad_pfn,
+			   bad ? "FAIL" : "PASS");
+	}
+	seq_printf(m, "result: %s\n", all ? "PASS" : "FAIL");
+	kfree(c);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(madoki_v61_sidetable);
+
 static int madoki_v54_layout_show(struct seq_file *m, void *v)
 {
 	struct zone *zone = madoki_v54_managed_zone();
@@ -6512,6 +7184,10 @@ static int madoki_v57_boot_show(struct seq_file *m, void *v)
 				   s->u_in_movable_blocks,
 				   s->m_in_unmovable_blocks,
 				   s->bad_window_blocks);
+		if (s->census)
+			seq_printf(m, "  sidetable out unmovable_blocks %lu pages %lu in unmovable_blocks %lu pages %lu\n",
+				   s->c_tab_blocks[0], s->c_tab_pages[0],
+				   s->c_tab_blocks[1], s->c_tab_pages[1]);
 	}
 	mutex_unlock(&madoki_v57_snap_mutex);
 	return 0;
@@ -7452,6 +8128,14 @@ static long madoki_v60_xt_oracle(struct zone *zone, unsigned int order,
 	long best = -1;
 	int side, mt;
 
+	/*
+	 * As the extension before it plans: a per-cpu free page has no
+	 * reference and is on no buddy list, and would count as occupied
+	 * here while the plan, after its own drain, uses it (a whole edge
+	 * block sat on the per-cpu lists after the tmpfs fill: the oracle
+	 * said 2 blocks, the extension took 1).
+	 */
+	drain_all_pages(zone);
 	spin_lock_irqsave(&zone->lock, flags);
 	ws = v54.win_start;
 	we = v54.win_end;
@@ -7602,9 +8286,14 @@ static void madoki_v60_xt_request(struct zone *zone, gfp_t gfp,
  * A request the scenario expects to extend the window: drain Ki and take
  * the oracle (and, with @claimp, the claim oracle), then request.  A free
  * that lets Ki fit the order in between serves the request from Ki with
- * no extension (rule 1); the scenario is then set up again, at most three
- * times.  Returns the oracle.
+ * no extension (rule 1); the scenario is then set up again, at most
+ * MADOKI_V60_XT_TRIES times.  (Three were too few for an order-0 request
+ * on a debug kernel, where KASAN and page_owner keep freeing pages: four
+ * of five runs repeated the set-up, one of them three times in a row.)
+ * Returns the oracle.
  */
+#define MADOKI_V60_XT_TRIES	8
+
 static long madoki_v60_xt_try(struct zone *zone, gfp_t gfp, unsigned int order,
 			      unsigned long xlo, unsigned long xhi,
 			      long *claimp, struct madoki_v60_xt_req *q)
@@ -7612,11 +8301,14 @@ static long madoki_v60_xt_try(struct zone *zone, gfp_t gfp, unsigned int order,
 	long want = 0;
 	int i;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < MADOKI_V60_XT_TRIES; i++) {
 		want = madoki_v60_xt_ready(zone, order, xlo, xhi);
 		if (claimp)
 			*claimp = madoki_v60_xt_oracle(zone, order, true, xlo, xhi,
 						       NULL);
+		/* a page freed into the window while the oracle ran: held too */
+		if (want)
+			madoki_v60_xt_drain(order);
 		madoki_v60_xt_request(zone, gfp, order, q);
 		if (q->rec_ok || !q->page || !madoki_v54_in_window(q->pfn))
 			break;
@@ -7624,6 +8316,32 @@ static long madoki_v60_xt_try(struct zone *zone, gfp_t gfp, unsigned int order,
 				  order);
 	}
 	return want;
+}
+
+/*
+ * T3, T6 and T7 build their case in the block next to the edge.  Whatever
+ * extends the window between that set-up and the scenario's request takes
+ * the block, and the request then meets the block after it.  With Ki
+ * drained, one request that cannot sleep does it by a claim; on a debug
+ * kernel the test's own allocations cause such requests (page_owner and the
+ * slab debug code allocate for them).  The scenario is then set up again at
+ * the new edge, at most MADOKI_V60_XT_SETUPS times.  True when the loop is
+ * over; *@built: the edge was where the set-up left it.
+ */
+#define MADOKI_V60_XT_SETUPS	4
+
+static bool madoki_v60_xt_setup_done(const char *name,
+				     const struct madoki_v60_xt_win *w,
+				     const struct madoki_v60_xt_req *q, int i,
+				     bool *built)
+{
+	*built = q->w0.edge == w->edge;
+	if (*built)
+		return true;
+	madoki_v60_xt_say("   (%s: the window took the prepared block before the request, edge %lu -> %lu: %s)",
+			  name, w->edge, q->w0.edge,
+			  i + 1 < MADOKI_V60_XT_SETUPS ? "set up again" : "skipped");
+	return i + 1 >= MADOKI_V60_XT_SETUPS;
 }
 
 /* The blocks an extension added. */
@@ -7750,6 +8468,13 @@ static int madoki_v60_xt_contig(unsigned long pfn, unsigned long nr)
 				  GFP_KERNEL | __GFP_NOWARN);
 }
 
+/* #61: the same as a movable request (the side table leaves it unmarked) */
+static int madoki_v61_xt_contig_movable(unsigned long pfn, unsigned long nr)
+{
+	return alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE,
+				  GFP_HIGHUSER_MOVABLE | __GFP_NOWARN);
+}
+
 static void madoki_v60_xt_uncontig(unsigned long pfn, unsigned long nr)
 {
 	free_contig_range(pfn, nr);
@@ -7760,10 +8485,18 @@ static int madoki_v60_xt_contig(unsigned long pfn, unsigned long nr)
 	return -EOPNOTSUPP;
 }
 
+static int madoki_v61_xt_contig_movable(unsigned long pfn, unsigned long nr)
+{
+	return -EOPNOTSUPP;
+}
+
 static void madoki_v60_xt_uncontig(unsigned long pfn, unsigned long nr)
 {
 }
 #endif
+
+/* madoki_v60_xt_populate(): what its last range evacuation returned */
+static int madoki_v61_xt_contig_rc;
 
 /* Thaw the worker until @cond holds or @ms pass; freeze it again. */
 #define madoki_v60_xt_thaw(cond, ms) ({					\
@@ -7887,8 +8620,23 @@ static unsigned long madoki_v60_xt_populate(struct zone *zone,
 	unsigned long src, pfn, moved = 0, i = 0;
 	struct page *page, *next;
 	unsigned int succeeded;
+	int tries;
 
-	if (madoki_v60_xt_contig(blk, pageblock_nr_pages))
+	/*
+	 * #61: taken as movable memory, so the LRU pages are not marked.  A
+	 * page in a per-cpu LRU batch or under writeback fails the range
+	 * once (a busy guest): again, twice.
+	 */
+	for (tries = 0; ; tries++) {
+		madoki_v61_xt_contig_rc =
+			madoki_v61_xt_contig_movable(blk, pageblock_nr_pages);
+		if (!madoki_v61_xt_contig_rc || tries == 2)
+			break;
+		lru_add_drain_all();
+		drain_all_pages(zone);
+		msleep(50);
+	}
+	if (madoki_v61_xt_contig_rc)
 		return 0;
 	for (pfn = blk; pfn < blk + pageblock_nr_pages; pfn++) {
 		page = pfn_to_page(pfn);
@@ -7962,13 +8710,13 @@ static void madoki_v60_xt_run(struct zone *zone)
 	unsigned long anchor_bound, anchor_pfn, mismatch0, shrinks0;
 	struct page *keep9 = NULL, *keep10 = NULL;
 	u32 oracle0 = READ_ONCE(madoki_v54_oracle_every), slack0;
-	bool frozen0 = READ_ONCE(madoki_v54_worker_frozen), ok;
+	bool frozen0 = READ_ONCE(madoki_v54_worker_frozen), ok, built = false;
 	struct madoki_v60_xt_win w0, w;
 	struct madoki_v60_xt_req q;
 	struct madoki_v54_vres *vr;
 	struct folio *folio;
 	long want, claim;
-	int anchor, i;
+	int anchor, i, rc;
 
 	madoki_v60_xt_win(zone, &w0);
 	anchor = READ_ONCE(v54.anchor);
@@ -7985,6 +8733,7 @@ static void madoki_v60_xt_run(struct zone *zone)
 		xt.skip++;
 		return;
 	}
+	drain_all_pages(zone);		/* per-cpu free pages: listed as free */
 	for (i = 0; i < 4; i++) {
 		struct madoki_v54_blkscan b;
 
@@ -8011,13 +8760,19 @@ static void madoki_v60_xt_run(struct zone *zone)
 			  xt.nr_held - n - 1);
 
 	/* T3: one page, Ki empty, next block full of movable pages */
-	madoki_v60_xt_win(zone, &w);
-	blk = madoki_v60_block(w.side, w.edge, 0);
-	n = madoki_v60_xt_populate(zone, blk, 400);
-	want = madoki_v60_xt_try(zone, GFP_KERNEL, 0, 0, 0, NULL, &q);
-	ok = madoki_v60_xt_check("T3 ord0", "full evacuation", 0, want, &q,
-				 MADOKI_V60_X_SYNC, false);
-	if (n < 300) {
+	for (i = 0; ; i++) {
+		madoki_v60_xt_win(zone, &w);
+		blk = madoki_v60_block(w.side, w.edge, 0);
+		n = madoki_v60_xt_populate(zone, blk, 400);
+		want = madoki_v60_xt_try(zone, GFP_KERNEL, 0, 0, 0, NULL, &q);
+		if (madoki_v60_xt_setup_done("T3", &w, &q, i, &built))
+			break;
+	}
+	ok = built && madoki_v60_xt_check("T3 ord0", "full evacuation", 0, want,
+					   &q, MADOKI_V60_X_SYNC, false);
+	if (!built) {
+		xt.skip++;
+	} else if (n < 300) {
 		madoki_v60_xt_say("   T3: only %lu movable pages placed in block %lu: full evacuation not shown, skipped",
 				  n, blk);
 		xt.skip++;
@@ -8066,12 +8821,23 @@ static void madoki_v60_xt_run(struct zone *zone)
 
 	/* T6 (rule 4): an unmovable page in the next block -- the one after */
 	madoki_v60_xt_drain(0);
-	madoki_v60_xt_win(zone, &w);
-	blk = madoki_v60_block(w.side, w.edge, 0);
-	lo = blk + pageblock_nr_pages / 2;
-	if (!madoki_v60_xt_contig(lo, 1)) {
+	for (i = 0; ; i++) {
+		madoki_v60_xt_win(zone, &w);
+		blk = madoki_v60_block(w.side, w.edge, 0);
+		lo = blk + pageblock_nr_pages / 2;
+		rc = madoki_v60_xt_contig(lo, 1);
+		if (rc)
+			break;
 		want = madoki_v60_xt_try(zone, GFP_KERNEL, pageblock_order, 0, 0,
 					 NULL, &q);
+		if (madoki_v60_xt_setup_done("T6", &w, &q, i, &built))
+			break;
+		madoki_v60_xt_uncontig(lo, 1);
+	}
+	if (!rc && !built) {
+		madoki_v60_xt_uncontig(lo, 1);
+		xt.skip++;
+	} else if (!rc) {
 		ok = madoki_v60_xt_check("T6 ord9 unmovable occupant",
 					 "occupied page: next block", pageblock_order,
 					 want, &q, MADOKI_V60_X_SYNC, false);
@@ -8092,13 +8858,23 @@ static void madoki_v60_xt_run(struct zone *zone)
 	}
 
 	/* T7 (rule 4): a pinned movable page -- blocked, recorded, retried */
-	madoki_v60_xt_win(zone, &w);
-	blk = madoki_v60_block(w.side, w.edge, 0);
-	n = madoki_v60_xt_populate(zone, blk, 300);
-	folio = madoki_v60_xt_pin(blk, &lo, &hi);
-	if (folio) {
+	for (i = 0; ; i++) {
+		madoki_v60_xt_win(zone, &w);
+		blk = madoki_v60_block(w.side, w.edge, 0);
+		n = madoki_v60_xt_populate(zone, blk, 300);
+		folio = madoki_v60_xt_pin(blk, &lo, &hi);
+		if (!folio)
+			break;
 		want = madoki_v60_xt_try(zone, GFP_KERNEL, pageblock_order, lo, hi,
 					 NULL, &q);
+		if (madoki_v60_xt_setup_done("T7", &w, &q, i, &built))
+			break;
+		folio_put(folio);
+	}
+	if (folio && !built) {
+		folio_put(folio);
+		xt.skip++;
+	} else if (folio) {
 		ok = madoki_v60_xt_check("T7 ord9 pinned movable page",
 					 "blocked: next block", pageblock_order,
 					 want, &q, MADOKI_V60_X_SYNC, true);
@@ -8326,6 +9102,791 @@ static const struct file_operations madoki_v60_xt_fops = {
 	.release = single_release,
 };
 
+/* ------------------------------------------------------------------ */
+/* #61: acceptance test of the side table, the near-edge fallback, the  */
+/* cover and the clean-block evacuation (debugfs cover_test)            */
+
+/*
+ * Writing "run" runs scenarios C1-C5 (C2 in three parts) in the writing task.
+ * "compact_setup" and "compact_check" are the two halves of C6: a
+ * compaction of the zone (/proc/sys/vm/compact_memory) goes between them.
+ * Reading shows the reports.  The test shares ext_test's helpers, its
+ * mutex and its page holder; the worker is frozen except where a scenario
+ * lets it run.  Like ext_test it is meant for an otherwise idle guest
+ * whose movable memory is filled (tmpfs): the scenarios plant their
+ * occupants in the blocks next to the window, and a scenario whose
+ * set-up does not hold is reported as skipped.
+ */
+
+#define MADOKI_V61_CT_BUF	(16 * PAGE_SIZE)
+/* C2c: requests the free lists of the request's own type may serve first */
+#define MADOKI_V61_CT_OWN	64
+
+static char *madoki_v61_ct_out;
+static size_t madoki_v61_ct_len;
+
+static struct {
+	int pass, fail, skip;
+	/* C6, between its two writes */
+	bool c_set, c_frozen0;
+	unsigned long c_blk, c_movable;
+	long c_refused;
+	/* C2c: what the free lists of its own type served */
+	struct page *own[MADOKI_V61_CT_OWN];
+} ct;
+
+static __printf(1, 2) void madoki_v61_ct_say(const char *fmt, ...)
+{
+	char line[384];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vscnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	pr_info("madoki_v61 cover_test: %s\n", line);
+	if (madoki_v61_ct_out && madoki_v61_ct_len < MADOKI_V61_CT_BUF)
+		madoki_v61_ct_len += scnprintf(madoki_v61_ct_out +
+					       madoki_v61_ct_len,
+					       MADOKI_V61_CT_BUF -
+					       madoki_v61_ct_len, "%s\n", line);
+}
+
+static void madoki_v61_ct_verdict(bool ok)
+{
+	if (ok)
+		ct.pass++;
+	else
+		ct.fail++;
+}
+
+/* The @j-th block beyond the free edge of @w, or ULONG_MAX. */
+static unsigned long madoki_v61_ct_block(struct zone *zone,
+					 const struct madoki_v60_xt_win *w,
+					 unsigned long j)
+{
+	unsigned long blk;
+
+	if (w->side && w->edge < ((j + 1) << pageblock_order))
+		return ULONG_MAX;
+	blk = madoki_v60_block(w->side, w->edge, j);
+	return madoki_v54_block_ok(zone, blk) ? blk : ULONG_MAX;
+}
+
+/* How many blocks beyond the free edge of @w the page at @pfn lies. */
+static unsigned long madoki_v61_ct_dist(const struct madoki_v60_xt_win *w,
+					unsigned long pfn)
+{
+	if (w->side)
+		return pfn < w->edge ? (w->edge - 1 - pfn) >> pageblock_order :
+				       ULONG_MAX;
+	return pfn >= w->edge ? (pfn - w->edge) >> pageblock_order : ULONG_MAX;
+}
+
+/*
+ * Take the aligned free range [@pfn, @pfn + 2^@order) out of the buddy
+ * chunk that holds it; the rest of the chunk goes back to its free lists.
+ * zone->lock held.
+ */
+static bool madoki_v61_ct_carve_locked(struct zone *zone, unsigned long pfn,
+				       unsigned int order)
+{
+	unsigned int o;
+
+	for (o = order; o <= MAX_PAGE_ORDER; o++) {
+		unsigned long head = pfn & ~((1UL << o) - 1);
+		struct page *hp;
+
+		if (!zone_spans_pfn(zone, head))
+			continue;
+		hp = pfn_to_page(head);
+		if (!PageBuddy(hp) || buddy_order(hp) != o)
+			continue;
+		del_page_from_free_list(hp, zone, o,
+					get_pfnblock_migratetype(hp, head));
+		while (o > order) {
+			unsigned long back;
+			struct page *bp;
+			int mt;
+
+			o--;
+			if (pfn >= head + (1UL << o)) {
+				back = head;
+				head += 1UL << o;
+			} else {
+				back = head + (1UL << o);
+			}
+			bp = pfn_to_page(back);
+			mt = get_pfnblock_migratetype(bp, back);
+			__add_to_free_list(bp, zone, o, mt, false);
+			set_buddy_order(bp, o);
+			account_freepages(zone, 1 << o, mt);
+		}
+		return true;
+	}
+	return false;
+}
+
+/*
+ * A page of the test's own in the block at @blk, outside the window: a
+ * free aligned range of 2^@order pages there is taken off the free lists
+ * and prepared as an allocation with @gfp, so the side table sees it like
+ * any allocation.  It is held like the other test pages.  NULL: no such
+ * free range.
+ */
+static struct page *madoki_v61_ct_take(struct zone *zone, unsigned long blk,
+				       unsigned int order, gfp_t gfp)
+{
+	unsigned long flags, pfn;
+	struct page *page = NULL;
+
+	spin_lock_irqsave(&zone->lock, flags);
+	for (pfn = blk; !madoki_v54_in_window(blk) &&
+	     pfn < blk + pageblock_nr_pages; pfn += 1UL << order) {
+		if (madoki_v61_ct_carve_locked(zone, pfn, order)) {
+			page = pfn_to_page(pfn);
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+	if (!page || check_new_pages(page, order))
+		return NULL;
+	prep_new_page(page, order, gfp, 0);
+	madoki_v60_xt_hold(page, order);
+	return page;
+}
+
+/* Empty the block at @blk: what it holds is migrated away, then freed. */
+static bool madoki_v61_ct_free_block(struct zone *zone, unsigned long blk)
+{
+	if (madoki_v61_xt_contig_movable(blk, pageblock_nr_pages))
+		return false;
+	madoki_v60_xt_uncontig(blk, pageblock_nr_pages);
+	drain_all_pages(zone);
+	return true;
+}
+
+/* The first record of @kind logged since @x0; false: none. */
+static bool madoki_v61_ct_record(struct zone *zone, unsigned long x0, int kind,
+				 struct madoki_v60_xrec *out)
+{
+	unsigned long flags, n;
+	bool found = false;
+
+	spin_lock_irqsave(&zone->lock, flags);
+	for (n = x0; n < madoki_v60_xlog_n; n++) {
+		struct madoki_v60_xrec *r = &madoki_v60_xlog[n % MADOKI_V60_XLOG];
+
+		if (r->kind == kind) {
+			*out = *r;
+			found = true;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+	return found;
+}
+
+static unsigned long madoki_v61_ct_blk_free(unsigned long blk)
+{
+	unsigned long idx = (blk - v54.blk_base) >> pageblock_order;
+
+	return v54.blk_free && idx < v54.blk_nr ? READ_ONCE(v54.blk_free[idx]) : 0;
+}
+
+/* A window block that is entirely free (not the edge blocks' neighbour @not). */
+static unsigned long madoki_v61_ct_free_window_block(unsigned long prefer)
+{
+	unsigned long ws = READ_ONCE(v54.win_start), we = READ_ONCE(v54.win_end);
+	unsigned long blk;
+
+	if (prefer >= ws && prefer < we &&
+	    madoki_v61_ct_blk_free(prefer) == pageblock_nr_pages)
+		return prefer;
+	for (blk = ws; blk < we; blk += pageblock_nr_pages)
+		if (madoki_v61_ct_blk_free(blk) == pageblock_nr_pages)
+			return blk;
+	return ULONG_MAX;
+}
+
+static void madoki_v61_ct_run(struct zone *zone)
+{
+	u32 reach = READ_ONCE(madoki_v61_near_reach);
+	bool cover = READ_ONCE(madoki_v61_cover);
+	bool frozen0 = READ_ONCE(madoki_v54_worker_frozen), ok, pre, own;
+	unsigned long ord10 = pageblock_order + 1;
+	unsigned long blk, b0, b1, b2, bf, flags, n, n1, j, x0, c0, h0, m0, wblk;
+	unsigned long pfn;
+	unsigned int a_cnt, a_con, c_cnt, d_cnt, t0, t1, ms0;
+	struct madoki_v60_xt_win w, w1;
+	struct madoki_v60_xt_req q;
+	struct madoki_v60_xrec rec;
+	struct page *u, *uf, *p;
+	bool a_hyb, b_hyb, d_hyb;
+	u32 slack0, age0, creach;
+	int r1, r2, i;
+
+	madoki_v60_xt_win(zone, &w);
+	madoki_v61_ct_say("start window=[%lu,%lu) blocks=%lu free_side=%d edge=%lu near_reach=%u near_claim_reach=%u cover=%d compact_skip_window=%d nr_free=%lu max_fit=%d",
+			  w.ws, w.we, (w.we - w.ws) >> pageblock_order, w.side,
+			  w.edge, reach, READ_ONCE(madoki_v61_near_claim_reach),
+			  cover, READ_ONCE(madoki_v61_compact_skip),
+			  READ_ONCE(v54.nr_free), w.max_fit);
+	if (w.side < 0) {
+		madoki_v61_ct_say("needs an anchored window: skipped");
+		ct.skip++;
+		return;
+	}
+	WRITE_ONCE(madoki_v54_worker_frozen, true);
+	msleep(2 * MADOKI_V54_TICK_MS);		/* a tick under way ends */
+
+	/*
+	 * C1 (F1): a block outside the window, beyond the reach of the cover,
+	 * with movable pages.  It is relabelled UNMOVABLE (as a claim does),
+	 * an unmovable page is allocated in it, and it is relabelled MOVABLE
+	 * again (as a movable claim or an unreserve does): the side table
+	 * must still know the page and call the block hybrid.  Movable
+	 * allocations and frees in between leave the count alone.
+	 */
+	blk = ULONG_MAX;
+	for (j = reach + 6; j < reach + 22 && blk == ULONG_MAX; j++) {
+		b0 = madoki_v61_ct_block(zone, &w, j);
+		if (b0 != ULONG_MAX &&
+		    get_pfnblock_migratetype(pfn_to_page(b0), b0) ==
+		    MIGRATE_MOVABLE && !pageblock_unmovable_pages(zone, b0))
+			blk = b0;
+	}
+	n = blk != ULONG_MAX ?
+	    madoki_v60_xt_populate(zone, blk, pageblock_nr_pages / 4) : 0;
+	if (n && get_pfnblock_migratetype(pfn_to_page(blk), blk) ==
+		 MIGRATE_MOVABLE) {
+		c0 = pageblock_unmovable_pages(zone, blk);
+		spin_lock_irqsave(&zone->lock, flags);
+		r1 = move_freepages_block(zone, pfn_to_page(blk),
+					  MIGRATE_MOVABLE, MIGRATE_UNMOVABLE);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		u = madoki_v61_ct_take(zone, blk, 0, GFP_KERNEL);
+		a_cnt = pageblock_unmovable_pages(zone, blk);
+		a_con = pageblock_unmovable_content(zone, blk);
+		a_hyb = pageblock_is_hybrid_tracked(pfn_to_page(blk));
+		spin_lock_irqsave(&zone->lock, flags);
+		r2 = move_freepages_block(zone, pfn_to_page(blk),
+					  MIGRATE_UNMOVABLE, MIGRATE_MOVABLE);
+		spin_unlock_irqrestore(&zone->lock, flags);
+		b_hyb = pageblock_is_hybrid_tracked(pfn_to_page(blk));
+		for (i = 0; i < 16; i++) {
+			p = madoki_v61_ct_take(zone, blk, 0,
+					       GFP_HIGHUSER_MOVABLE);
+			if (p)
+				madoki_v60_xt_put(p);
+		}
+		c_cnt = pageblock_unmovable_pages(zone, blk);
+		if (u)
+			madoki_v60_xt_put(u);
+		d_cnt = pageblock_unmovable_pages(zone, blk);
+		d_hyb = pageblock_is_hybrid_tracked(pfn_to_page(blk));
+		ok = r1 >= 0 && r2 >= 0 && u && !c0 && a_cnt == 1 &&
+		     a_con == 1 && !a_hyb && b_hyb && c_cnt == 1 && !d_cnt &&
+		     !d_hyb;
+		madoki_v61_ct_say("C1 side table across a relabel: block=%lu movable_placed=%lu before=%lu | UNMOVABLE label: page=%lu marked=%u unmovable=%u hybrid=%d | MOVABLE label again: hybrid=%d (compaction skips: %d) | after 16 movable alloc+free: marked=%u | page freed: marked=%u hybrid=%d => %s",
+				  blk, n, c0, u ? page_to_pfn(u) : 0, a_cnt,
+				  a_con, a_hyb, b_hyb,
+				  b_hyb && pageblock_hybrid_compaction_skip(-1),
+				  c_cnt, d_cnt, d_hyb, ok ? "PASS" : "FAIL");
+		madoki_v61_ct_verdict(ok);
+	} else {
+		madoki_v61_ct_say("C1: no MOVABLE block with movable pages to work on (block %lu, placed %lu), skipped",
+				  blk, n);
+		ct.skip++;
+	}
+
+	/*
+	 * C2 (point 3): a request that cannot wait.  The next block holds
+	 * movable pages, a block further out is free: no claim (one
+	 * evacuated block would do), so the request falls back -- now to
+	 * the free block within reach, not anywhere in the zone.  Then the
+	 * worker extends for the queued order and covers the page.
+	 */
+	madoki_v60_xt_win(zone, &w);
+	b0 = reach ? madoki_v61_ct_block(zone, &w, 0) : ULONG_MAX;
+	n = b0 != ULONG_MAX ?
+	    madoki_v60_xt_populate(zone, b0, pageblock_nr_pages / 2) : 0;
+	b1 = ULONG_MAX;
+	for (j = 1; n && j < reach && b1 == ULONG_MAX; j++) {
+		blk = madoki_v61_ct_block(zone, &w, j);
+		if (blk != ULONG_MAX &&
+		    get_pfnblock_migratetype(pfn_to_page(blk), blk) ==
+		    MIGRATE_MOVABLE && madoki_v61_ct_free_block(zone, blk))
+			b1 = blk;
+	}
+	if (!reach) {
+		madoki_v61_ct_say("C2: near_reach is 0, no near-edge fallback: skipped");
+		ct.skip++;
+	} else if (n && b1 != ULONG_MAX) {
+		madoki_v60_xt_drain(pageblock_order);
+		spin_lock_irqsave(&zone->lock, flags);
+		h0 = v54.near_hit;
+		spin_unlock_irqrestore(&zone->lock, flags);
+		madoki_v60_xt_request(zone, GFP_NOWAIT, pageblock_order, &q);
+		j = q.page ? madoki_v61_ct_dist(&w, q.pfn) : ULONG_MAX;
+		if (q.rec_ok || (q.page && madoki_v54_in_window(q.pfn))) {
+			madoki_v61_ct_say("C2: Ki or a claim served the request (page %lu), skipped",
+					  q.page ? q.pfn : 0);
+			ct.skip++;
+		} else {
+			ok = q.page && j < reach && v54.near_hit > h0 &&
+			     test_bit(pageblock_order, &v54.x_queue);
+			madoki_v61_ct_say("C2a near-edge fallback: order=%u edge=%lu movable_in_next_block=%lu free_block=%lu page=%lu blocks_out=%ld near_hit+%lu queued=%d => %s",
+					  pageblock_order, w.edge, n, b1,
+					  q.page ? q.pfn : 0,
+					  j == ULONG_MAX ? -1L : (long)j,
+					  v54.near_hit - h0,
+					  test_bit(pageblock_order, &v54.x_queue),
+					  ok ? "PASS" : "FAIL");
+			madoki_v61_ct_verdict(ok);
+			if (ok && !cover) {
+				madoki_v61_ct_say("C2b: cover is 0, nothing takes the page's block in: skipped");
+				ct.skip++;
+			} else if (ok) {
+				x0 = w.xn;
+				ok = madoki_v60_xt_thaw(
+					madoki_v54_in_window(q.pfn) &&
+					!test_bit(pageblock_order, &v54.x_queue),
+					5000);
+				/*
+				 * The extension for the queued order may take
+				 * the page's block in itself (the page is an
+				 * occupant its plan has to pass); else the
+				 * cover step does.
+				 */
+				pre = madoki_v61_ct_record(zone, x0,
+						MADOKI_V60_X_COVER, &rec);
+				madoki_v60_xt_win(zone, &w1);
+				madoki_v61_ct_say("C2b the worker extends and covers it: window=[%lu,%lu)->[%lu,%lu) page_inside=%d by=%s cover_blocks=%u movable=%u migrated=%u blocked=%u => %s",
+						  w.ws, w.we, w1.ws, w1.we,
+						  madoki_v54_in_window(q.pfn),
+						  pre ? "cover" : "the extension",
+						  pre ? rec.blocks : 0,
+						  pre ? rec.movable : 0,
+						  pre ? rec.migrated : 0,
+						  pre ? rec.blocked : 0,
+						  ok ? "PASS" : "FAIL");
+				madoki_v61_ct_verdict(ok);
+			}
+		}
+	} else {
+		madoki_v61_ct_say("C2: set-up failed (movable placed %lu, range evacuation rc %d, free block %lu), skipped",
+				  n, n ? 0 : madoki_v61_xt_contig_rc, b1);
+		ct.skip++;
+	}
+
+	/*
+	 * C2c (point 3): the same request when no block within near_reach
+	 * has a free order-9 chunk, but a block a little further out is
+	 * free.  The fallback has to claim a block: it must be that one, not
+	 * one anywhere in the zone.  Blocks of the request's own type
+	 * outside the window come first (a late start leaves such blocks
+	 * all over the zone): while one of them has a free chunk of the
+	 * order no block is claimed, so those chunks are held first.
+	 */
+	madoki_v60_xt_win(zone, &w);
+	creach = READ_ONCE(madoki_v61_near_claim_reach);
+	pre = creach > reach + 3;
+	n = 0;
+	for (j = 0; pre && j < reach; j++) {
+		struct madoki_v54_blkscan b;
+
+		blk = madoki_v61_ct_block(zone, &w, j);
+		if (blk == ULONG_MAX) {
+			pre = false;
+			break;
+		}
+		madoki_v54_scan_block(blk, &b);
+		if (b.free < pageblock_nr_pages)
+			continue;	/* no free order-9 chunk in it */
+		if (!madoki_v60_xt_populate(zone, blk, pageblock_nr_pages / 2))
+			pre = false;
+		n++;
+	}
+	b1 = ULONG_MAX;
+	for (j = reach + 1; pre && j < reach + 4 && b1 == ULONG_MAX; j++) {
+		blk = madoki_v61_ct_block(zone, &w, j);
+		if (blk != ULONG_MAX &&
+		    get_pfnblock_migratetype(pfn_to_page(blk), blk) ==
+		    MIGRATE_MOVABLE && madoki_v61_ct_free_block(zone, blk))
+			b1 = blk;
+	}
+	if (!creach) {
+		madoki_v61_ct_say("C2c: near_claim_reach is 0, no near claim: skipped");
+		ct.skip++;
+	} else if (pre && b1 != ULONG_MAX) {
+		madoki_v60_xt_drain(pageblock_order);
+		for (n1 = 0; ; n1++) {
+			spin_lock_irqsave(&zone->lock, flags);
+			h0 = v54.near_claim_hit;
+			m0 = v54.leave[0][MADOKI_V58_LEAVE_SMALLEST];
+			spin_unlock_irqrestore(&zone->lock, flags);
+			madoki_v60_xt_request(zone, GFP_NOWAIT, pageblock_order,
+					      &q);
+			j = q.page ? madoki_v61_ct_dist(&w, q.pfn) : ULONG_MAX;
+			/* from a block of its own type outside the window? */
+			spin_lock_irqsave(&zone->lock, flags);
+			own = q.page && !q.rec_ok &&
+			      !madoki_v54_in_window(q.pfn) && j >= reach &&
+			      v54.near_claim_hit == h0 &&
+			      v54.leave[0][MADOKI_V58_LEAVE_SMALLEST] - m0 >=
+			      pageblock_nr_pages;
+			spin_unlock_irqrestore(&zone->lock, flags);
+			if (!own || n1 == MADOKI_V61_CT_OWN)
+				break;
+			ct.own[n1] = q.page;
+		}
+		if (q.rec_ok || (q.page && madoki_v54_in_window(q.pfn)) ||
+		    j < reach) {
+			madoki_v61_ct_say("C2c: Ki, a claim or the near-edge fallback served the request (page %lu), skipped",
+					  q.page ? q.pfn : 0);
+			ct.skip++;
+		} else if (own) {
+			madoki_v61_ct_say("C2c: blocks of the request's own type outside the window still serve the order after %lu requests (page %lu), no block is claimed: skipped",
+					  n1, q.pfn);
+			ct.skip++;
+		} else {
+			r1 = q.page ? get_pfnblock_migratetype(q.page, q.pfn) : -1;
+			ok = q.page && j < creach && v54.near_claim_hit > h0 &&
+			     r1 == MIGRATE_UNMOVABLE;
+			madoki_v61_ct_say("C2c the claimed block is near the window: order=%u edge=%lu free_block=%lu (%lu blocks out) own_type_first=%lu page=%lu blocks_out=%ld block_label=%d near_claim_hit+%lu => %s",
+					  pageblock_order, w.edge, b1,
+					  madoki_v61_ct_dist(&w, b1) + 1, n1,
+					  q.page ? q.pfn : 0,
+					  j == ULONG_MAX ? -1L : (long)j + 1, r1,
+					  v54.near_claim_hit - h0,
+					  ok ? "PASS" : "FAIL");
+			madoki_v61_ct_verdict(ok);
+		}
+		/* the pages go back; the worker settles the queued order */
+		if (q.page)
+			madoki_v60_xt_put(q.page);
+		while (n1--)
+			madoki_v60_xt_put(ct.own[n1]);
+		madoki_v60_xt_thaw(!test_bit(pageblock_order, &v54.x_queue),
+				   5000);
+	} else {
+		madoki_v61_ct_say("C2c: set-up failed (reach %u/%u, free block %lu), skipped",
+				  reach, creach, b1);
+		ct.skip++;
+	}
+
+	/*
+	 * C3 (point 3): cover.  Two blocks with movable pages, then a block
+	 * with one unmovable page; one more unmovable page beyond the reach.
+	 * The worker must take exactly the three blocks, move the movable
+	 * pages out, and leave the far page alone.
+	 */
+	madoki_v60_xt_win(zone, &w);
+	b0 = madoki_v61_ct_block(zone, &w, 0);
+	b1 = madoki_v61_ct_block(zone, &w, 1);
+	b2 = madoki_v61_ct_block(zone, &w, 2);
+	bf = madoki_v61_ct_block(zone, &w, reach + 4);
+	u = uf = NULL;
+	n = n1 = 0;
+	if (cover && b0 != ULONG_MAX && b1 != ULONG_MAX && b2 != ULONG_MAX &&
+	    bf != ULONG_MAX && reach >= 3) {
+		n = madoki_v60_xt_populate(zone, b0, pageblock_nr_pages / 4);
+		n1 = madoki_v60_xt_populate(zone, b1, pageblock_nr_pages / 4);
+		if (madoki_v61_ct_free_block(zone, b2))
+			u = madoki_v61_ct_take(zone, b2, 0, GFP_KERNEL);
+		uf = madoki_v61_ct_take(zone, bf, 0, GFP_KERNEL);
+		if (!uf && madoki_v61_ct_free_block(zone, bf))
+			uf = madoki_v61_ct_take(zone, bf, 0, GFP_KERNEL);
+	}
+	pre = u && uf && n && n1 &&
+	      !pageblock_unmovable_content(zone, b0) &&
+	      !pageblock_unmovable_content(zone, b1) &&
+	      pageblock_unmovable_content(zone, b2) == 1;
+	for (j = 3; pre && j < reach; j++) {
+		blk = madoki_v61_ct_block(zone, &w, j);
+		if (blk != ULONG_MAX && pageblock_unmovable_content(zone, blk))
+			pre = false;	/* someone else's page further out */
+	}
+	if (!cover || reach < 3) {
+		madoki_v61_ct_say("C3: cover is %d and near_reach %u (it needs cover and a reach of 3): skipped",
+				  cover, reach);
+		ct.skip++;
+	} else if (pre) {
+		x0 = w.xn;
+		ok = madoki_v60_xt_thaw(madoki_v54_in_window(page_to_pfn(u)),
+					5000);
+		/* a few more ticks: nothing reaches the far page */
+		madoki_v60_xt_thaw(madoki_v54_in_window(page_to_pfn(uf)), 1000);
+		pre = madoki_v61_ct_record(zone, x0, MADOKI_V60_X_COVER, &rec);
+		madoki_v60_xt_win(zone, &w1);
+		m0 = 0;
+		if (pre) {
+			unsigned long lo, hi;
+
+			madoki_v60_xt_range(&rec, &lo, &hi);
+			m0 = madoki_v60_xt_movable(lo, hi);
+		}
+		ok = ok && pre && rec.blocks == 3 && rec.edge == w.edge &&
+		     rec.movable > 0 && m0 <= rec.blocked &&
+		     !madoki_v54_in_window(page_to_pfn(uf));
+		madoki_v61_ct_say("C3 cover: edge=%lu movable_placed=%lu+%lu unmovable_page=%lu (2 blocks out) far_page=%lu (%u blocks out) | window=[%lu,%lu)->[%lu,%lu) record=%d blocks=%u movable=%u migrated=%u blocked=%u left=%lu page_inside=%d far_page_inside=%d => %s",
+				  w.edge, n, n1, page_to_pfn(u),
+				  page_to_pfn(uf), reach + 4, w.ws, w.we, w1.ws,
+				  w1.we, pre, pre ? rec.blocks : 0,
+				  pre ? rec.movable : 0, pre ? rec.migrated : 0,
+				  pre ? rec.blocked : 0, m0,
+				  madoki_v54_in_window(page_to_pfn(u)),
+				  madoki_v54_in_window(page_to_pfn(uf)),
+				  ok ? "PASS" : "FAIL");
+		madoki_v61_ct_verdict(ok);
+	} else {
+		madoki_v61_ct_say("C3: set-up failed (blocks %lu %lu %lu far %lu, placed %lu+%lu, pages %d %d), skipped",
+				  b0, b1, b2, bf, n, n1, !!u, !!uf);
+		ct.skip++;
+	}
+	if (uf)
+		madoki_v60_xt_put(uf);
+
+	/*
+	 * C4 (point 4): a window block with movable pages and one unmovable
+	 * page loses the unmovable page.  The worker must move the movable
+	 * pages out (purify, which reaches the block within one pass over
+	 * the window: MADOKI_V54_PURIFY_BLOCKS blocks a tick); the block
+	 * stays in the window.  Its pages are free Ki space again, which Ki
+	 * may have handed out by the time the test looks (a debug guest takes
+	 * some 200 pages a second), so the free count is reported, not
+	 * required.
+	 */
+	wblk = madoki_v61_ct_free_window_block(b1);
+	n = wblk != ULONG_MAX ?
+	    madoki_v60_xt_populate(zone, wblk, pageblock_nr_pages / 4) : 0;
+	pfn = wblk + pageblock_nr_pages - 64;
+	if (n && !madoki_v60_xt_contig(pfn, 1)) {
+		m0 = madoki_v60_movable(wblk, NULL);
+		t0 = pageblock_unmovable_content(zone, wblk);
+		pre = m0 && t0 == 1 && madoki_v54_in_window(wblk);
+		madoki_v60_xt_uncontig(pfn, 1);
+		t1 = pageblock_unmovable_content(zone, wblk);
+		c0 = v54.purify_calls;
+		madoki_v60_xt_win(zone, &w1);
+		/* two passes of purify over the window, and a second of slack */
+		j = 2 * DIV_ROUND_UP((w1.we - w1.ws) >> pageblock_order,
+				     MADOKI_V54_PURIFY_BLOCKS) *
+		    MADOKI_V54_TICK_MS + 1000;
+		ms0 = jiffies_to_msecs(jiffies);
+		ok = madoki_v60_xt_thaw(!madoki_v60_movable(wblk, NULL), j);
+		ok = ok && pre && !t1 && v54.purify_calls > c0 &&
+		     madoki_v54_in_window(wblk);
+		madoki_v61_ct_say("C4 clean block: block=%lu movable_placed=%lu with the unmovable page: movable=%lu unmovable=%u | page freed: unmovable=%u | after the worker: movable=%lu free=%lu purify_calls+%lu in_window=%d waited_ms=%u of %lu => %s",
+				  wblk, n, m0, t0, t1,
+				  madoki_v60_movable(wblk, NULL),
+				  madoki_v61_ct_blk_free(wblk),
+				  v54.purify_calls - c0,
+				  madoki_v54_in_window(wblk),
+				  jiffies_to_msecs(jiffies) - ms0, j,
+				  ok ? "PASS" : "FAIL");
+		madoki_v61_ct_verdict(ok);
+	} else {
+		madoki_v61_ct_say("C4: set-up failed (free window block %lu, placed %lu), skipped",
+				  wblk, n);
+		ct.skip++;
+	}
+
+	/*
+	 * C5 (F4): at a high free edge, a non-compound order-10 allocation
+	 * ends in the edge block, which then holds only its tail pages (no
+	 * reference count).  The shrinker must keep the block.  A worker tick
+	 * that C4's thaw started may still run and extend the window past the
+	 * page for a queued miss: that tick ends first, and if the window
+	 * grows past the page all the same, the block is not at the edge and
+	 * there is nothing to hold -- skipped, not failed.
+	 */
+	madoki_v60_xt_win(zone, &w);
+	if (w.side == 0 && ord10 <= MAX_PAGE_ORDER) {
+		msleep(2 * MADOKI_V54_TICK_MS);	/* a tick under way ends */
+		madoki_v60_xt_drain(ord10);
+		madoki_v60_xt_request(zone, GFP_KERNEL, ord10, &q);
+		pre = q.page && madoki_v54_in_window(q.pfn) &&
+		      q.pfn + (1UL << ord10) == READ_ONCE(v54.win_end);
+		if (pre) {
+			/* everything else the test holds becomes free Ki space */
+			list_del(&q.page->lru);
+			xt.nr_held--;
+			madoki_v60_xt_put_all();
+			madoki_v60_xt_hold(q.page, ord10);
+			slack0 = READ_ONCE(madoki_v54_slack_high);
+			age0 = READ_ONCE(madoki_v54_shrink_min_age_ms);
+			WRITE_ONCE(madoki_v54_slack_high, 0);
+			WRITE_ONCE(madoki_v54_shrink_min_age_ms, 0);
+			h0 = v54.shrink_hold_table;
+			madoki_v60_xt_thaw(READ_ONCE(v54.win_end) <
+					   q.pfn + (1UL << ord10), 1500);
+			WRITE_ONCE(madoki_v54_slack_high, slack0);
+			WRITE_ONCE(madoki_v54_shrink_min_age_ms, age0);
+			pfn = READ_ONCE(v54.win_end);
+			if (pfn > q.pfn + (1UL << ord10) &&
+			    v54.shrink_hold_table == h0) {
+				madoki_v61_ct_say("C5: the window grew past the page meanwhile (win_end %lu -> %lu), the block was not at the edge: skipped",
+						  q.pfn + (1UL << ord10), pfn);
+				ct.skip++;
+			} else {
+				ok = pfn >= q.pfn + (1UL << ord10) &&
+				     v54.shrink_hold_table > h0;
+				madoki_v61_ct_say("C5 tail-only edge block: page=%lu..%lu edge_block=%lu marked=%u win_end=%lu shrink_hold_table+%lu => %s",
+						  q.pfn, q.pfn + (1UL << ord10) - 1,
+						  q.pfn + pageblock_nr_pages,
+						  pageblock_unmovable_pages(zone,
+							q.pfn + pageblock_nr_pages),
+						  pfn, v54.shrink_hold_table - h0,
+						  ok ? "PASS" : "FAIL");
+				madoki_v61_ct_verdict(ok);
+			}
+		} else {
+			madoki_v61_ct_say("C5: the order-10 page does not end at the edge (page %lu, win_end %lu), skipped",
+					  q.page ? q.pfn : 0,
+					  READ_ONCE(v54.win_end));
+			ct.skip++;
+		}
+	} else {
+		madoki_v61_ct_say("C5: the free edge is the low one: an allocation's tail-only block is never the edge block there (not applicable)");
+		ct.skip++;
+	}
+
+	WRITE_ONCE(madoki_v54_worker_frozen, frozen0);
+	madoki_v54_kick();
+}
+
+/*
+ * C6 (point 4), first half: a free window block gets movable pages and the
+ * worker stays frozen, so only compaction could move them.
+ */
+static void madoki_v61_ct_compact_setup(struct zone *zone)
+{
+	unsigned long n = 0;
+
+	if (ct.c_set) {
+		madoki_v61_ct_say("C6: already set up");
+		return;
+	}
+	if (!READ_ONCE(madoki_v61_compact_skip)) {
+		madoki_v61_ct_say("C6: compact_skip_window is 0: skipped");
+		ct.skip++;
+		return;
+	}
+	ct.c_frozen0 = READ_ONCE(madoki_v54_worker_frozen);
+	WRITE_ONCE(madoki_v54_worker_frozen, true);
+	msleep(2 * MADOKI_V54_TICK_MS);
+	ct.c_blk = madoki_v61_ct_free_window_block(ULONG_MAX);
+	if (ct.c_blk != ULONG_MAX)
+		n = madoki_v60_xt_populate(zone, ct.c_blk,
+					   pageblock_nr_pages / 4);
+	ct.c_movable = n ? madoki_v60_movable(ct.c_blk, NULL) : 0;
+	ct.c_refused = atomic_long_read(&v54.compact_source_refused);
+	if (!ct.c_movable) {
+		madoki_v61_ct_say("C6: set-up failed (free window block %lu, placed %lu), skipped",
+				  ct.c_blk, n);
+		ct.skip++;
+		WRITE_ONCE(madoki_v54_worker_frozen, ct.c_frozen0);
+		madoki_v54_kick();
+		return;
+	}
+	ct.c_set = true;
+	madoki_v61_ct_say("C6 set up: window=[%lu,%lu) block=%lu movable=%lu compact_source_refused=%ld; compact the zone now",
+			  READ_ONCE(v54.win_start), READ_ONCE(v54.win_end),
+			  ct.c_blk, ct.c_movable, ct.c_refused);
+}
+
+/* Second half: compaction must have skipped the block and left its pages. */
+static void madoki_v61_ct_compact_check(struct zone *zone)
+{
+	unsigned long left;
+	long refused;
+	bool ok;
+
+	if (!ct.c_set) {
+		madoki_v61_ct_say("C6: not set up");
+		return;
+	}
+	ct.c_set = false;
+	left = madoki_v60_movable(ct.c_blk, NULL);
+	refused = atomic_long_read(&v54.compact_source_refused) - ct.c_refused;
+	ok = left == ct.c_movable && madoki_v54_in_window(ct.c_blk);
+	if (ok && !refused) {
+		madoki_v61_ct_say("C6 compaction: block=%lu movable=%lu->%lu, the migration scanner did not reach the window (compact_source_refused+0), skipped",
+				  ct.c_blk, ct.c_movable, left);
+		ct.skip++;
+	} else {
+		madoki_v61_ct_say("C6 compaction skips the window: block=%lu movable=%lu->%lu compact_source_refused+%ld => %s",
+				  ct.c_blk, ct.c_movable, left, refused,
+				  ok ? "PASS" : "FAIL");
+		madoki_v61_ct_verdict(ok);
+	}
+	WRITE_ONCE(madoki_v54_worker_frozen, ct.c_frozen0);
+	madoki_v54_kick();
+}
+
+static ssize_t madoki_v61_ct_write(struct file *file, const char __user *ubuf,
+				   size_t len, loff_t *ppos)
+{
+	struct zone *zone = madoki_v54_managed_zone();
+	char cmd[24];
+	bool run;
+
+	if (len >= sizeof(cmd))
+		return -EINVAL;
+	if (copy_from_user(cmd, ubuf, len))
+		return -EFAULT;
+	cmd[len] = 0;
+	strim(cmd);
+	run = !strcmp(cmd, "run");
+	if (!run && strcmp(cmd, "compact_setup") && strcmp(cmd, "compact_check"))
+		return -EINVAL;
+	if (!zone || !READ_ONCE(v54.active))
+		return -ENODEV;
+	mutex_lock(&madoki_v60_xt_mutex);
+	if (!madoki_v61_ct_out)
+		madoki_v61_ct_out = kvmalloc(MADOKI_V61_CT_BUF, GFP_KERNEL);
+	if (run) {
+		madoki_v61_ct_len = 0;
+		ct.pass = ct.fail = ct.skip = 0;
+		madoki_v61_ct_run(zone);
+		madoki_v60_xt_put_all();
+	} else if (!strcmp(cmd, "compact_setup")) {
+		madoki_v61_ct_compact_setup(zone);
+	} else {
+		madoki_v61_ct_compact_check(zone);
+	}
+	if (run || !ct.c_set)
+		madoki_v61_ct_say("cover_test result: %s pass=%d fail=%d skip=%d",
+				  ct.fail ? "FAIL" : ct.pass ? "PASS" : "NONE",
+				  ct.pass, ct.fail, ct.skip);
+	mutex_unlock(&madoki_v60_xt_mutex);
+	return len;
+}
+
+static int madoki_v61_ct_show(struct seq_file *m, void *v)
+{
+	mutex_lock(&madoki_v60_xt_mutex);
+	if (madoki_v61_ct_out)
+		seq_write(m, madoki_v61_ct_out, madoki_v61_ct_len);
+	mutex_unlock(&madoki_v60_xt_mutex);
+	return 0;
+}
+
+static int madoki_v61_ct_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, madoki_v61_ct_show, NULL);
+}
+
+static const struct file_operations madoki_v61_ct_fops = {
+	.owner = THIS_MODULE,
+	.open = madoki_v61_ct_open,
+	.read = seq_read,
+	.write = madoki_v61_ct_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static int __init madoki_v54_debugfs_init(void)
 {
 	struct dentry *d = debugfs_create_dir("madoki_v54", NULL);
@@ -8399,6 +9960,22 @@ static int __init madoki_v54_debugfs_init(void)
 	/* #60 */
 	debugfs_create_file("ext_log", 0400, d, NULL, &madoki_v60_xlog_fops);
 	debugfs_create_file("ext_test", 0600, d, NULL, &madoki_v60_xt_fops);
+	/* #61 */
+	debugfs_create_u32("near_reach", 0600, d, &madoki_v61_near_reach);
+	debugfs_create_u32("near_claim_reach", 0600, d,
+			   &madoki_v61_near_claim_reach);
+	debugfs_create_bool("cover", 0600, d, &madoki_v61_cover);
+	debugfs_create_u32("cover_init_pct", 0600, d,
+			   &madoki_v61_cover_init_pct);
+	debugfs_create_bool("highatomic_reserve", 0600, d,
+			    &madoki_v61_highatomic_reserve);
+	debugfs_create_bool("compact_skip_window", 0600, d,
+			    &madoki_v61_compact_skip);
+	debugfs_create_u32("compact_skip_mixed_min_order", 0600, d,
+			   &pageblock_hybrid_skip_min_order);
+	debugfs_create_file("sidetable", 0400, d, NULL,
+			    &madoki_v61_sidetable_fops);
+	debugfs_create_file("cover_test", 0600, d, NULL, &madoki_v61_ct_fops);
 	return 0;
 }
 late_initcall(madoki_v54_debugfs_init);

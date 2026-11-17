@@ -72,6 +72,8 @@ static inline bool madoki_managed_zone(struct zone *zone)
 bool madoki_v54_pfn_in_window(struct zone *zone, unsigned long pfn);
 bool madoki_v54_compaction_target_refused(struct zone *zone,
 					  unsigned long pfn);
+bool madoki_v61_compaction_source_refused(struct zone *zone,
+					  unsigned long pfn);
 void madoki_v54_show_ki(struct zone *zone);
 bool madoki_v54_boot_no_defer(int nid);
 void madoki_v54_memblock_init(void);
@@ -109,6 +111,11 @@ static inline bool madoki_v54_pfn_in_window(struct zone *zone,
 	return false;
 }
 static inline bool madoki_v54_compaction_target_refused(struct zone *zone,
+							unsigned long pfn)
+{
+	return false;
+}
+static inline bool madoki_v61_compaction_source_refused(struct zone *zone,
 							unsigned long pfn)
 {
 	return false;

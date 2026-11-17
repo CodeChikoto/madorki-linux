@@ -1406,9 +1406,18 @@ isolate_migratepages_range(struct compact_control *cc, unsigned long start_pfn,
 static bool suitable_migration_source(struct compact_control *cc,
 							struct page *page)
 {
+	int block_mt;
+
+	/*
+	 * The Madoki window is the unmovable region: no block of it can be
+	 * emptied into a huge page, and its own worker moves the movable
+	 * pages out.  Range evacuation does not pass here.
+	 */
+	if (madoki_v61_compaction_source_refused(cc->zone, page_to_pfn(page)))
+		return false;
+
 	if (cc->order >= pageblock_order && pageblock_is_hybrid_tracked(page))
 		return false;
-	int block_mt;
 
 	if (pageblock_skip_persistent(page))
 		return false;

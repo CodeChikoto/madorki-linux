@@ -4,7 +4,7 @@
 # Kernel command line:
 #   v54=on|off|k53    on: enable the #54 profile; off: leave it off;
 #                     k53: apply the GOAL53 formal controls (#53 kernel)
-#   v54_test=t1|t4|t5|t6|t7|t8|t9|t10|t11|t12|t13
+#   v54_test=t1|t4|t5|t6|t7|t8|t9|t10|t11|t12|t13|t14
 #                     t1: fill + churn + release; t5: pressure run;
 #                     t7: long soak (v54_soak seconds, default 3600);
 #                     t8: #56 Ki free-list torture (ki_torture) under pressure;
@@ -15,6 +15,11 @@
 #                     torture: v57_reps x (rand v56_tt s, frag v56_mib)
 #                     t13: #60 per-request extension acceptance (ext_test)
 #                     after a movable tmpfs fill of v60_fill % of MemAvailable
+#                     t14: #61 side table, near-edge fallback, cover,
+#                     clean-block evacuation, shrinker hold and compaction
+#                     (cover_test), after the same fill
+#   (no madoki_v54=early on the command line: v54=on enables the profile
+#   here, a late start)
 #   v57_reps=<n>      t11 repetitions (default 3)
 #   v60_fill=<pct>    t13 tmpfs fill, % of MemAvailable (default 55)
 #   v56_unmov=<pct>   t10 unmovable wave peak, % of MemTotal (default 25)
@@ -66,6 +71,7 @@ v60_fill=$(arg v60_fill); test -n "$v60_fill" || v60_fill=55
 block() { echo "=== BEGIN $1"; shift; "$@" 2>&1; echo "=== END"; }
 stats() { test -r $d/stats && cat $d/stats; }
 verify() { test -r $d/verify && cat $d/verify; }
+sidetable() { test -r $d/sidetable && cat $d/sidetable; }
 
 block identity sh -c 'uname -a; cat /proc/cmdline; cat /proc/sys/kernel/random/boot_id; echo taint=$(cat /proc/sys/kernel/tainted)'
 block zoneinfo sh -c "grep -E '^Node|start_pfn|present|managed|min |low |high ' /proc/zoneinfo"
@@ -111,27 +117,43 @@ elif test "$mode" = k53; then
 fi
 block stats.base stats
 block verify.base verify
+test -r $d/sidetable && block sidetable.base sidetable
 test -r $d/layout && block layout cat $d/layout
-block bootlog sh -c "dmesg | grep 'madoki_v54:'"
+block bootlog sh -c "dmesg | grep -E 'madoki_v54:|pageblock side table'"
 
 # #58: free pages and min watermark of Normal and DMA32, memory PSI totals
 zn() { awk '/^Node .* zone/{z=$4} /^ +pages free/{f=$3} /^ +min /{if (z=="Normal"||z=="DMA32") printf "%s_free=%s %s_min=%s ", z, f, z, $2}' /proc/zoneinfo; }
 psi() { awk '{for (i=2;i<=NF;i++) if ($i ~ /^total=/) {sub("total=","",$i); printf "psi_%s=%s ", $1, $i}}' /proc/pressure/memory 2>/dev/null; }
 
 # 1 Hz sampler (compact): window bounds, free, Ki and resize counters
-touch /tmp/sampling
-(
-	n=0
+sampler() {
+	n=$1
 	while test -e /tmp/sampling; do
 		if test -r $d/stats; then
-			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)|v58\.[a-z_]+|v60\.(sync_runs|sync_blocks|sync_fail|claim_runs|claim_blocks|worker_runs|worker_blocks|worker_fail|migrated|migrated_req|blocked|pend|queued|req_ns_sum|req_ns_max)) ' $d/stats | grep -v '^v58\.loan_skip' | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
+			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) $(grep -E '^(window_blocks|soft_open|v54\.(win_start|win_end|nr_free|nr_ext|ki_hit|ki_miss|soft_ki_hit|expand_sync|expand_async|expand_reject_cost|expand_reject_type|expand_reject_max|shrink_slack|shrink_pressure|loans|unmov_in_pages|unmov_out_pages|movable_in_other|movable_in_soft|movable_in_loan|movable_in_emergency|evac_pages_before|evac_pages_after|pressure_ticks|soft_ki_pages|movable_in_soft_pcp|movable_in_soft_buddy|movable_in_bulk|soft_refill_capped|soft_pcp_returned|highatomic_unreserved|regrow_recent|unmov_fallback_zone_pages|unmov_other_zone_pages|migrated_pages|drains|outside_polluted_free|outside_live_u_blocks|shrink_hold_miss|shrink_hold_age|evac_stopped_early|ki_degraded|ki_inconsistent|pool_total|max_fit|max_nr_ext|ki_free_ops|ki_take_ops|ki_merge_left|ki_merge_right|ki_merge_both|ki_new_ext|ki_take_split|ki_absorb_pages|ki_eject_pages|ki_isolate_eject|ki_isolate_absorb|ki_spill|ki_node_short|stray_buddy|ki_last_resort_pages|expand_reject_pool|strict_alloc_bypass|strict_free_bypass)|v58\.[a-z_]+|v60\.(sync_runs|sync_blocks|sync_fail|claim_runs|claim_blocks|worker_runs|worker_blocks|worker_fail|cover_runs|cover_blocks|migrated|migrated_req|blocked|pend|queued|req_ns_sum|req_ns_max)|v61\.(near_try|near_hit|near_pages|near_claim_try|near_claim_hit|near_claim_pages|cover_pressure|shrink_hold_table|outside_table_blocks|outside_table_pages|compact_source_refused|highatomic_zone_refused)) ' $d/stats | grep -v '^v58\.loan_skip' | awk '{printf "%s=%s ", $1, $2}') avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		else
 			echo "SAMPLE t=$n oom_kill=$(awk '/^oom_kill /{print $2}' /proc/vmstat) allocstall=$(awk '/^allocstall_normal /{print $2}' /proc/vmstat) avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo) $(zn) $(psi)"
 		fi
 		n=$((n+si))
 		sleep $si
 	done
-) &
+	echo $n > /tmp/sample_n
+}
+touch /tmp/sampling
+sampler 0 &
+sampler_pid=$!
+
+# ext_test and cover_test hold all of Ki and compare each extension with an
+# oracle taken just before the request.  A process forked meanwhile (the
+# sampler's awk, grep and sleep) makes unmovable requests of its own: they
+# miss Ki and extend the window in the test's place, or put a page into the
+# block the oracle counted as free.  No sampler while these tests run.
+quiet() { rm -f /tmp/sampling; wait $sampler_pid; }
+unquiet() {
+	touch /tmp/sampling
+	sampler $(cat /tmp/sample_n) &
+	sampler_pid=$!
+}
 
 case $tst in
 t1)
@@ -469,9 +491,42 @@ t13)
 	sleep 3
 	block stats.filled stats
 	block verify.filled verify
+	quiet
 	block ext_test sh -c "echo run > $d/ext_test; echo xt_rc=\$?; cat $d/ext_test"
+	unquiet
 	block stats.tested stats
 	block verify.tested verify
+	rm -f /fill/f; umount /fill
+	sleep 5
+	block stats.post stats
+	block verify.post verify
+	;;
+t14)
+	# #61: the side table across a relabel, the near-edge fallback of a
+	# request that cannot wait, the cover of an unmovable page beyond the
+	# edge, the evacuation of a window block that lost its unmovable
+	# page, the shrinker's hold on a tail-only edge block (cover_test),
+	# then compaction with movable pages inside the window.  Movable
+	# memory first fills the blocks next to the window, as in t13.
+	mib=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) * v60_fill / 100 / 1024 ))
+	mkdir -p /fill && mount -t tmpfs -o size=${mib}m fill /fill &&
+		dd if=/dev/zero of=/fill/f bs=1M count=$mib 2>/dev/null
+	echo "t14 fill_mib=$mib rc=$?"
+	sleep 3
+	block stats.filled stats
+	block verify.filled verify
+	block sidetable.filled sidetable
+	quiet
+	block cover_test sh -c "echo run > $d/cover_test; echo ct_rc=\$?; cat $d/cover_test"
+	unquiet
+	block stats.tested stats
+	block verify.tested verify
+	block sidetable.tested sidetable
+	echo compact_setup > $d/cover_test
+	echo 1 > /proc/sys/vm/compact_memory
+	echo compact_check > $d/cover_test
+	block cover_test.compact cat $d/cover_test
+	block verify.compacted verify
 	rm -f /fill/f; umount /fill
 	sleep 5
 	block stats.post stats
@@ -506,6 +561,10 @@ t6)
 			echo 1 > $d/profile
 			sleep 1
 			block verify.on$c verify
+			# what the re-enable and the first requests after it did
+			# (the log starts again at every enable)
+			test -r $d/ext_log && block extlog.on$c cat $d/ext_log
+			block pool.on$c grep -E '^v54\.(pool_total|pool_grows|win_start|win_end|max_fit|nr_free) ' $d/stats
 		fi
 	done
 	wait $cpid
@@ -522,6 +581,8 @@ test -w $d/boot && echo end > $d/boot
 test -r $d/boot && block boot.end cat $d/boot
 test -r $d/resize_log && block rlog cat $d/resize_log
 test -r $d/ext_log && block extlog cat $d/ext_log
+test -r $d/sidetable && block sidetable.end sidetable
+test -r $d/blocks && block winblocks.final cat $d/blocks
 test -r $d/ki_tstat && block tstat.end cat $d/ki_tstat
 test -r $d/oom && block v58oom cat $d/oom
 test -r $d/ticks && block v58ticks cat $d/ticks

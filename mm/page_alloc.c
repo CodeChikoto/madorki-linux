@@ -16432,6 +16432,15 @@ static int move_freepages_block(struct zone *zone, struct page *page,
 	return __move_freepages_block(zone, start_pfn, old_mt, new_mt);
 }
 
+#ifdef CONFIG_MADOKI
+/* madoki_v54.inc claims a block next to the window by the Linux rules */
+static struct page *
+try_to_steal_block(struct zone *zone, struct page *page,
+		   int current_order, int order, int start_type,
+		   unsigned int alloc_flags,
+		   enum madoki_alloc_source madoki_source);
+#endif
+
 #include "madoki_v54.inc"
 
 #ifdef CONFIG_MEMORY_ISOLATION
@@ -34106,6 +34115,14 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			page = madoki_v54_rmqueue_unmovable(zone, order, fix1);
 			if (page)
 				return page;
+			/* #61: then next to the window, before anywhere else */
+			page = madoki_v61_rmqueue_near(zone, order);
+			if (page) {
+				madoki_v58_leave(zone, migratetype, order,
+						 MADOKI_V58_LEAVE_NEAR);
+				madoki_paths_path(fix1, MADOKI_PATH_BUDDY_STEAL);
+				return page;
+			}
 		}
 #endif
 		page = __rmqueue_smallest(zone, order, migratetype,
@@ -34134,6 +34151,17 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype,
 			page = madoki_v54_rmqueue_soft(zone, order, fix1);
 			if (page)
 				return page;
+		}
+		/* #61: the block the fallback claims: next to the window first */
+		if (madoki_v58_steered(migratetype)) {
+			page = madoki_v61_claim_near(zone, order, migratetype,
+						     alloc_flags, madoki_source);
+			if (page) {
+				madoki_v58_leave(zone, migratetype, order,
+						 MADOKI_V58_LEAVE_NEAR_CLAIM);
+				madoki_paths_path(fix1, MADOKI_PATH_BUDDY_CLAIM);
+				return page;
+			}
 		}
 		if (madoki_fix1_should_stop(fix1, 5))
 			return NULL;
