@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Boot one kernel in a disposable KVM guest with its own pbcscan.ko and run
 # the known-state validation.  usage: run_validate.sh <bzImage> <pbcscan.ko> <outdir>
 # env: QEMU, QEMU_BIOS, LD_LIBRARY_PATH (qemu.env), BUSYBOX, VM_MEM, VM_CPUS

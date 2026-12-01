@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Madoki GOAL52 regression guest /init (busybox, initramfs rootfs).
 # Output goes to the serial console between "=== BEGIN <name>" and
 # "=== END <name>" markers; the host analyzer parses those blocks.

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Boot one kernel image in a disposable KVM guest and run a Madoki #54 test.
 # Nothing is installed on the host; guest memory is bounded by VM_MEM.
 #

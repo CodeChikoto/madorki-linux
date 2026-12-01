@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
 # Boot one kernel image in a disposable KVM guest and run the GOAL52
 # emergency-handoff regression.  Nothing is installed on the host and the
 # host kernel is not touched; guest memory is bounded by -m.

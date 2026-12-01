@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Madoki #54 guest /init (busybox initramfs).  Output goes to ttyS0 between
 # "=== BEGIN <name>" / "=== END" markers; analyze.py parses them.
 # Kernel command line:

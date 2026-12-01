@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Pageblock content metrics from one raw pbcscan 'blocks' dump (version 2).
 
 usage: pbc_metrics.py <blocks.txt> [--zone Normal]

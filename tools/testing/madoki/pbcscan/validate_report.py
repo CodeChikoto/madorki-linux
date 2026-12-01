@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Compare pbcscan per-class deltas with known workload sizes and meminfo.
 
 usage: validate_report.py <outdir containing serial.log>

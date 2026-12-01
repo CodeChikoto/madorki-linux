@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Content-based pageblock map from one raw pbcscan 'blocks' dump.
 
 usage: pbc_heatmap.py <blocks.txt> <out.png> [--zone Normal]

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # pbcscan validation guest /init: load the scanner module built for this
 # kernel, run pbc_validate, and power off.  No Madoki controls are touched.
 export PATH=/bin

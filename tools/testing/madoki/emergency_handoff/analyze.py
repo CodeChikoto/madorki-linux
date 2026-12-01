@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Analyze one GOAL52 emergency-handoff VM run (serial.log -> verdict JSON).
 
 Handoff classification (counters base->post, Normal zone):
