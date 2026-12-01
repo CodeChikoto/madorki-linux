@@ -180,11 +180,38 @@ sphinx_*/
 /rust-project.json
 
 # BEGIN Madoki local research artifacts
+# Scope rules to local artifact paths; keep source, .inc implementations,
+# maintained tools and upstream documentation eligible for tracking.
 /madoki-runs/
 /madoki-results/
 /madoki-history
+/madoki-handoff/
+/papers/
+/Madorki_paper/
+!/.github/
+
+# Local planning, audit and assistant records (including legacy root files).
 /MADORKI_DEVELOPMENT_PLAN.md
 /MADORKI_DEVELOPMENT_HISTORY_ZH.md
 /MADORKI_DEVELOPMENT_CONTEXT_AI.json
 /AGENTS.md
+/MEMORY.md
+/madorki-project-context.md
+/GOAL*.md
+/GOAL*.json
+/MADOKI_*_GOAL.md
+/SOURCE_AUDIT_*.md
+
+# Legacy output paths also covered by the local .git/info/exclude.
+/madoki-71C1-runtime-logs-*
+/madoki-71C1-r2-runtime-logs-*
+/madoki-71C2-runtime-logs-*
+/madoki-*-logs-*/
+/madoki-*-runtime-logs-*/
+/madoki-results*.tar.gz.sha256
+/madoki-*.tar.gz.sha256
+/codex_pack_tmp/
+/madoki_local_codex_instruction_pack/
+/madoki_progress_pack_*.zip
+/madoki_progress_pack_*.zip.sha256
 # END Madoki local research artifacts
