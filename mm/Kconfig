@@ -1120,12 +1120,20 @@ config VM_EVENT_COUNTERS
 	  if VM event counters are disabled.
 
 config MADOKI
-	bool "Madoki metadata support"
+	bool "Madorki unmovable-page window (research prototype)"
 	default y
 	help
-	  Enable the passive Madoki metadata layer used to track per-zone
-	  pageblock intervals and sliding-window state for later policy
-	  work. This option does not change allocation behaviour on its own.
+	  Build Madorki, a research prototype that gathers unmovable and
+	  reclaimable allocations of ZONE_NORMAL in one pageblock-aligned
+	  window (Mado) that grows and shrinks on demand, indexes the free
+	  extents inside it in a size-ordered red-black tree (Ki), and
+	  records non-movable pages in a per-page side table.
+
+	  The policy stays off unless it is enabled with the boot parameter
+	  madoki_v54=on (late start) or madoki_v54=early (from the memblock
+	  hand-over), or at run time by writing 1 to
+	  /sys/kernel/debug/madoki_v54/profile.  The debugfs directory
+	  madoki_v54/ also holds its statistics, verifier and tunables.
 
 config MADOKI_DEBUG
 	bool "Madoki debug validation"
